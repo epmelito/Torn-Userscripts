@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Likidy's War Stack Planner (PDA)
 // @namespace    local.torn.warstack.pda
-// @version      0.3.5
+// @version      0.4.0
 // @license      MIT
 // @description  War-aware stack planner with per-war tracking, log evidence and conservative dose windows.
 // @match        https://www.torn.com/*
@@ -27,6 +27,8 @@
   const defaults = {
     targetEnergy: 1000,
     offsetHours: 0,
+    sleepEnabled: true,
+    requireFinalCooldown: true,
     sleepStart: '02:00',
     sleepEnd: '08:00',
     manualWar: ''
@@ -44,7 +46,9 @@
     return !!s && Number.isInteger(s.targetEnergy) &&
       s.targetEnergy >= 1 && s.targetEnergy <= 1000 &&
       Number.isFinite(s.offsetHours) && s.offsetHours >= -168 &&
-      s.offsetHours <= 168 && parseClock(s.sleepStart) !== null &&
+      s.offsetHours <= 168 && typeof s.sleepEnabled === 'boolean' &&
+      typeof s.requireFinalCooldown === 'boolean' &&
+      parseClock(s.sleepStart) !== null &&
       parseClock(s.sleepEnd) !== null && typeof s.manualWar === 'string' &&
       (!s.manualWar || Number.isFinite(new Date(s.manualWar).getTime()));
   }
@@ -84,7 +88,32 @@
   }
  
   function sleepFrom(cfg) {
-    return { start: parseClock(cfg.sleepStart), end: parseClock(cfg.sleepEnd) };
+    return cfg.sleepEnabled === false ? { start: 0, end: 0 } :
+      { start: parseClock(cfg.sleepStart), end: parseClock(cfg.sleepEnd) };
+  }
+
+  function migrateSettings(saved) {
+    const candidate = { ...saved,
+      sleepEnabled: saved?.sleepEnabled === undefined ? true : saved.sleepEnabled,
+      requireFinalCooldown: saved?.requireFinalCooldown === undefined
+        ? true : saved.requireFinalCooldown };
+    return validSettings(candidate) ? candidate : { ...defaults };
+  }
+
+  function manualWarAt(value, now, offsetHours) {
+    const at = new Date(value).getTime();
+    return Number.isFinite(at) && now < Math.max(at, at + offsetHours * HOUR)
+      ? at : null;
+  }
+
+  function stackingDeadlinePassed(now, warAt, offsetHours) {
+    return now >= warAt + offsetHours * HOUR;
+  }
+
+  function finalDoseBound(deadline, requireFinalCooldown) {
+    return requireFinalCooldown === false
+      ? Math.ceil(deadline / MINUTE) * MINUTE - MINUTE
+      : deadline - COOLDOWN;
   }
  
   function futureDoses(first, count, sleep) {
@@ -101,18 +130,22 @@
     const deadline = warAt + cfg.offsetHours * HOUR;
     const count = Math.ceil(cfg.targetEnergy / 250);
     const latest = Array(count);
-    let bound = deadline - COOLDOWN;
+    let bound = finalDoseBound(deadline, cfg.requireFinalCooldown);
     for (let i = count - 1; i >= 0; i--) {
       latest[i] = awakeBefore(bound, sleep);
       bound = latest[i] - COOLDOWN;
     }
     const eligible = awakeAfter(now + cooldownSec * 1000, sleep);
     const doses = futureDoses(Math.max(eligible, latest[0]), count, sleep);
-    const ready = doses[count - 1] + COOLDOWN;
+    const energyReady = doses[count - 1];
+    const cooldownClear = energyReady + COOLDOWN;
+    const ready = cfg.requireFinalCooldown === false ? energyReady : cooldownClear;
     return {
-      kind: 'pre', deadline, latestStart: latest[0],
+      kind: 'pre', warAt, deadline, latestStart: latest[0],
       lastRegular: awakeBefore(latest[0] - COOLDOWN, sleep),
-      doses, ready, remaining: count, projectedEnergy: count * 250,
+      doses, ready, energyReady, cooldownClear, remaining: count,
+      requireFinalCooldown: cfg.requireFinalCooldown !== false,
+      projectedEnergy: count * 250,
       feasible: eligible <= latest[0] && ready <= deadline, sleep
     };
   }
@@ -121,14 +154,15 @@
     const sleep = sleepFrom(cfg);
     const deadline = warAt + cfg.offsetHours * HOUR;
     const remaining = Math.ceil(Math.max(0, cfg.targetEnergy - energy) / 250);
+    const eligible = now + cooldownSec * 1000;
     const available = remaining
-      ? awakeAfter(now + cooldownSec * 1000, sleep)
+      ? asleep(eligible, sleep) ? awakeAfter(eligible, sleep) : eligible
       : null;
  
     // Work backwards for the latest safe dose time. Only the current cooldown
     // is known. Every cooldown after a future dose is conservatively 8h.
     const backwards = Array(remaining);
-    let bound = deadline - COOLDOWN;
+    let bound = finalDoseBound(deadline, cfg.requireFinalCooldown);
     for (let i = remaining - 1; i >= 0; i--) {
       backwards[i] = awakeBefore(bound, sleep);
       bound = backwards[i] - COOLDOWN;
@@ -140,18 +174,22 @@
       ? windowFeasible ? latestSafe : available
       : null;
     const doses = remaining ? futureDoses(first, remaining, sleep) : [];
-    const ready = remaining
-      ? doses[remaining - 1] + COOLDOWN
-      : now + cooldownSec * 1000;
+    const energyReady = remaining ? doses[remaining - 1] : now;
+    const cooldownClear = remaining
+      ? energyReady + COOLDOWN : now + cooldownSec * 1000;
+    const ready = cfg.requireFinalCooldown === false ? energyReady : cooldownClear;
     const earliestDoses = remaining
       ? futureDoses(available, remaining, sleep)
       : [];
-    const earliestReady = remaining
-      ? earliestDoses[remaining - 1] + COOLDOWN
-      : ready;
+    const earliestEnergyReady = remaining ? earliestDoses[remaining - 1] : now;
+    const earliestReady = cfg.requireFinalCooldown === false
+      ? earliestEnergyReady
+      : remaining ? earliestEnergyReady + COOLDOWN : cooldownClear;
  
     return {
-      kind: 'active', deadline, doses, ready, earliestReady,
+      kind: 'active', warAt, deadline, doses, ready, energyReady,
+      cooldownClear, earliestReady,
+      requireFinalCooldown: cfg.requireFinalCooldown !== false,
       remaining, sleep,
       window: remaining ? { available, latestSafe } : null,
       projectedEnergy: Math.min(1000, energy + remaining * 250),
@@ -459,6 +497,8 @@
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
       preStackPlan, activePlan, parseClock, asleep, awakeAfter, awakeBefore,
+      validSettings, migrateSettings, manualWarAt, stackingDeadlinePassed,
+      doseAvailableNow, armedNextAction, timelineEvents,
       nearSleep, windowCrossesSleep, beginTracker, reconcile, inferStack, validSnapshot, validTracker,
       parseDrugLogs, mergeDrugLogs, validLogCache, stackDrugLogs,
       sameWar, completedWar, selectFactionWar, mayInferStack
@@ -531,8 +571,7 @@
     return `<div class="lws-warning">${esc(message)}</div>`;
   }
  
-  let settings = load(SETTINGS_KEY, defaults);
-  if (!validSettings(settings)) settings = { ...defaults };
+  let settings = migrateSettings(load(SETTINGS_KEY, defaults));
   let position = load(POSITION_KEY, { x: 0.88, y: 0.72 });
   if (!Number.isFinite(position?.x) || !Number.isFinite(position?.y)) {
     position = { x: 0.88, y: 0.72 };
@@ -569,10 +608,8 @@
  
   function chooseWar(now) {
     if (settings.manualWar) {
-      const at = new Date(settings.manualWar).getTime();
-      return Number.isFinite(at) && at > now
-        ? { at, id: null, source: 'Manual override' }
-        : null;
+      const at = manualWarAt(settings.manualWar, now, settings.offsetHours);
+      return at === null ? null : { at, id: null, source: 'Manual override' };
     }
     // Only the latest verified API war list can select a war.
     // In particular, a tracking session cannot select its own old war.
@@ -654,7 +691,7 @@
             Array.isArray(state.warList);
           if (tracker && warVerified &&
               (!sameWar(tracker, war) ||
-               (war && at >= war.at + settings.offsetHours * HOUR))) {
+               (war && stackingDeadlinePassed(at, war.at, settings.offsetHours)))) {
             if (!discardTracker()) {
               throw new Error('Could not discard expired stack session');
             }
@@ -715,19 +752,22 @@
         <button type="button" id="lws-close" aria-label="Close">×</button></header>
       <nav><button type="button" id="lws-overview">Overview</button>
         <button type="button" id="lws-schedule">Schedule</button></nav>
-      <div id="lws-content"></div>
+      <div id="lws-scroll"><div id="lws-content"></div>
       <details id="lws-settings"><summary>Settings</summary>
         <form id="lws-form">
           <label>Energy target (E)<input name="targetEnergy" type="number" min="1" max="1000" step="1"></label>
-          <label>Final cooldown offset (hours)<input name="offsetHours" type="number" min="-168" max="168" step="0.5"></label>
-          <label>Sleep starts<input name="sleepStart" type="time"></label>
-          <label>Wake at<input name="sleepEnd" type="time"></label>
+          <label>Readiness offset (hours)<input name="offsetHours" type="number" min="-168" max="168" step="0.5"></label>
+          <small>Readiness deadline = war start + offset. Reach the energy target by then; with final cooldown required, it must also clear by then.</small>
+          <label class="lws-check"><input name="requireFinalCooldown" type="checkbox">Require final drug cooldown to clear</label>
+          <label class="lws-check"><input name="sleepEnabled" type="checkbox">Respect sleep schedule</label>
+          <label class="lws-sleep-time">Sleep starts<input name="sleepStart" type="time"></label>
+          <label class="lws-sleep-time">Wake at<input name="sleepEnd" type="time"></label>
           <label>Manual war start (local)<input name="manualWar" type="datetime-local"></label>
           <small>Leave war start blank to use your faction's API.</small>
           <button type="submit">Save settings</button>
           <span id="lws-form-error" role="status"></span>
         </form>
-      </details>
+      </details></div>
       <footer><button id="lws-refresh" type="button">Refresh API</button>
         <span id="lws-stamp"></span></footer>
     </section>`;
@@ -739,8 +779,9 @@
     #lws-launch.lws-risk{border-color:#f87171;color:#fecaca}
     #lws-launch.lws-due{border-color:#fbbf24;color:#fde68a}
     #lws-launch.lws-ready{border-color:#4ade80;color:#dcfce7}
-    #lws-panel{position:fixed;z-index:2147483001;left:50%;top:50%;transform:translate(-50%,-50%);width:min(410px,calc(100vw - 20px));max-width:calc(100vw - 20px);max-height:86dvh;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;background:#160e23;border:1px solid #7e3cc1;border-radius:12px;box-shadow:0 7px 40px #000d;padding:12px}
+    #lws-panel{position:fixed;z-index:2147483001;left:50%;top:50%;transform:translate(-50%,-50%);width:min(410px,calc(100vw - 20px));max-width:calc(100vw - 20px);height:min(620px,86dvh);display:flex;flex-direction:column;overflow:hidden;background:#160e23;border:1px solid #7e3cc1;border-radius:12px;box-shadow:0 7px 40px #000d;padding:12px}
     #lws-panel[hidden]{display:none}
+    #lws-scroll{flex:1;min-height:0;min-width:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
     #lws-panel header,#lws-panel nav,#lws-panel footer{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
     #lws-panel header{font-size:16px;margin-bottom:12px}
     #lws-panel button{background:#392050;color:#f4eaff;border:1px solid #75518f;border-radius:6px;padding:8px;cursor:pointer}
@@ -775,6 +816,9 @@
     #lws-form,#lws-form label{display:grid;grid-template-columns:minmax(0,1fr);width:100%;min-width:0;max-width:100%;gap:8px}
     #lws-form{margin-top:10px}
     #lws-form label{gap:3px}
+    #lws-form .lws-check{display:flex;align-items:center;gap:8px}
+    #lws-form .lws-check input{width:auto;flex:none}
+    #lws-form .lws-sleep-time[hidden]{display:none}
     #lws-form input{display:block;width:100%;min-width:0;max-width:100%;margin:0;background:#21152e;color:#fff;border:1px solid #624275;border-radius:5px;padding:7px;font-size:16px}
     #lws-form small{color:#b5a8c7}
     #lws-form-error{color:#fda4af}
@@ -791,15 +835,28 @@
  
   function eventHtml(title, detail, when, className = '') {
     return `<div class="lws-event ${className}">
-      <div class="lws-event-main"><strong>${esc(title)}</strong><small>${esc(detail)}</small></div>
+      <div class="lws-event-main"><strong>${esc(title)}</strong>${detail ? `<small>${esc(detail)}</small>` : ''}</div>
       <div class="lws-event-when">${esc(when)}</div></div>`;
   }
+
+  function doseAvailableNow(now, plan) {
+    return !!plan.window && now >= plan.window.available;
+  }
+
+  function armedNextAction(now, plan, energy, cooldownSec) {
+    if (energy !== 0) return 'Energy no longer 0 E. Train down before Xanax #1';
+    if (cooldownSec > 0) return `Wait for cooldown: ${duration(cooldownSec * 1000)}`;
+    if (!doseAvailableNow(now, plan)) {
+      return `Wait until awake at ${fmt(plan.window.available)} before Xanax #1`;
+    }
+    return 'Take Xanax #1, then refresh to reconcile';
+  }
  
-  function timeline(plan, tracked, stackLogs) {
+  function timelineEvents(plan, tracked, stackLogs, now = Date.now()) {
     const events = [];
     if (plan.kind === 'pre') {
-      events.push({ at: plan.lastRegular, title: 'Last regular Xanax',
-        detail: 'Latest conservative cutoff' });
+      events.push({ at: plan.lastRegular, title: 'Last pre-stack Xanax',
+        detail: '' });
     } else {
       const uses = stackLogs?.uses ?? [];
       const overdoses = stackLogs?.overdoses ?? [];
@@ -849,39 +906,70 @@
         : `Remaining dose ${i + 1} · latest plan`;
       let detail;
       if (plan.kind === 'active' && i === 0) {
-        detail = `Available from ${fmt(plan.window.available)}. Take only while awake.`;
+        detail = `Available from ${fmt(plan.window.available)}.` +
+          (plan.sleep.start !== plan.sleep.end ? ' Take only while awake.' : '');
       } else if (plan.kind === 'active') {
         detail = 'Latest conservative estimate; recalculates after the next dose.';
       } else {
         detail = `${(i + 1) * 250} E projected`;
       }
+      if (!plan.requireFinalCooldown && i === plan.doses.length - 1) {
+        detail += ` · ${plan.projectedEnergy} E readiness projected if dose succeeds`;
+      }
       if (close) detail += ` · ${close}m before sleep`;
       events.push({ at: doseTime, title: label, detail, near: !!close });
     }
  
-    events.push({ at: plan.ready, title: 'Final cooldown clear',
-      detail: `${plan.projectedEnergy} E projected if future doses succeed` });
-    events.push({ at: plan.deadline, title: 'Readiness deadline',
-      detail: 'War start plus signed offset' });
+    if (plan.requireFinalCooldown) {
+      events.push({ at: plan.cooldownClear, title: 'Projected final cooldown clear',
+        detail: plan.remaining
+          ? `${plan.projectedEnergy} E projected if future doses succeed`
+          : 'Based on the current drug cooldown reading.' });
+    } else if (!plan.doses.length) {
+      events.push({ at: plan.energyReady, title: 'Energy target reached',
+        detail: 'Current energy observed; verify fresh bars.', observed: true });
+    }
+    if (plan.warAt === plan.deadline) {
+      events.push({ at: plan.warAt, title: 'War start · Readiness deadline',
+        detail: '' });
+    } else {
+      events.push({ at: plan.warAt, title: 'War start', detail: '' });
+      events.push({ at: plan.deadline, title: 'Readiness deadline', detail: '' });
+    }
+    if (plan.requireFinalCooldown &&
+        (plan.cooldownClear === plan.deadline || plan.cooldownClear === plan.warAt)) {
+      const milestone = events.find(e => e.at === plan.cooldownClear &&
+        (e.title.includes('Readiness deadline') || e.title === 'War start'));
+      milestone.detail = plan.remaining
+        ? 'Projected cooldown clearance if planned doses succeed.'
+        : 'Cooldown clearance projected from the current API reading.';
+      events.splice(events.findIndex(e => e.title === 'Projected final cooldown clear'), 1);
+    }
     if (plan.sleep.start !== plan.sleep.end) {
-      let anchor = Math.min(plan.doses[0] ?? plan.ready, plan.deadline);
+      let anchor = Math.min(plan.doses[0] ?? plan.ready, plan.deadline, plan.warAt);
       if (plan.kind === 'pre') anchor = Math.min(anchor, plan.lastRegular);
-      if (tracked) anchor = Math.min(anchor, Date.now());
+      if (tracked) anchor = Math.min(anchor, now);
       const day = new Date(anchor);
       day.setHours(0, 0, 0, 0);
       day.setDate(day.getDate() - 1);
-      for (let i = 0; i < 12 && day.getTime() <= plan.deadline; i++) {
+      const endBound = Math.max(plan.deadline, plan.warAt);
+      for (let i = 0; i < 12 && day.getTime() <= endBound; i++) {
         const start = localClock(day.getTime(), plan.sleep.start);
         const end = localClock(day.getTime(), plan.sleep.end,
           plan.sleep.end < plan.sleep.start ? 1 : 0);
-        if (end >= anchor && start <= plan.deadline) {
+        if (end >= anchor && start <= endBound) {
           events.push({ at: start, title: 'Sleep',
-            detail: `${short(start)}–${short(end)} · no planned doses`, sleep: true });
+            detail: `${short(start)}–${short(end)}`, sleep: true });
         }
         day.setDate(day.getDate() + 1);
       }
     }
     events.sort((a, b) => a.at - b.at);
+    return events;
+  }
+
+  function timeline(plan, tracked, stackLogs) {
+    const events = timelineEvents(plan, tracked, stackLogs);
     return events.map(e => eventHtml(e.title, e.detail, e.precise ? shortPrecise(e.at) : short(e.at),
       e.sleep ? 'sleep' : e.near ? 'near' : e.observed ? 'observed' : '')).join('');
   }
@@ -901,13 +989,17 @@
     if (state.logError) html += '<p class="lws-muted">' + esc(state.logError) + '</p>';
  
     if (!war) {
-      html += caution(settings.manualWar && new Date(settings.manualWar).getTime() <= now
-        ? 'Manual war start has passed. Clear the override in Settings to use the faction API.'
+      html += caution(settings.manualWar &&
+        new Date(settings.manualWar).getTime() + settings.offsetHours * HOUR <= now
+        ? 'Manual readiness deadline has passed. Clear the override in Settings to use the faction API.'
         : 'No upcoming or ongoing war verified. Set a manual war start if needed.');
-    } else if (now >= war.at + settings.offsetHours * HOUR) {
+    } else if (stackingDeadlinePassed(now, war.at, settings.offsetHours)) {
       html += `<div class="lws-priority"><span class="lws-muted">${now >= war.at ? 'WAR UNDERWAY' : 'STACK DEADLINE PASSED'}</span>
         <strong>Stacking deadline has passed. No further pre-war doses are scheduled.</strong></div>` +
         field('War start', `${fmt(war.at)} · ${tct(war.at)}`);
+      if (settings.offsetHours !== 0) {
+        html += field('Readiness deadline', fmt(war.at + settings.offsetHours * HOUR));
+      }
     } else if (!s || cd === null) {
       html += field('War starts', fmt(war.at));
     } else {
@@ -920,10 +1012,11 @@
           : preStackPlan(now, war.at, settings, cd);
       const possibleStack = !tracked && mayInferStack(now, war, settings) && s.energy >= Math.min(settings.targetEnergy, 500); // Only before a successful refresh.
       const futureDue = plan.kind === 'active' && plan.window
-        ? now >= plan.window.available
+        ? doseAvailableNow(now, plan)
         : plan.doses[0] && plan.doses[0] <= now + MINUTE;
       const ready = !!tracked && tracked.status !== 'armed' &&
-        s.energy >= settings.targetEnergy && cd === 0 && !stale;
+        s.energy >= settings.targetEnergy &&
+        (!settings.requireFinalCooldown || cd === 0) && !stale;
       const risk = !plan.feasible || tracked?.status === 'disrupted';
       if (risk || stale) launcher.classList.add('lws-risk');
       else if (ready) launcher.classList.add('lws-ready');
@@ -945,12 +1038,12 @@
                 : '0 E observed. Take Xanax #1, then refresh API';
       } else if (tracked.status === 'armed') {
         stage = risk ? 'AT RISK · ARMED' : 'AWAITING FIRST XANAX';
-        action = s.energy !== 0 ? 'Energy no longer 0 E. Train down before Xanax #1'
-          : cd > 0 ? `Wait for cooldown: ${duration(cd * 1000)}`
-            : 'Take Xanax #1, then refresh to reconcile';
+        action = armedNextAction(now, plan, s.energy, cd);
       } else if (ready) {
         stage = 'READY · VERIFIED BARS';
-        action = 'Energy target reached, drug cooldown clear';
+        action = settings.requireFinalCooldown
+          ? 'Energy target reached, drug cooldown clear'
+          : 'Energy target reached';
       } else {
         stage = risk ? 'AT RISK' : stackLogs.uses.length ? 'STACKING · LOGGED USES' : tracked?.uncertain ? 'STACKING · INFERRED' : 'STACKING ACTIVE';
         if (stale) {
@@ -971,7 +1064,9 @@
       if (risk) warnings.push('Current constraints do not meet the configured readiness deadline.');
       if (plan.kind === 'active' && plan.window) {
         if (plan.window.available > plan.window.latestSafe) {
-          warnings.push('The conservative dose window has closed. Earliest projected cooldown clearance: ' + fmt(plan.earliestReady) + '.');
+          warnings.push('The conservative dose window has closed. Earliest projected ' +
+            (plan.requireFinalCooldown ? 'cooldown clearance: ' : 'energy readiness: ') +
+            fmt(plan.earliestReady) + '.');
         } else if (windowCrossesSleep(
           plan.window.available, plan.window.latestSafe, plan.sleep
         )) {
@@ -1000,7 +1095,7 @@
           <div class="lws-grid">${field('Energy', `${s.energy} / ${settings.targetEnergy} E`)}
           ${field('Drug cooldown', duration(cd * 1000))}</div>`;
         if (!tracked && now < plan.latestStart) {
-          html += field('Last safe regular Xanax', fmt(plan.lastRegular));
+          html += field('Last pre-stack Xanax', fmt(plan.lastRegular));
         }
         html += row('Remaining doses', String(plan.remaining));
         if (plan.kind === 'active' && plan.window) {
@@ -1008,8 +1103,10 @@
             ${field('Latest safe dose time', fmt(plan.window.latestSafe))}</div>`;
         }
         html += (settings.offsetHours !== 0
-            ? row('Final cooldown target', fmt(plan.deadline)) : '') +
-          row('Projected cooldown clear', fmt(plan.ready));
+            ? row('Readiness deadline', fmt(plan.deadline)) : '') +
+          row(settings.requireFinalCooldown ? 'Projected cooldown clear' :
+            plan.remaining ? 'Projected energy readiness' : 'Energy target reached',
+            fmt(plan.ready));
         if (stackLogs.uses.length) {
           html += row('Xanax use log entries', String(stackLogs.uses.length));
           stackLogs.uses.forEach((e, i) => {
@@ -1048,7 +1145,7 @@
     for (const key of ['overview', 'schedule']) {
       root.querySelector('#lws-' + key).classList.toggle('current', tab === key);
     }
-    stamp.textContent = 'v0.3.5 · ' + (state.busy ? 'Updating…' :
+    stamp.textContent = 'v0.4.0 · ' + (state.busy ? 'Updating…' :
       state.updatedAt ? `Read ${short(state.updatedAt)}` : 'Not refreshed');
   }
  
@@ -1093,14 +1190,26 @@
  
   function fillForm() {
     for (const key of Object.keys(defaults)) {
-      form.elements.namedItem(key).value = String(settings[key]);
+      const input = form.elements.namedItem(key);
+      if (input.type === 'checkbox') input.checked = settings[key];
+      else input.value = String(settings[key]);
     }
+    updateSleepInputs();
   }
+  function updateSleepInputs() {
+    const enabled = form.elements.namedItem('sleepEnabled').checked;
+    root.querySelectorAll('.lws-sleep-time').forEach(label => {
+      label.hidden = !enabled;
+    });
+  }
+  form.elements.namedItem('sleepEnabled').addEventListener('change', updateSleepInputs);
   form.addEventListener('submit', event => {
     event.preventDefault();
     const candidate = {
       targetEnergy: Number(form.elements.namedItem('targetEnergy').value),
       offsetHours: Number(form.elements.namedItem('offsetHours').value),
+      sleepEnabled: form.elements.namedItem('sleepEnabled').checked,
+      requireFinalCooldown: form.elements.namedItem('requireFinalCooldown').checked,
       sleepStart: form.elements.namedItem('sleepStart').value,
       sleepEnd: form.elements.namedItem('sleepEnd').value,
       manualWar: form.elements.namedItem('manualWar').value
