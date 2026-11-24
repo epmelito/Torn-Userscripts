@@ -1,9 +1,9 @@
 // ==UserScript==
 // @name         Likidy's War Stack Planner (PDA)
 // @namespace    local.torn.warstack.pda
-// @version      0.4.0
+// @version      0.4.1
 // @license      MIT
-// @description  War-aware stack planner with per-war tracking, log evidence and conservative dose windows.
+// @description  Ranked war Xanax stacking planner with configurable readiness deadlines, sleep schedules, cooldown requirements and stack tracking.
 // @match        https://www.torn.com/*
 // @match        https://torn.com/*
 // @grant        none
@@ -752,16 +752,16 @@
         <button type="button" id="lws-close" aria-label="Close">×</button></header>
       <nav><button type="button" id="lws-overview">Overview</button>
         <button type="button" id="lws-schedule">Schedule</button></nav>
-      <div id="lws-scroll"><div id="lws-content"></div>
+      <div id="lws-scroll" tabindex="0" aria-label="Planner content and settings"><div id="lws-content"></div>
       <details id="lws-settings"><summary>Settings</summary>
         <form id="lws-form">
           <label>Energy target (E)<input name="targetEnergy" type="number" min="1" max="1000" step="1"></label>
           <label>Readiness offset (hours)<input name="offsetHours" type="number" min="-168" max="168" step="0.5"></label>
-          <small>Readiness deadline = war start + offset. Reach the energy target by then; with final cooldown required, it must also clear by then.</small>
+          <small>Deadline = war start + signed offset. Reach the energy target and, if required, clear the final cooldown by then.</small>
           <label class="lws-check"><input name="requireFinalCooldown" type="checkbox">Require final drug cooldown to clear</label>
           <label class="lws-check"><input name="sleepEnabled" type="checkbox">Respect sleep schedule</label>
-          <label class="lws-sleep-time">Sleep starts<input name="sleepStart" type="time"></label>
-          <label class="lws-sleep-time">Wake at<input name="sleepEnd" type="time"></label>
+          <div class="lws-sleep-row"><label>Sleep starts<input name="sleepStart" type="time"></label>
+            <label>Wake at<input name="sleepEnd" type="time"></label></div>
           <label>Manual war start (local)<input name="manualWar" type="datetime-local"></label>
           <small>Leave war start blank to use your faction's API.</small>
           <button type="submit">Save settings</button>
@@ -781,7 +781,8 @@
     #lws-launch.lws-ready{border-color:#4ade80;color:#dcfce7}
     #lws-panel{position:fixed;z-index:2147483001;left:50%;top:50%;transform:translate(-50%,-50%);width:min(410px,calc(100vw - 20px));max-width:calc(100vw - 20px);height:min(620px,86dvh);display:flex;flex-direction:column;overflow:hidden;background:#160e23;border:1px solid #7e3cc1;border-radius:12px;box-shadow:0 7px 40px #000d;padding:12px}
     #lws-panel[hidden]{display:none}
-    #lws-scroll{flex:1;min-height:0;min-width:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
+    #lws-scroll{flex:1;min-height:0;min-width:0;padding-right:10px;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;scrollbar-width:none;-ms-overflow-style:none}
+    #lws-scroll::-webkit-scrollbar{display:none}
     #lws-panel header,#lws-panel nav,#lws-panel footer{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
     #lws-panel header{font-size:16px;margin-bottom:12px}
     #lws-panel button{background:#392050;color:#f4eaff;border:1px solid #75518f;border-radius:6px;padding:8px;cursor:pointer}
@@ -818,12 +819,14 @@
     #lws-form label{gap:3px}
     #lws-form .lws-check{display:flex;align-items:center;gap:8px}
     #lws-form .lws-check input{width:auto;flex:none}
-    #lws-form .lws-sleep-time[hidden]{display:none}
+    #lws-form .lws-sleep-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;min-width:0}
+    #lws-form .lws-sleep-row[hidden]{display:none}
     #lws-form input{display:block;width:100%;min-width:0;max-width:100%;margin:0;background:#21152e;color:#fff;border:1px solid #624275;border-radius:5px;padding:7px;font-size:16px}
     #lws-form small{color:#b5a8c7}
     #lws-form-error{color:#fda4af}
     #lws-panel footer{margin-top:12px;padding-top:9px;border-top:1px solid #39284a}
     @media(max-width:365px){#lws-panel{padding:9px}.lws-grid{gap:6px}.lws-field{padding:7px}}
+    @media(max-width:350px){#lws-form .lws-sleep-row{grid-template-columns:minmax(0,1fr)}}
   `;
   document.head.appendChild(css);
   document.body.appendChild(root);
@@ -1145,7 +1148,7 @@
     for (const key of ['overview', 'schedule']) {
       root.querySelector('#lws-' + key).classList.toggle('current', tab === key);
     }
-    stamp.textContent = 'v0.4.0 · ' + (state.busy ? 'Updating…' :
+    stamp.textContent = 'v0.4.1 · ' + (state.busy ? 'Updating…' :
       state.updatedAt ? `Read ${short(state.updatedAt)}` : 'Not refreshed');
   }
  
@@ -1198,9 +1201,7 @@
   }
   function updateSleepInputs() {
     const enabled = form.elements.namedItem('sleepEnabled').checked;
-    root.querySelectorAll('.lws-sleep-time').forEach(label => {
-      label.hidden = !enabled;
-    });
+    root.querySelector('.lws-sleep-row').hidden = !enabled;
   }
   form.elements.namedItem('sleepEnabled').addEventListener('change', updateSleepInputs);
   form.addEventListener('submit', event => {

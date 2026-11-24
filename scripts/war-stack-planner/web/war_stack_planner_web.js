@@ -1,9 +1,9 @@
 // ==UserScript==
 // @name         Likidy's War Stack Planner
 // @namespace    local.torn.warstack.web
-// @version      0.4.0
+// @version      0.4.1
 // @license      MIT
-// @description  Desktop war stack planner with per-war tracking, Xanax logs and conservative scheduling.
+// @description  Ranked war Xanax stacking planner with configurable readiness deadlines, sleep schedules, cooldown requirements and stack tracking.
 // @match        https://www.torn.com/*
 // @match        https://torn.com/*
 // @connect      api.torn.com
@@ -788,34 +788,36 @@
         <button type="button" id="lws-close" aria-label="Close">×</button></header>
       <nav><button type="button" id="lws-overview">Overview</button>
         <button type="button" id="lws-schedule">Schedule</button></nav>
-      <div id="lws-scroll"><div id="lws-content"></div>
+      <div id="lws-scroll" tabindex="0" aria-label="Planner content and settings"><div id="lws-content"></div>
       <details id="lws-settings"><summary>Settings</summary>
-        <div id="lws-api-settings">
-          <label for="lws-api-key">Torn API key
-            <input id="lws-api-key" type="password" autocomplete="off"
-                   spellcheck="false" placeholder="16-character Torn API key">
-          </label>
-          <small id="lws-key-status"></small>
-          <div class="lws-key-actions">
-            <button type="button" id="lws-key-save">Save API key</button>
-            <button type="button" id="lws-key-clear">Clear key and data</button>
-          </div>
-          <small>Saved privately in Tampermonkey. Requires access to your user bars,
-          cooldowns, drug stats, faction ranked wars and user logs.</small>
-        </div>
         <form id="lws-form">
           <label>Energy target (E)<input name="targetEnergy" type="number" min="1" max="1000" step="1"></label>
           <label>Readiness offset (hours)<input name="offsetHours" type="number" min="-168" max="168" step="0.5"></label>
-          <small>Readiness deadline = war start + offset. Reach the energy target by then; with final cooldown required, it must also clear by then.</small>
+          <small>Deadline = war start + signed offset. Reach the energy target and, if required, clear the final cooldown by then.</small>
           <label class="lws-check"><input name="requireFinalCooldown" type="checkbox">Require final drug cooldown to clear</label>
           <label class="lws-check"><input name="sleepEnabled" type="checkbox">Respect sleep schedule</label>
-          <label class="lws-sleep-time">Sleep starts<input name="sleepStart" type="time"></label>
-          <label class="lws-sleep-time">Wake at<input name="sleepEnd" type="time"></label>
+          <div class="lws-sleep-row"><label>Sleep starts<input name="sleepStart" type="time"></label>
+            <label>Wake at<input name="sleepEnd" type="time"></label></div>
           <label>Manual war start (local)<input name="manualWar" type="datetime-local"></label>
           <small>Leave war start blank to use your faction's API.</small>
           <button type="submit">Save settings</button>
           <span id="lws-form-error" role="status"></span>
         </form>
+        <details id="lws-api-settings"><summary>API settings <span id="lws-key-summary"></span></summary>
+          <div id="lws-api-controls">
+            <label for="lws-api-key">Torn API key
+              <input id="lws-api-key" type="password" autocomplete="off"
+                     spellcheck="false" placeholder="16-character Torn API key">
+            </label>
+            <small id="lws-key-status"></small>
+            <div class="lws-key-actions">
+              <button type="button" id="lws-key-save">Save API key</button>
+              <button type="button" id="lws-key-clear">Clear key and data</button>
+            </div>
+            <small>Saved privately in Tampermonkey. Requires access to your user bars,
+            cooldowns, drug stats, faction ranked wars and user logs.</small>
+          </div>
+        </details>
       </details></div>
       <footer><button id="lws-refresh" type="button">Refresh API</button>
         <span id="lws-stamp"></span></footer>
@@ -828,9 +830,10 @@
     #lws-launch.lws-risk{border-color:#f87171;color:#fecaca}
     #lws-launch.lws-due{border-color:#fbbf24;color:#fde68a}
     #lws-launch.lws-ready{border-color:#4ade80;color:#dcfce7}
-    #lws-panel{position:fixed;z-index:2147483001;left:50%;top:50%;transform:translate(-50%,-50%);width:min(540px,calc(100vw - 24px));max-width:calc(100vw - 24px);height:min(620px,84dvh);display:flex;flex-direction:column;overflow:hidden;background:#160e23;border:1px solid #7e3cc1;border-radius:12px;box-shadow:0 7px 40px #000d;padding:16px}
+    #lws-panel{position:fixed;z-index:2147483001;left:50%;top:50%;transform:translate(-50%,-50%);width:min(540px,calc(100vw - 24px));max-width:calc(100vw - 24px);height:min(760px,90dvh);display:flex;flex-direction:column;overflow:hidden;background:#160e23;border:1px solid #7e3cc1;border-radius:12px;box-shadow:0 7px 40px #000d;padding:16px}
     #lws-panel[hidden]{display:none}
-    #lws-scroll{flex:1;min-height:0;min-width:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
+    #lws-scroll{flex:1;min-height:0;min-width:0;padding-right:12px;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;scrollbar-width:none;-ms-overflow-style:none}
+    #lws-scroll::-webkit-scrollbar{display:none}
     #lws-panel header,#lws-panel nav,#lws-panel footer{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
     #lws-panel header{font-size:16px;margin-bottom:12px}
     #lws-panel button{background:#392050;color:#f4eaff;border:1px solid #75518f;border-radius:6px;padding:8px;cursor:pointer}
@@ -862,21 +865,27 @@
     #lws-actions .danger{border-color:#b56c6c}
     #lws-settings{border-top:1px solid #39284a;padding-top:10px;margin-top:14px;min-width:0}
     #lws-settings summary{cursor:pointer;font-weight:600}
-    #lws-form,#lws-form label,#lws-api-settings,#lws-api-settings label{display:grid;grid-template-columns:minmax(0,1fr);width:100%;min-width:0;max-width:100%;gap:8px}
-    #lws-form{margin-top:14px;border-top:1px solid #39284a;padding-top:12px}
+    #lws-form,#lws-form label,#lws-api-controls label{display:grid;grid-template-columns:minmax(0,1fr);width:100%;min-width:0;max-width:100%;gap:8px}
+    #lws-form{margin-top:10px}
     #lws-form label,#lws-api-settings label{gap:3px}
     #lws-form .lws-check{display:flex;align-items:center;gap:8px}
     #lws-form .lws-check input{width:auto;flex:none}
-    #lws-form .lws-sleep-time[hidden]{display:none}
+    #lws-form .lws-sleep-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;min-width:0}
+    #lws-form .lws-sleep-row[hidden]{display:none}
     #lws-form input,#lws-api-key{display:block;width:100%;min-width:0;max-width:100%;margin:0;background:#21152e;color:#fff;border:1px solid #624275;border-radius:5px;padding:7px;font-size:16px}
     #lws-form small,#lws-api-settings small{color:#b5a8c7}
-    #lws-api-settings{padding-top:12px}
+    #lws-api-settings{border-top:1px solid #39284a;padding-top:10px;margin-top:14px;min-width:0}
+    #lws-api-settings summary{cursor:pointer;font-weight:600}
+    #lws-key-summary{float:right;color:#b8a7c9;font-size:11px;font-weight:400}
+    #lws-api-controls{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;padding-top:12px;min-width:0}
+    #lws-api-settings:not([open]) #lws-api-controls{display:none}
     #lws-key-status{color:#b8a7c9}
     .lws-key-actions{display:flex;flex-wrap:wrap;gap:8px}
     .lws-key-actions button{flex:1 1 170px}
     #lws-form-error{color:#fda4af}
     #lws-panel footer{margin-top:12px;padding-top:9px;border-top:1px solid #39284a}
     @media(max-width:365px){#lws-panel{padding:9px}.lws-grid{gap:6px}.lws-field{padding:7px}}
+    @media(max-width:350px){#lws-form .lws-sleep-row{grid-template-columns:minmax(0,1fr)}}
   `;
   document.head.appendChild(css);
   document.body.appendChild(root);
@@ -1207,7 +1216,7 @@
     for (const key of ['overview', 'schedule']) {
       root.querySelector('#lws-' + key).classList.toggle('current', tab === key);
     }
-    stamp.textContent = 'v0.4.0 · ' + (state.busy ? 'Updating…' :
+    stamp.textContent = 'v0.4.1 · ' + (state.busy ? 'Updating…' :
       state.updatedAt ? `Read ${short(state.updatedAt)}` : 'Not refreshed');
   }
  
@@ -1260,9 +1269,7 @@
   }
   function updateSleepInputs() {
     const enabled = form.elements.namedItem('sleepEnabled').checked;
-    root.querySelectorAll('.lws-sleep-time').forEach(label => {
-      label.hidden = !enabled;
-    });
+    root.querySelector('.lws-sleep-row').hidden = !enabled;
   }
   form.elements.namedItem('sleepEnabled').addEventListener('change', updateSleepInputs);
   form.addEventListener('submit', event => {
@@ -1291,6 +1298,10 @@
   });
  
   function updateKeyStatus() {
+    root.querySelector('#lws-key-summary').textContent = validApiKey(apiKey)
+      ? 'Key saved' : 'Key required';
+    root.querySelector('#lws-api-settings').open = !validApiKey(apiKey);
+    if (!validApiKey(apiKey)) root.querySelector('#lws-settings').open = true;
     keyStatus.textContent = validApiKey(apiKey)
       ? 'API key saved in Tampermonkey. Enter a new one to replace it.'
       : 'No API key configured.';

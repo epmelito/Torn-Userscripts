@@ -1,5 +1,9 @@
 # Gym Advisor PDA changelog
 
+## 0.6.1
+
+- Aligned the userscript description across Web and PDA metadata; functionality is unchanged.
+
 ## 0.6.0
 
 - Read current happiness from Torn's resource UI, including outside the gym, and automatically recalculate recommendations and gain estimates when it changes.
