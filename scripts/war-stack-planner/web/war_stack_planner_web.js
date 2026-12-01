@@ -27,6 +27,10 @@
   const OBS_KEY = 'likidy-warstack-web-last-observation-v1';
   const LOG_KEY = 'likidy-warstack-web-dose-logs-v1';
   const API_KEY_KEY = 'likidy-warstack-web-api-key-v1';
+  const ADJUSTMENT_KEY = 'likidy-warstack-web-adjustments-v1';
+  const STOP_KEY = 'likidy-warstack-web-stopped-war-v1';
+  const ADJUSTMENT_VIEW_KEY = 'likidy-warstack-web-adjustment-view-v1';
+  const OPTIMIZATION_KEY = 'likidy-warstack-web-optimization-v1';
   const PANEL_ID = 'likidy-warstack-web';
   const defaults = {
     targetEnergy: 1000,
@@ -37,6 +41,25 @@
     sleepEnd: '08:00',
     manualWar: ''
   };
+  const optimizationDefaults = {
+    sleepSuggestionsEnabled: true, maxLaterBedtimeMinutes: 30,
+    maxEarlierWakeMinutes: 60, readinessSuggestionsEnabled: true,
+    maxReadinessDelayMinutes: 120
+  };
+
+  function validOptimizationPreferences(value) {
+    return !!value &&
+      typeof value.sleepSuggestionsEnabled === 'boolean' &&
+      typeof value.readinessSuggestionsEnabled === 'boolean' &&
+      ['maxLaterBedtimeMinutes', 'maxEarlierWakeMinutes',
+        'maxReadinessDelayMinutes'].every(key =>
+        Number.isInteger(value[key]) && value[key] >= 0 && value[key] <= 10080);
+  }
+
+  function migrateOptimizationPreferences(value) {
+    const merged = { ...optimizationDefaults, ...value };
+    return validOptimizationPreferences(merged) ? merged : { ...optimizationDefaults };
+  }
  
   function parseClock(value) {
     const match = /^(\d\d):(\d\d)$/.exec(value);
@@ -199,6 +222,1412 @@
       projectedEnergy: Math.min(1000, energy + remaining * 250),
       feasible: windowFeasible && ready <= deadline
     };
+  }
+
+  // Pure replacement planner. Every invocation starts from an observed snapshot;
+  // projected doses are never fed back as evidence of use or preparation.
+  function adaptivePlan(input, mixedFirstStack = false) {
+    const { now, snapshot, warAt, settings, stackState = 'pre',
+      observedDoses = null, observedHistory = null,
+      effectiveConstraints = {} } = input;
+    if (!Number.isFinite(now) || !validSnapshot(snapshot) ||
+        snapshot.at > now || now - snapshot.at > FRESH_MS ||
+        !Number.isFinite(warAt) ||
+        !validSettings(settings) || !['pre', 'active'].includes(stackState) ||
+        !Array.isArray(observedDoses) && observedDoses !== null) {
+      throw new TypeError('Invalid adaptive planner input');
+    }
+    const deadline = effectiveConstraints.deadline ??
+      warAt + settings.offsetHours * HOUR;
+    if (!Number.isFinite(deadline)) throw new TypeError('Invalid deadline');
+    // sleepDays is keyed by the local date on which a normal sleep interval
+    // starts. bedtimeAt and wakeAt are independent, minute-aligned epoch-ms
+    // instants. An omitted boundary keeps that night's normal clock time;
+    // wake must follow bed. Disabled/equal normal sleep creates no intervals.
+    const days = effectiveConstraints.sleepDays ?? {};
+    if (days === null || typeof days !== 'object' || Array.isArray(days) ||
+        Object.entries(days).some(([key, value]) =>
+          !/^\d{4}-\d\d-\d\d$/.test(key) || !value ||
+          value.bedtimeAt !== undefined &&
+            (!Number.isFinite(value.bedtimeAt) || value.bedtimeAt % MINUTE !== 0) ||
+          value.wakeAt !== undefined &&
+            (!Number.isFinite(value.wakeAt) || value.wakeAt % MINUTE !== 0))) {
+      throw new TypeError('Invalid sleep overrides');
+    }
+    const history = observedHistory ?? { status: observedDoses === null
+      ? 'unknown' : 'partial', doses: observedDoses ?? [] };
+    if (!history || !['complete', 'partial', 'unknown'].includes(history.status) ||
+        !Array.isArray(history.doses) || history.doses.some(dose =>
+          !Number.isFinite(typeof dose === 'number' ? dose : dose?.at) ||
+          (typeof dose === 'number' ? dose : dose.at) > now) ||
+        history.status === 'unknown' && history.doses.length !== 0) {
+      throw new TypeError('Invalid observed history');
+    }
+    const horizon = now + 21 * 24 * HOUR;
+    const intendedCombatStart = Math.max(warAt, deadline);
+    if (deadline > horizon) return {
+      now, warAt, deadline, intendedCombatStart,
+      classification: 'outside_horizon', recommended: null, next: null,
+      scenarios: null, reasons: ['beyond_21_day_horizon']
+    };
+    const currentClear = now + Math.max(0,
+      snapshot.cooldown * 1000 - (now - snapshot.at));
+    const remaining = stackState === 'active'
+      ? Math.ceil(Math.max(0, settings.targetEnergy - snapshot.energy) / 250)
+      : Math.ceil(settings.targetEnergy / 250);
+    const preparation = stackState === 'pre'
+      ? 'zero_energy_required_before_stack'
+      : 'active_stack_observed';
+
+    function dayKey(ms) {
+      const d = new Date(ms);
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    }
+    const intervals = [];
+    if (settings.sleepEnabled && settings.sleepStart !== settings.sleepEnd) {
+      // Local Date construction uses the earlier repeated clock occurrence;
+      // a nonexistent spring clock advances to its normalized local time.
+      const day = new Date(now);
+      day.setHours(0, 0, 0, 0);
+      day.setDate(day.getDate() - 2);
+      const last = Math.max(deadline, intendedCombatStart) + 2 * 24 * HOUR;
+      while (day.getTime() <= last) {
+        const anchor = day.getTime();
+        const override = days[dayKey(anchor)] ?? {};
+        const start = override.bedtimeAt ??
+          localClock(anchor, parseClock(settings.sleepStart));
+        const end = override.wakeAt ?? localClock(anchor,
+          parseClock(settings.sleepEnd),
+          parseClock(settings.sleepStart) > parseClock(settings.sleepEnd) ? 1 : 0);
+        if (start >= end) {
+          const normalizedBed = override.bedtimeAt === undefined &&
+            minuteOfDay(start) !== parseClock(settings.sleepStart);
+          const normalizedWake = override.wakeAt === undefined &&
+            minuteOfDay(end) !== parseClock(settings.sleepEnd);
+          // A nonexistent local boundary can collapse a normal spring night.
+          // Explicit reversed boundaries remain invalid.
+          if (override.bedtimeAt !== undefined || override.wakeAt !== undefined ||
+              !normalizedBed && !normalizedWake) {
+            throw new TypeError('Sleep wake must follow bedtime');
+          }
+        } else {
+          // Existing v1 wake records need no storage migration: wakeAt opens
+          // a five-minute dose window, then normal unavailability resumes.
+          // A missed window grants no later slot before normal wake.
+          const normalWake = localClock(anchor, parseClock(settings.sleepEnd),
+            parseClock(settings.sleepStart) > parseClock(settings.sleepEnd) ? 1 : 0);
+          if (override.wakeAt !== undefined && end < normalWake) {
+            intervals.push({ start, end });
+            if (end + 5 * MINUTE < normalWake) intervals.push({
+              start: end + 5 * MINUTE, end: normalWake,
+              alarmReturn: true });
+          } else intervals.push({ start, end });
+        }
+        day.setDate(day.getDate() + 1);
+      }
+      intervals.sort((a, b) => a.start - b.start);
+    }
+    function nextAwake(ms, exact = false) {
+      let t = exact ? ms : Math.ceil(ms / MINUTE) * MINUTE;
+      for (const interval of intervals) {
+        if (interval.start <= t && t < interval.end) t = interval.end;
+      }
+      return exact ? t : Math.ceil(t / MINUTE) * MINUTE;
+    }
+    function previousAwake(ms) {
+      let t = ms;
+      for (let i = intervals.length - 1; i >= 0; i--) {
+        const interval = intervals[i];
+        if (interval.start <= t && t < interval.end) {
+          t = Math.floor((interval.start - 1) /
+            (interval.alarmReturn ? 1000 : MINUTE)) *
+            (interval.alarmReturn ? 1000 : MINUTE);
+        }
+      }
+      return t;
+    }
+    function forward(first, count, cooldown, firstStackCooldown = cooldown) {
+      const doses = [];
+      for (let i = 0, t = first; i < count;
+          i++, t = doses[i - 1] + (i === 1 ? firstStackCooldown : cooldown)) {
+        doses.push(nextAwake(t, true));
+      }
+      return doses;
+    }
+    function backward(count, cooldown, lastDoseLimit = Infinity,
+      firstStackCooldown = cooldown) {
+      const doses = Array(count);
+      let bound = settings.requireFinalCooldown
+        ? deadline - cooldown : Math.ceil(deadline / MINUTE) * MINUTE - MINUTE;
+      bound = Math.min(bound, lastDoseLimit);
+      for (let i = count - 1; i >= 0; i--) {
+        doses[i] = previousAwake(bound);
+        bound = doses[i] - (i === 1 ? firstStackCooldown : cooldown);
+      }
+      return doses;
+    }
+    let reliableFits = false;
+    let reliableRegularCount = 0;
+    function scenario(hours, firstStackHours = hours) {
+      const cooldown = hours * HOUR;
+      const firstStackCooldown = firstStackHours * HOUR;
+      const firstAvailable = nextAwake(Math.max(now, currentClear), true);
+      const limits = [Infinity, intendedCombatStart - cooldown,
+        localClock(warAt, 23 * 60 + 59)];
+      const observedStackWarDay = history.doses.filter(dose =>
+        typeof dose === 'object' && dose.kind === 'stack' &&
+        dayKey(dose.at) === dayKey(warAt)).length;
+
+      function candidate(limit) {
+        const latest = backward(remaining, cooldown, limit,
+          firstStackCooldown);
+        const regular = [];
+        let eligible = firstAvailable;
+        if (stackState === 'pre' && remaining && (latest[0] >= eligible || input.minimumRegular > 0)) {
+          // Moving an eligible regular dose earlier cannot make later doses
+          // less feasible. The next dose remains subject to observed cooldown.
+          while (regular.length < Math.min(100, input.regularLimit ?? 100)) {
+            const afterRegular = nextAwake(eligible + cooldown, true);
+            if (afterRegular > latest[0] && regular.length >= (input.minimumRegular ?? 0)) break;
+            regular.push(eligible);
+            eligible = afterRegular;
+          }
+        }
+        // Keep every viable backward timestamp, including later doses after
+        // a sleep gap. Only an already missed first slot needs rebuilding.
+        const stack = remaining && latest[0] < eligible
+          ? forward(eligible, remaining, cooldown, firstStackCooldown) : latest;
+        // With no training benefit left, protect the next useful awake slot.
+        // Keep the final dose late where doing so does not cost recovery.
+        if (hours < 8 && (!reliableFits || regular.length > reliableRegularCount) && stack.length) {
+          const early = forward(eligible, remaining, cooldown, firstStackCooldown);
+          for (let i = 0; i < stack.length - 1; i++) {
+            const at = i ? nextAwake(stack[i - 1] +
+              (i === 1 ? firstStackCooldown : cooldown), true) : early[0];
+            const alarm = intervals.some(interval => interval.alarmReturn &&
+              at >= interval.start - 5 * MINUTE && at < interval.start);
+            if (!alarm || stack[i] < at || intervals.some(interval => interval.alarmReturn &&
+                stack[i] >= interval.start - 5 * MINUTE && stack[i] < interval.start)) stack[i] = at;
+          }
+          const last = stack.length - 1;
+          const earliestLast = last ? nextAwake(stack[last - 1] + cooldown, true) : eligible;
+          // With only the final cooldown left, waiting cannot create training
+          // value. Preserve enough margin for an eight-hour final cooldown.
+          stack[last] = Math.max(earliestLast, Math.min(stack[last],
+            previousAwake(deadline - (settings.requireFinalCooldown ? 8 * HOUR : 0))));
+          if (stack.length === 1) stack[0] = eligible;
+        }
+        const energyReady = remaining ? stack.at(-1) : now;
+        const cooldownClear = remaining ? energyReady + cooldown : currentClear;
+        const ready = settings.requireFinalCooldown
+          ? Math.max(energyReady, cooldownClear) : energyReady;
+        const deadlineMet = settings.requireFinalCooldown
+          ? ready <= deadline : ready < deadline;
+        const feasible = snapshot.energy <= 1000 && deadlineMet &&
+          stack.every((t, i) => t >= now && t >= currentClear &&
+            (i === 0 || t - stack[i - 1] >=
+              (i === 1 ? firstStackCooldown : cooldown))) &&
+          (regular.length === 0 || !remaining ||
+            stack[0] - regular.at(-1) >= cooldown);
+        const projected = [...regular.map(at => ({ at, kind: 'regular' })),
+          ...stack.map(at => ({ at, kind: 'stack' }))];
+        const daily = {};
+        for (const dose of projected) {
+          const day = dayKey(dose.at);
+          (daily[day] ??= { projectedRegular: 0, projectedStack: 0,
+            observed: history.status === 'unknown' ? null : 0,
+            observedStatus: history.status })[
+            dose.kind === 'regular' ? 'projectedRegular' : 'projectedStack']++;
+        }
+        for (const dose of history.doses) {
+          const t = typeof dose === 'number' ? dose : dose.at;
+          const day = dayKey(t);
+          const entry = daily[day] ??= { projectedRegular: 0,
+            projectedStack: 0, observed: history.status === 'unknown' ? null : 0,
+            observedStatus: history.status };
+          if (entry.observed !== null) entry.observed++;
+        }
+        const warDayDoses = stack.filter(t => dayKey(t) === dayKey(warAt)).length;
+        const totalWarDayStack = warDayDoses + observedStackWarDay;
+        const combatOpportunity = cooldownClear <= intendedCombatStart;
+        if (combatOpportunity) {
+          const day = dayKey(intendedCombatStart);
+          const entry = daily[day] ??= { projectedRegular: 0, projectedStack: 0,
+            observed: history.status === 'unknown' ? null : 0, observedStatus: history.status };
+          entry.potentialCombat = 1;
+        }
+        const dailyPenalty = Object.values(daily).reduce((sum, entry) => {
+          const count = entry.projectedRegular + entry.projectedStack +
+            (entry.observed ?? 0) + (entry.potentialCombat ?? 0);
+          return sum + Math.abs(3 - count);
+        }, 0);
+        const projectedEnergy = stackState === 'active'
+          ? Math.min(1000, snapshot.energy + remaining * 250)
+          : Math.min(1000, remaining * 250);
+        const reasons = [];
+        if (snapshot.energy > 1000) reasons.push('energy_above_capacity');
+        if (!deadlineMet) reasons.push('deadline_missed');
+        if (!feasible && reasons.length === 0) reasons.push('dose_window_missed');
+        return { futureCooldownHours: hours,
+          ...(firstStackHours !== hours
+            ? { firstStackCooldownHours: firstStackHours } : {}),
+          feasible, reasons, regular, stack,
+          lastRegular: regular.at(-1) ?? null, stackStart: stack[0] ?? null,
+          energyReady, cooldownClear, ready, projectedEnergy,
+          combatOpportunity,
+          warDayDoses, totalWarDayStack, daily,
+          comparison: { regularCount: regular.length,
+            projectedTotal: projected.length, dailyPenalty,
+            twoWarDayDoses: totalWarDayStack >= 2,
+            stackStart: stack[0] ?? null,
+            targetHoldDuration: Math.max(0, intendedCombatStart - energyReady),
+            capDuration: projectedEnergy === 1000
+              ? Math.max(0, intendedCombatStart - energyReady) : 0,
+            cooldownIdle: projected.reduce((sum, dose, i) => i
+              ? sum + Math.max(0, dose.at - projected[i - 1].at -
+                (i === regular.length + 1 &&
+                  projected[i - 1].kind === 'stack'
+                  ? firstStackCooldown : cooldown))
+              : sum, 0),
+            deadlineMargin: deadline - ready }
+        };
+      }
+      const candidates = limits.map(candidate);
+      candidates.sort((a, b) => {
+        const x = a.comparison;
+        const y = b.comparison;
+        for (const [left, right] of [
+          [Number(b.feasible), Number(a.feasible)],
+          [Number(b.combatOpportunity), Number(a.combatOpportunity)],
+          [y.regularCount, x.regularCount],
+          [y.projectedTotal, x.projectedTotal],
+          [x.dailyPenalty, y.dailyPenalty],
+          [Number(y.twoWarDayDoses), Number(x.twoWarDayDoses)],
+          [y.stackStart ?? -Infinity, x.stackStart ?? -Infinity],
+          [x.capDuration, y.capDuration],
+          [x.cooldownIdle, y.cooldownIdle]
+        ]) {
+          if (left !== right) return left - right;
+        }
+        const aTimes = [...a.regular, ...a.stack];
+        const bTimes = [...b.regular, ...b.stack];
+        for (let i = 0; i < Math.min(aTimes.length, bTimes.length); i++) {
+          if (aTimes[i] !== bTimes[i]) return aTimes[i] - bTimes[i];
+        }
+        return 0;
+      });
+      return { ...candidates[0], candidateComparisons: candidates.map(item => ({
+        feasible: item.feasible, combatOpportunity: item.combatOpportunity,
+        ...item.comparison
+      })) };
+    }
+    const conservative = mixedFirstStack && stackState === 'pre' && remaining > 1
+      ? scenario(8, 7) : scenario(8);
+    reliableFits = conservative.feasible;
+    reliableRegularCount = conservative.regular.length;
+    const midpoint = mixedFirstStack ? null : scenario(7);
+    const favourable = mixedFirstStack ? null : scenario(6);
+    const classification = mixedFirstStack
+      ? conservative.feasible ? 'feasible_mixed' : 'infeasible_mixed'
+      : conservative.feasible ? 'feasible_8h'
+        : midpoint.feasible || favourable.feasible ? 'shorter_cooldown_only'
+          : 'infeasible_6h';
+    const recommended = mixedFirstStack ? conservative.feasible ? conservative : null
+      : midpoint.feasible ? midpoint : conservative.feasible ? conservative : null;
+    const next = recommended?.regular[0] !== undefined
+      ? { kind: 'regular', at: recommended.regular[0],
+        condition: 'energy_space_for_training_dose_required' }
+      : recommended?.stack[0] !== undefined
+        ? { kind: 'stack', at: recommended.stack[0],
+          condition: stackState === 'pre' ? preparation : null }
+        : null;
+    return { now, warAt, deadline, intendedCombatStart,
+      currentCooldownClear: currentClear,
+      firstAvailable: nextAwake(Math.max(now, currentClear), true),
+      sleepIntervals: intervals, observedHistoryStatus: history.status,
+      stackState, observedEnergy: snapshot.energy,
+      zeroEnergyObservedNow: snapshot.energy === 0,
+      preparation, remainingStackDoses: remaining,
+      projectionAssumptions: ['each_scheduled_xanax_succeeds',
+        'each_dose_is_taken_on_time',
+        'regular_training_energy_is_spent_before_the_next_dose',
+        'zero_energy_is_confirmed_before_first_stack_dose'],
+      classification, next, recommended,
+      conditional: !!recommended && (recommended.futureCooldownHours < 8 ||
+        !!recommended.firstStackCooldownHours),
+      scenarios: mixedFirstStack ? { conservative }
+        : { conservative, midpoint, favourable },
+      // Daily count uses |3 - known/projected doses| as a soft proxy.
+      // Unknown observed doses contribute no invented count.
+      objectiveOrder: ['feasible', 'combatOpportunity', 'regularCount',
+        'projectedTotal', 'dailyPenalty', 'twoWarDayDoses',
+        'stackStart', 'capDuration',
+        'cooldownIdle', 'earliestTimestamp'] };
+  }
+
+  // Projection is not consent. Existing authorization paths explicitly use
+  // the reliability reference until the player selects conditional timing.
+  function reliabilityPlan(input) {
+    const plan = adaptivePlan(input);
+    if (!plan.scenarios) return plan;
+    const recommended = plan.scenarios.conservative.feasible ? plan.scenarios.conservative : null;
+    return { ...plan, recommended, conditional: false,
+      next: recommended ? recommended.regular.length
+        ? { kind: 'regular', at: recommended.regular[0], condition: 'energy_space_for_training_dose_required' }
+        : recommended.stack.length ? { kind: 'stack', at: recommended.stack[0],
+          condition: plan.stackState === 'pre' ? plan.preparation : null } : null : null };
+  }
+
+  function mixedCooldownPlan(input) {
+    if (input.stackState === 'active' ||
+        Math.ceil(input.settings.targetEnergy / 250) < 2) return null;
+    return adaptivePlan(input, true);
+  }
+
+  // Pure advisory search. Every candidate goes through adaptivePlan; nothing
+  // here changes the authorized baseline or persists a proposed constraint.
+  function planTimeBenefits(basePlan, nextPlan) {
+    const base = basePlan.recommended;
+    const next = nextPlan.recommended;
+    if (!base || !next ||
+        basePlan.intendedCombatStart !== nextPlan.intendedCombatStart ||
+        base.regular.length !== next.regular.length ||
+        base.stack.length !== next.stack.length) {
+      return { cooldownSaved: null, capSaved: null };
+    }
+    function usefulIdle(schedule) {
+      let idle = 0;
+      for (const doses of [schedule.regular, schedule.stack]) {
+        for (let i = 1; i < doses.length; i++)
+          idle += Math.max(0, doses[i] - doses[i - 1] - 8 * HOUR);
+      }
+      return idle;
+    }
+    return { cooldownSaved: usefulIdle(base) - usefulIdle(next),
+      capSaved: base.comparison.capDuration - next.comparison.capDuration };
+  }
+
+  function evaluateAlternatives(input) {
+    const baseline = reliabilityPlan(input);
+    const mixed = mixedCooldownPlan(input);
+    const preferences = {
+      sleepSuggestionsEnabled: true, maxLaterBedtimeMinutes: 30,
+      maxEarlierWakeMinutes: 60, readinessSuggestionsEnabled: true,
+      maxReadinessDelayMinutes: 120,
+      ...input.optimizationPreferences
+    };
+    const limits = ['maxLaterBedtimeMinutes', 'maxEarlierWakeMinutes',
+      'maxReadinessDelayMinutes'];
+    if (typeof preferences.sleepSuggestionsEnabled !== 'boolean' ||
+        typeof preferences.readinessSuggestionsEnabled !== 'boolean' ||
+        limits.some(key => !Number.isInteger(preferences[key]) ||
+          preferences[key] < 0 || preferences[key] > 10080)) {
+      throw new TypeError('Invalid alternative preferences');
+    }
+    const diagnostics = { maxEvaluations: 240, evaluated: 0,
+      duplicatesAvoided: 0, relevantNights: 0, nightSelectionTruncated: false,
+      combinationLimit: null, truncated: false, refinementCalls: 0 };
+    const completedStack = input.stackState === 'active' &&
+      input.snapshot.energy >= input.settings.targetEnergy;
+    const observedClear = input.now + Math.max(0,
+      input.snapshot.cooldown * 1000 - (input.now - input.snapshot.at));
+    const currentReadiness = completedStack ? {
+      energyReadyNow: true,
+      cooldownClearAt: observedClear,
+      status: !input.settings.requireFinalCooldown ||
+        observedClear <= input.now
+        ? 'ready_now' : 'cooldown_pending',
+      historicalDeadlinePassed: input.now > baseline.deadline
+    } : null;
+    if (completedStack) return {
+      baseline, mixed, primary: null, others: [], currentReadiness,
+      diagnostics: { ...diagnostics, coverage: 'completed_stack' }
+    };
+    if (baseline.classification === 'outside_horizon') return {
+      baseline, mixed, primary: null, others: [], currentReadiness, diagnostics: {
+        ...diagnostics, coverage: 'outside_horizon' }
+    };
+    const { now, warAt, settings } = input;
+    const originalDeadline = warAt + settings.offsetHours * HOUR;
+    const accepted = input.effectiveConstraints ?? {};
+    const acceptedDays = accepted.sleepDays ?? {};
+    const atoms = [];
+    const minute = MINUTE;
+    const sleepEnabled = preferences.sleepSuggestionsEnabled &&
+      settings.sleepEnabled && settings.sleepStart !== settings.sleepEnd;
+    const latestDeadline = originalDeadline +
+      preferences.maxReadinessDelayMinutes * minute;
+    if (sleepEnabled) {
+      const nights = [];
+      const day = new Date(now);
+      day.setHours(0, 0, 0, 0);
+      day.setDate(day.getDate() - 1);
+      const last = Math.min(latestDeadline, now + 21 * 24 * HOUR);
+      while (day.getTime() <= last) {
+        const anchor = day.getTime();
+        const key = `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, '0')}-${String(day.getDate()).padStart(2, '0')}`;
+        const normalBed = localClock(anchor, parseClock(settings.sleepStart));
+        const normalWake = localClock(anchor, parseClock(settings.sleepEnd),
+          parseClock(settings.sleepStart) > parseClock(settings.sleepEnd) ? 1 : 0);
+        const currentBed = acceptedDays[key]?.bedtimeAt ?? normalBed;
+        const currentWake = acceptedDays[key]?.wakeAt ?? normalWake;
+        if (normalBed < normalWake && currentBed < currentWake &&
+            currentWake > now && currentBed < last) {
+          nights.push({ key, normalBed, normalWake, currentBed, currentWake });
+        }
+        day.setDate(day.getDate() + 1);
+      }
+      diagnostics.relevantNights = nights.length;
+      const selected = nights;
+      for (const night of selected) {
+        const laterLimit = Math.min(night.normalBed +
+          preferences.maxLaterBedtimeMinutes * minute, night.currentWake - minute);
+        if (night.normalBed >= now && night.currentBed >= now &&
+            laterLimit > night.currentBed) {
+          atoms.push({ kind: 'bedtime', key: night.key,
+            field: 'bedtimeAt', originalAt: night.normalBed,
+            fromAt: night.currentBed, maxAt: laterLimit,
+            direction: 1 });
+        }
+        const earlierLimit = Math.max(night.normalWake -
+          preferences.maxEarlierWakeMinutes * minute, night.currentBed + minute,
+          Math.ceil(now / minute) * minute);
+        if (night.normalWake >= now && night.currentWake >= now &&
+            earlierLimit < night.currentWake) {
+          atoms.push({ kind: 'wake', key: night.key,
+            field: 'wakeAt', originalAt: night.normalWake,
+            fromAt: night.currentWake, maxAt: earlierLimit,
+            direction: -1 });
+        }
+      }
+    }
+    if (preferences.readinessSuggestionsEnabled &&
+        latestDeadline > baseline.deadline) {
+      atoms.push({ kind: 'readiness', originalAt: originalDeadline,
+        fromAt: baseline.deadline, maxAt: latestDeadline,
+        direction: 1 });
+    }
+    const seen = new Map();
+    const found = [];
+    const mixedFound = [];
+    const centralFound = [];
+    function changeAt(atom, value) {
+      return { kind: atom.kind, key: atom.key ?? null,
+        field: atom.field ?? 'deadline', originalAt: atom.originalAt,
+        fromAt: atom.fromAt, toAt: value,
+        minutesFromOriginal: Math.round(Math.abs(value - atom.originalAt) / minute),
+        additionalMinutes: Math.round(Math.abs(value - atom.fromAt) / minute) };
+    }
+    function evaluate(changes) {
+      const ordered = [...changes].sort((a, b) =>
+        `${a.kind}:${a.key ?? ''}`.localeCompare(`${b.kind}:${b.key ?? ''}`));
+      const key = ordered.map(c => `${c.kind}:${c.key ?? ''}:${c.toAt}`).join('|');
+      if (seen.has(key)) {
+        diagnostics.duplicatesAvoided++;
+        return seen.get(key);
+      }
+      if (diagnostics.evaluated >= diagnostics.maxEvaluations) {
+        diagnostics.truncated = true;
+        return null;
+      }
+      const sleepDays = { ...acceptedDays };
+      let deadline = accepted.deadline;
+      for (const change of ordered) {
+        if (change.kind === 'readiness') deadline = change.toAt;
+        else sleepDays[change.key] = { ...sleepDays[change.key],
+          [change.field]: change.toAt };
+      }
+      // A combination can reverse a night even when each boundary alone did
+      // not. Leave that candidate out rather than relaxing the sleep rule.
+      let plan;
+      const constraints = { ...accepted, sleepDays,
+        ...(deadline === undefined ? {} : { deadline }) };
+      try {
+        plan = reliabilityPlan({ ...input, effectiveConstraints: constraints });
+      } catch (error) {
+        if (!(error instanceof TypeError) ||
+            error.message !== 'Sleep wake must follow bedtime') throw error;
+        seen.set(key, null);
+        return null;
+      }
+      diagnostics.evaluated++;
+      const base = baseline.recommended;
+      const next = plan.recommended;
+      const feasibleGain = !!next && !base;
+      const regularGain = next ? next.regular.length - (base?.regular.length ?? 0) : 0;
+      const combatGain = !!next?.combatOpportunity && !base?.combatOpportunity;
+      const { cooldownSaved, capSaved } = planTimeBenefits(baseline, plan);
+      const higherPriorityLost = !!base &&
+        (!next || base.combatOpportunity && !next.combatOpportunity ||
+          next.regular.length < base.regular.length);
+      const reasons = [];
+      if (feasibleGain) reasons.push('eight_hour_feasibility_restored');
+      if (combatGain) reasons.push('combat_xanax_opportunity_gained');
+      if (regularGain > 0) reasons.push('regular_xanax_added');
+      if (!ordered.some(c => c.kind === 'readiness') ||
+          feasibleGain || combatGain || regularGain > 0) {
+        if (cooldownSaved !== null && cooldownSaved >= HOUR) {
+          reasons.push('cooldown_idle_reduced');
+        }
+        if (capSaved !== null && capSaved >= HOUR) reasons.push('cap_hold_reduced');
+      }
+      const material = !!next && !higherPriorityLost && reasons.length > 0;
+      const sleepMinutes = ordered.filter(c => c.kind !== 'readiness')
+        .reduce((sum, c) => sum + c.additionalMinutes, 0);
+      const readinessMinutes = ordered.find(c => c.kind === 'readiness')
+        ?.minutesFromOriginal ?? Math.round((baseline.deadline - originalDeadline) / minute);
+      const result = { changes: ordered, effectiveConstraints: {
+        ...constraints
+      }, plan, material, reasons,
+      differences: { feasibleGain, regularGain, combatGain,
+        cooldownSaved, capSaved },
+      disruption: { sleepMinutes,
+        changedSleepBoundaries: ordered.filter(c => c.kind !== 'readiness').length,
+        readinessMinutes } };
+      seen.set(key, result);
+      if (material) found.push(result);
+      if (mixed) {
+        const mixedPlan = mixedCooldownPlan({ ...input,
+          effectiveConstraints: constraints });
+        const prior = mixed.recommended;
+        const nextMixed = mixedPlan?.recommended;
+        const mixedFeasibleGain = !!nextMixed && !prior;
+        const mixedRegularGain = nextMixed
+          ? nextMixed.regular.length - (prior?.regular.length ?? 0) : 0;
+        const mixedCombatGain = !!nextMixed?.combatOpportunity &&
+          !prior?.combatOpportunity;
+        const mixedCapSaved = prior && nextMixed &&
+          prior.regular.length === nextMixed.regular.length
+          ? prior.comparison.capDuration - nextMixed.comparison.capDuration
+          : null;
+        const mixedReasons = [];
+        if (mixedFeasibleGain) mixedReasons.push('eight_hour_feasibility_restored');
+        if (mixedCombatGain) mixedReasons.push('combat_xanax_opportunity_gained');
+        if (mixedRegularGain > 0) mixedReasons.push('regular_xanax_added');
+        if (mixedCapSaved >= HOUR) mixedReasons.push('cap_hold_reduced');
+        const mixedHigherPriorityLost = !!prior && (!nextMixed ||
+          prior.combatOpportunity && !nextMixed.combatOpportunity ||
+          nextMixed.regular.length < prior.regular.length);
+        if (nextMixed && !mixedHigherPriorityLost && mixedReasons.length) {
+          mixedFound.push({ ...result, plan: mixedPlan, material: true,
+            assumption: 'mixed_first_stack', reasons: mixedReasons,
+            differences: { feasibleGain: mixedFeasibleGain,
+              regularGain: mixedRegularGain, combatGain: mixedCombatGain,
+              cooldownSaved: null, capSaved: mixedCapSaved } });
+        }
+      }
+      const central = plan.scenarios?.midpoint;
+      const priorCentral = baseline.scenarios.midpoint;
+      result.variants = [{ ...result }];
+      if (central?.feasible && (!plan.recommended ||
+          central.regular.length > plan.recommended.regular.length)) {
+        const regularGain = central.regular.length - (baseline.recommended?.regular.length ?? 0);
+        const centralGain = central.regular.length - (priorCentral.feasible ? priorCentral.regular.length : 0);
+        const reasons = [];
+        if (regularGain > 0) reasons.push('regular_xanax_added');
+        if (!priorCentral.feasible) reasons.push('conditional_feasibility_restored');
+        if (centralGain > 0 || !priorCentral.feasible || regularGain > 0) {
+          const fallback = reliabilityPlan({ ...input, effectiveConstraints: constraints,
+            minimumRegular: central.regular.length, regularLimit: central.regular.length }).scenarios.conservative;
+          const option = { ...result, assumption: 'seven', conditional: true, fallback,
+            plan: { ...plan, recommended: central, conditional: true,
+              next: central.regular.length ? { kind: 'regular', at: central.regular[0],
+                condition: 'energy_space_for_training_dose_required' }
+                : central.stack.length ? { kind: 'stack', at: central.stack[0],
+                  condition: plan.stackState === 'pre' ? plan.preparation : null } : null },
+            material: true, reasons, differences: {
+              feasibleGain: !baseline.recommended, regularGain,
+              combatGain: central.combatOpportunity && !baseline.recommended?.combatOpportunity,
+              cooldownSaved: null, capSaved: null } };
+          delete option.variants;
+          const laterRiskAllowed = preferences.readinessSuggestionsEnabled && accepted.deadline === undefined;
+          // A no-change commitment needs a reachable, explicitly opt-in fallback.
+          // Combined future opportunities retain their full fallback consequence.
+          if ((fallback.ready <= plan.deadline || laterRiskAllowed) &&
+              (changes.length || fallback.ready <= latestDeadline)) {
+            centralFound.push(option);
+            result.variants.push(option);
+          }
+        }
+      }
+      const mixedOption = mixedFound.findLast(item => item.effectiveConstraints === result.effectiveConstraints);
+      if (mixedOption) result.variants.push(mixedOption);
+      return result;
+    }
+    function atMaximum(group) {
+      return group.map(atom => changeAt(atom, atom.maxAt));
+    }
+    // Start from window-wide authorizations, then remove boundaries which do
+    // not contribute to each scenario's outcome. This crosses flat regions
+    // (four or more jointly necessary changes) without enumerating subsets.
+    const sameOutcome = (candidate, seed) => candidate?.plan.recommended?.feasible &&
+      candidate.plan.recommended.regular.length >= seed.plan.recommended.regular.length &&
+      (!seed.plan.recommended.combatOpportunity || candidate.plan.recommended.combatOpportunity) &&
+      (!seed.material || seed.reasons.every(reason => candidate.reasons.includes(reason)));
+    const groups = ['wake', 'bedtime', 'all'].flatMap(kind => [false, true].map(delay =>
+      atoms.filter(a => a.kind === 'readiness' ? delay : kind === 'all' || a.kind === kind)));
+    const startingPoints = groups.filter(group => group.length)
+      .map(group => ({ group, initial: evaluate(atMaximum(group)) }));
+    for (const { group, initial } of startingPoints) {
+      if (diagnostics.truncated) break;
+      for (const seed of initial?.variants ?? []) {
+        if (!seed.plan.recommended?.feasible) continue;
+        let changes = atMaximum(group);
+        const variant = checked => checked?.variants?.find(v => v.assumption === seed.assumption);
+        for (let i = 0; i < changes.length && !diagnostics.truncated;) {
+          const probe = changes.filter((_, index) => index !== i);
+          if (sameOutcome(variant(evaluate(probe)), seed)) changes = probe;
+          else i++;
+        }
+        for (let i = 0; i < changes.length && !diagnostics.truncated; i++) {
+          const current = changes[i];
+          const atom = atoms.find(a => a.kind === current.kind && (a.key ?? null) === current.key);
+          let low = 1, high = current.additionalMinutes;
+          while (low < high && !diagnostics.truncated) {
+            const middle = Math.floor((low + high) / 2);
+            const probe = [...changes];
+            probe[i] = changeAt(atom, atom.fromAt + atom.direction * middle * minute);
+            diagnostics.refinementCalls++;
+            if (sameOutcome(variant(evaluate(probe)), seed)) high = middle;
+            else low = middle + 1;
+          }
+          changes[i] = changeAt(atom, atom.fromAt + atom.direction * high * minute);
+        }
+        evaluate(changes);
+      }
+    }
+    // Individual interior probes retain useful alternatives when maximum
+    // boundaries are nonmonotone (in particular five-minute alarm windows).
+    for (const atom of atoms) {
+      const max = Math.round(Math.abs(atom.maxAt - atom.fromAt) / minute);
+      const cooldownBoundary = atom.kind === 'wake'
+        ? Math.round((atom.fromAt - Math.ceil(observedClear / minute) * minute) / minute) : 0;
+      for (const amount of new Set([1, Math.ceil(max / 4), Math.ceil(max / 2),
+        Math.ceil(3 * max / 4), max,
+        ...(cooldownBoundary > 0 && cooldownBoundary <= max ? [cooldownBoundary] : [])])) {
+        if (diagnostics.truncated) break;
+        evaluate([changeAt(atom, atom.fromAt + atom.direction * amount * minute)]);
+      }
+      if (diagnostics.truncated) break;
+    }
+    // Refine useful isolated probes too: an alarm's maximum can miss its
+    // five-minute window even when an interior boundary succeeds.
+    for (const seed of found.filter(item => item.changes.length === 1)) {
+      if (diagnostics.truncated) break;
+      const current = seed.changes[0];
+      const atom = atoms.find(a => a.kind === current.kind && (a.key ?? null) === current.key);
+      let low = 1, high = current.additionalMinutes;
+      while (low < high && !diagnostics.truncated) {
+        const middle = Math.floor((low + high) / 2);
+        const checked = evaluate([changeAt(atom, atom.fromAt + atom.direction * middle * minute)]);
+        diagnostics.refinementCalls++;
+        if (sameOutcome(checked, seed)) high = middle;
+        else low = middle + 1;
+      }
+      evaluate([changeAt(atom, atom.fromAt + atom.direction * high * minute)]);
+    }
+    function dominates(a, b) {
+      const x = a.differences;
+      const y = b.differences;
+      const ax = a.disruption;
+      const by = b.disruption;
+      const comparableIdle = x.cooldownSaved !== null && y.cooldownSaved !== null;
+      const comparableCap = x.capSaved !== null && y.capSaved !== null;
+      const equalOrBetter = Number(x.feasibleGain) >= Number(y.feasibleGain) &&
+        Number(x.combatGain) >= Number(y.combatGain) &&
+        x.regularGain >= y.regularGain &&
+        (!comparableIdle || Math.floor(x.cooldownSaved / HOUR) >=
+          Math.floor(y.cooldownSaved / HOUR)) &&
+        (!comparableCap || Math.floor(x.capSaved / HOUR) >=
+          Math.floor(y.capSaved / HOUR)) &&
+        ax.sleepMinutes <= by.sleepMinutes &&
+        ax.changedSleepBoundaries <= by.changedSleepBoundaries &&
+        ax.readinessMinutes <= by.readinessMinutes;
+      return equalOrBetter && (
+        x.regularGain > y.regularGain || x.feasibleGain && !y.feasibleGain ||
+        x.combatGain && !y.combatGain ||
+        comparableIdle && Math.floor(x.cooldownSaved / HOUR) >
+          Math.floor(y.cooldownSaved / HOUR) ||
+        comparableCap && Math.floor(x.capSaved / HOUR) >
+          Math.floor(y.capSaved / HOUR) ||
+        ax.sleepMinutes < by.sleepMinutes ||
+        ax.changedSleepBoundaries < by.changedSleepBoundaries ||
+        ax.readinessMinutes < by.readinessMinutes);
+    }
+    const useful = found.filter(item => !found.some(other =>
+      other !== item && dominates(other, item)));
+    function compareOptions(a, b) {
+      for (const difference of [
+        Number(b.differences.feasibleGain) - Number(a.differences.feasibleGain),
+        Number(b.differences.combatGain) - Number(a.differences.combatGain),
+        b.differences.regularGain - a.differences.regularGain,
+        (b.differences.cooldownSaved ?? 0) -
+          (a.differences.cooldownSaved ?? 0),
+        (b.differences.capSaved ?? 0) - (a.differences.capSaved ?? 0)
+      ]) {
+        if (difference) return difference;
+      }
+      return JSON.stringify(a.changes).localeCompare(JSON.stringify(b.changes));
+    }
+    useful.forEach(item => { delete item.variants; });
+    useful.sort(compareOptions);
+    const conditionalFound = [...mixedFound, ...centralFound];
+    const mixedUseful = conditionalFound.filter(item => !conditionalFound.some(other =>
+      other.assumption === item.assumption &&
+      other !== item && dominates(other, item)));
+    mixedUseful.forEach(item => { delete item.variants; });
+    mixedUseful.sort(compareOptions);
+    function category(item) {
+      const readiness = item.changes.some(c => c.kind === 'readiness');
+      const sleep = item.changes.some(c => c.kind !== 'readiness');
+      return readiness && sleep ? 'combined' : readiness ? 'readiness' : 'sleep';
+    }
+    const retained = useful.length ? [useful[0]] : [];
+    for (const type of ['sleep', 'readiness', 'combined']) {
+      if (retained.length >= 4) break;
+      if (!retained.some(item => category(item) === type)) {
+        const distinct = useful.find(item => category(item) === type);
+        if (distinct) retained.push(distinct);
+      }
+    }
+    for (const item of useful) {
+      if (retained.length >= 4) break;
+      const signature = `${category(item)}:${item.reasons.join(',')}:` +
+        item.differences.regularGain;
+      if (!retained.includes(item) && !retained.some(other =>
+        `${category(other)}:${other.reasons.join(',')}:` +
+          other.differences.regularGain === signature)) retained.push(item);
+    }
+    const seven = baseline.scenarios.midpoint;
+    const conditional = preferences.readinessSuggestionsEnabled &&
+      accepted.deadline === undefined && seven?.feasible &&
+      seven.regular.length > (baseline.recommended?.regular.length ?? 0)
+      ? (() => {
+        const fallback = reliabilityPlan({ ...input,
+          minimumRegular: seven.regular.length, regularLimit: seven.regular.length })
+          .scenarios.conservative;
+        if (fallback.ready > latestDeadline ||
+            fallback.regular[0] !== seven.regular[0]) return null;
+        return { changes: [], effectiveConstraints: accepted,
+          assumption: 'seven', conditional: true, fallback,
+          plan: { ...baseline, recommended: seven },
+          material: true, reasons: ['regular_xanax_added'],
+          differences: { feasibleGain: false,
+            regularGain: seven.regular.length - (baseline.recommended?.regular.length ?? 0),
+            combatGain: false, cooldownSaved: null, capSaved: null },
+          disruption: { sleepMinutes: 0, changedSleepBoundaries: 0, readinessMinutes: 0 } };
+      })() : null;
+    return { baseline, mixed, conditional, primary: retained[0] ?? null,
+      others: retained.slice(1),
+      mixedSuggestions: { primary: mixedUseful[0] ?? null,
+        others: mixedUseful.slice(1, 4) },
+      currentReadiness,
+      diagnostics: { ...diagnostics, coverage: diagnostics.truncated ||
+        diagnostics.nightSelectionTruncated ? 'limited' : 'bounded' } };
+  }
+
+  function emptyAdjustmentState() {
+    return { v: 1, scope: null, accepted: [], dismissed: [] };
+  }
+
+  // Matches the Web GM_getValue/GM_setValue JSON-string storage convention.
+  // The optional strategy record is independently versioned; legacy boundaries grant no risk consent.
+  function readAdjustmentState(getValue) {
+    let raw;
+    try { raw = getValue(ADJUSTMENT_KEY, null); }
+    catch (_) { return { state: emptyAdjustmentState(), reason: 'storage_read_failed' }; }
+    if (raw == null) return { state: emptyAdjustmentState(), reason: null };
+    let value;
+    try { value = JSON.parse(raw); }
+    catch (_) { return { state: emptyAdjustmentState(), reason: 'malformed_storage' }; }
+    if (value?.v !== 1) return { state: emptyAdjustmentState(),
+      reason: 'unsupported_storage_version' };
+    if (!value || (value.scope !== null &&
+        (typeof value.scope !== 'object' || typeof value.scope.key !== 'string' ||
+          typeof value.scope.settingsKey !== 'string' ||
+          typeof value.scope.preferencesKey !== 'string' ||
+          typeof value.scope.timezone !== 'string')) ||
+        !Array.isArray(value.accepted) || !Array.isArray(value.dismissed) ||
+        value.scope === null && (value.accepted.length || value.dismissed.length) ||
+        value.accepted.length > 32 || value.dismissed.length > 20 ||
+        value.accepted.some(c => !['bedtime', 'wake', 'readiness'].includes(c?.kind) ||
+          !Number.isFinite(c.toAt) || !Number.isFinite(c.originalAt) ||
+          !Number.isFinite(c.fromAt) || !Number.isFinite(c.acceptedAt) ||
+          !Number.isInteger(c.minutesFromOriginal) ||
+          c.minutesFromOriginal < 0 ||
+          !Number.isInteger(c.additionalMinutes) || c.additionalMinutes < 0 ||
+          (c.kind === 'readiness' && c.key !== null) ||
+          (c.kind !== 'readiness' && !/^\d{4}-\d\d-\d\d$/.test(c.key))) ||
+        value.dismissed.some(d => typeof d?.signature !== 'string' ||
+          !Number.isFinite(d.at))) {
+      return { state: emptyAdjustmentState(), reason: 'malformed_storage' };
+    }
+    if (value.strategy && (value.scope === null || value.strategy.v !== 1 ||
+        !['eight', 'mixed_first_stack', 'seven'].includes(value.strategy.assumption) ||
+        !Number.isInteger(value.strategy.trainingTarget) || value.strategy.trainingTarget < 0 || value.strategy.trainingTarget > 100 ||
+        !Number.isInteger(value.strategy.trainingDone) || value.strategy.trainingDone < 0 ||
+        value.strategy.trainingDone > value.strategy.trainingTarget ||
+        !Number.isFinite(value.strategy.selectedAt) ||
+        typeof value.strategy.firstStackConsumed !== 'boolean' ||
+        value.strategy.unclassifiedUses !== undefined &&
+          (!Number.isInteger(value.strategy.unclassifiedUses) || value.strategy.unclassifiedUses < 0 ||
+            value.strategy.unclassifiedUses > value.strategy.trainingTarget - value.strategy.trainingDone) ||
+        value.strategy.observation && (!Number.isFinite(value.strategy.observation.at) ||
+          !Number.isInteger(value.strategy.observation.xanax) ||
+          !Number.isInteger(value.strategy.observation.overdoses) ||
+          value.strategy.observation.latestUseAt != null &&
+            !Number.isFinite(value.strategy.observation.latestUseAt) ||
+          ![null, 'regular', 'stack'].includes(value.strategy.observation.kind) ||
+          value.strategy.observation.due !== null && !Number.isFinite(value.strategy.observation.due)))) return {
+      state: emptyAdjustmentState(), reason: 'malformed_storage' };
+    const accepted = [];
+    const seen = new Map();
+    for (const change of value.accepted) {
+      const key = `${change.kind}:${change.key ?? ''}`;
+      if (seen.has(key) && seen.get(key) !== change.toAt) {
+        return { state: emptyAdjustmentState(), reason: 'conflicting_records' };
+      }
+      if (!seen.has(key)) accepted.push({ ...change });
+      seen.set(key, change.toAt);
+    }
+    const dismissed = [...new Map(value.dismissed.map(d =>
+      [d.signature, { signature: d.signature, at: d.at }])).values()];
+    return { state: { v: 1, scope: value.scope ? { ...value.scope } : null,
+      accepted, dismissed, ...(value.strategy ? { strategy: value.strategy } : {}) }, reason: null };
+  }
+
+  function writeAdjustmentState(setValue, state) {
+    const validated = readAdjustmentState((key, fallback) =>
+      JSON.stringify(state));
+    if (validated.reason) return { ok: false, reason: validated.reason };
+    try {
+      setValue(ADJUSTMENT_KEY, JSON.stringify(validated.state));
+      return { ok: true, reason: null };
+    } catch (_) { return { ok: false, reason: 'storage_write_failed' }; }
+  }
+
+  function adjustmentScope(input, war) {
+    if (!war || !Number.isFinite(war.at) || war.at !== input.warAt) return null;
+    const manual = !!input.settings.manualWar;
+    const identity = manual
+      ? { kind: 'manual', manualValue: input.settings.manualWar,
+        id: null, at: war.at }
+      : { kind: 'ranked', id: war.id == null ? null : String(war.id), at: war.at };
+    const s = input.settings;
+    const settingsKey = JSON.stringify([s.targetEnergy, s.offsetHours,
+      s.sleepEnabled, s.requireFinalCooldown, s.sleepStart, s.sleepEnd]);
+    const p = input.optimizationPreferences ?? {};
+    const preferencesKey = JSON.stringify([
+      p.sleepSuggestionsEnabled ?? true, p.maxLaterBedtimeMinutes ?? 30,
+      p.maxEarlierWakeMinutes ?? 60, p.readinessSuggestionsEnabled ?? true,
+      p.maxReadinessDelayMinutes ?? 120
+    ]);
+    const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    return { ...identity, settingsKey, preferencesKey, timezone,
+      key: JSON.stringify(identity) };
+  }
+
+  function adjustmentSignature(option, scope) {
+    const boundaries = option.changes.map(c =>
+      `${c.kind}:${c.key ?? ''}:${Math.round(c.minutesFromOriginal / 15)}`)
+      .sort().join('|');
+    return `${scope.key}|${boundaries}|${option.reasons.slice().sort().join(',')}` +
+      `|${option.differences.regularGain}|${Number(option.differences.feasibleGain)}` +
+      `|${Number(option.differences.combatGain)}` +
+      (option.assumption ? '|' + option.assumption : '');
+  }
+
+  // Intent is persisted; future timestamps are always recalculated from observations.
+  function selectedStrategyPlan(input, strategy) {
+    const trainingClosed = input.stackState === 'active' || strategy.firstStackConsumed;
+    const pending = trainingClosed ? 0 :
+      Math.max(0, strategy.trainingTarget - strategy.trainingDone);
+    const source = { ...input, regularLimit: pending };
+    const reference = reliabilityPlan(source);
+    if (!reference.scenarios) return { ...reference, strategyFeasible: false };
+    const meets = schedule => !!schedule?.feasible && schedule.regular.length >= pending;
+    let schedule = reference.recommended;
+    if (!meets(schedule) && strategy.assumption === 'mixed_first_stack' &&
+        !strategy.firstStackConsumed) schedule = mixedCooldownPlan(source)?.recommended;
+    if (!meets(schedule) && strategy.assumption === 'seven')
+      schedule = reference.scenarios.midpoint;
+    const fulfilled = (trainingClosed || !strategy.uncertainTraining) && meets(schedule);
+    if (!fulfilled) schedule = reference.recommended ??
+      (reference.scenarios.midpoint?.feasible ? reference.scenarios.midpoint
+        : reference.scenarios.favourable?.feasible ? reference.scenarios.favourable : null);
+    const conditional = !!schedule && (schedule.futureCooldownHours < 8 ||
+      !!schedule.firstStackCooldownHours);
+    const fallback = reliabilityPlan({ ...source, minimumRegular: pending }).scenarios.conservative;
+    return { ...reference, reference, fallback, recommended: schedule,
+      strategyFeasible: fulfilled, conditional,
+      classification: fulfilled ? conditional ? 'selected_conditional' : 'feasible_8h'
+        : reference.classification,
+      next: fulfilled && schedule ? { kind: schedule.regular.length ? 'regular' : 'stack',
+        at: schedule.regular[0] ?? schedule.stack[0] } : null };
+  }
+
+  function reconcileStrategy(strategy, input) {
+    const next = { ...strategy };
+    const prior = strategy.observation;
+    const fresh = input.snapshot;
+    if (!validSnapshot(fresh)) return next;
+    const logged = prior && input.observedHistory?.doses?.filter(d =>
+      typeof d === 'object' && ['use', 'regular'].includes(d.kind) &&
+      d.at > (prior.latestUseAt ?? -Infinity) && d.at <= fresh.at) || [];
+    const verifiedTrainingLog = logged.length === 1 && prior.kind === 'regular' &&
+      logged[0].at > prior.at && logged[0].at >= prior.due && logged[0].at < prior.stackAt;
+    // Without a log, the entire sampling interval must lie within the planned
+    // training window. A later sample alone cannot establish the use time.
+    const recentTrainingWindow = logged.length === 0 && prior?.kind === 'regular' &&
+      fresh.at - prior.at <= FRESH_MS && prior.at >= prior.due && fresh.at < prior.stackAt;
+    const newUses = prior && fresh.at > prior.at && fresh.overdoses === prior.overdoses &&
+      fresh.xanax > prior.xanax ? fresh.xanax - prior.xanax : 0;
+    if (newUses && input.stackState !== 'active' && !strategy.firstStackConsumed &&
+        next.trainingDone < next.trainingTarget) {
+      if (newUses === 1 && !strategy.uncertainTraining &&
+          (verifiedTrainingLog || recentTrainingWindow)) {
+        next.trainingDone++;
+      } else {
+        // Observed use can differ from the displayed recommendation. Keep it
+        // unclassified until the player confirms intent; never infer training
+        // merely because the outstanding objective still asks for it.
+        next.uncertainTraining = true;
+        next.unclassifiedUses = Math.min(next.trainingTarget - next.trainingDone,
+          (next.unclassifiedUses ?? 0) + newUses);
+      }
+    }
+    if (input.stackState === 'active') next.firstStackConsumed = true;
+    return next;
+  }
+
+  function adjustmentLifecycle({ input, war, state = emptyAdjustmentState(),
+    action = null, warStatus = 'unavailable' }) {
+    const now = input.now;
+    const scope = adjustmentScope(input, war);
+    const events = [];
+    const reasons = [];
+    let current = { v: 1, scope: state.scope ? { ...state.scope } : null,
+      accepted: (state.accepted ?? []).map(c => ({ ...c })),
+      dismissed: (state.dismissed ?? []).map(d => ({ ...d })),
+      ...(state.strategy ? { strategy: { ...state.strategy } } : {}) };
+    if (!scope) {
+      // An absent API war is not evidence that the previously identified war
+      // was cancelled. Retain intent until a confirmed identity is available.
+      if (warStatus === 'confirmed_absent' && current.scope &&
+          (action?.type === 'resolve_review' && action.decision === 'discard' ||
+            !current.accepted.some(c => c.kind === 'readiness'))) {
+        events.push({ kind: 'invalidated', reason: 'war_removed' });
+        current = emptyAdjustmentState();
+      }
+      return { state: current, effectiveConstraints: {}, accepted: [],
+        suggestions: { primary: null, others: [] }, baseline: null,
+        events, reasons: action ? ['war_unavailable'] : [],
+        review: current.scope ? { reason: warStatus === 'confirmed_absent'
+          ? 'war_removed' : 'war_unavailable',
+          combatAt: current.accepted.find(c => c.kind === 'readiness')?.toAt } : null };
+    }
+    if (current.scope) {
+      const prior = current.scope;
+      const changed = prior.key !== scope.key ? 'war_changed'
+        : prior.settingsKey !== scope.settingsKey ? 'normal_settings_changed'
+          : prior.preferencesKey !== scope.preferencesKey
+            ? 'optimization_preferences_changed'
+            : prior.timezone !== scope.timezone ? 'timezone_changed' : null;
+      if (changed) {
+        if (action?.type === 'resolve_review' && action.decision === 'discard') {
+          events.push({ kind: 'invalidated', reason: changed });
+          current = emptyAdjustmentState();
+        } else if (action?.type === 'resolve_review' && action.decision === 'keep' &&
+            prior.key === scope.key) {
+          const originalDeadline = input.warAt + input.settings.offsetHours * HOUR;
+          current.accepted = current.accepted.map(c => c.kind === 'readiness'
+            ? { ...c, originalAt: originalDeadline,
+              minutesFromOriginal: (c.toAt - originalDeadline) / MINUTE }
+            : c);
+          if (!compatible(current.accepted)) return {
+            state, effectiveConstraints: {}, accepted: [],
+            suggestions: { primary: null, others: [] }, baseline: null,
+            events, reasons: ['incompatible_adjustment'],
+            review: { reason: changed,
+              combatAt: state.accepted.find(c => c.kind === 'readiness').toAt }
+          };
+          current.scope = scope;
+          events.push({ kind: 'reviewed', decision: 'keep' });
+        } else {
+        // A changed combat commitment needs a visible decision. The old
+        // scope cannot authorize constraints for a different war or setting.
+        if (current.accepted.some(c => c.kind === 'readiness')) return {
+          state: current, effectiveConstraints: {}, accepted: [],
+          suggestions: { primary: null, others: [] }, baseline: null,
+          events, reasons: action ? ['review_required'] : [],
+          review: { reason: changed,
+            combatAt: current.accepted.find(c => c.kind === 'readiness').toAt }
+        };
+        events.push({ kind: 'invalidated', reason: changed });
+        current = emptyAdjustmentState();
+        }
+      }
+    }
+    function compatible(changes) {
+      const p = input.optimizationPreferences ?? {};
+      const maxBed = p.maxLaterBedtimeMinutes ?? 30;
+      const maxWake = p.maxEarlierWakeMinutes ?? 60;
+      const maxReadiness = p.maxReadinessDelayMinutes ?? 120;
+      const originalDeadline = input.warAt + input.settings.offsetHours * HOUR;
+      const nights = {};
+      for (const c of changes) {
+        if (!Number.isFinite(c.toAt)) return false;
+        if (c.kind === 'readiness') {
+          if (c.key !== null) return false;
+          if (c.originalAt !== originalDeadline ||
+              (c.toAt - c.originalAt) % MINUTE !== 0 ||
+              c.toAt < originalDeadline ||
+              c.toAt > originalDeadline + maxReadiness * MINUTE) return false;
+          continue;
+        }
+        if (c.toAt % MINUTE !== 0) return false;
+        if (!input.settings.sleepEnabled ||
+            input.settings.sleepStart === input.settings.sleepEnd ||
+            !/^\d{4}-\d\d-\d\d$/.test(c.key)) return false;
+        const [year, month, date] = c.key.split('-').map(Number);
+        const anchor = new Date(year, month - 1, date).getTime();
+        if (new Date(anchor).getFullYear() !== year ||
+            new Date(anchor).getMonth() !== month - 1 ||
+            new Date(anchor).getDate() !== date) return false;
+        const bed = localClock(anchor, parseClock(input.settings.sleepStart));
+        const wake = localClock(anchor, parseClock(input.settings.sleepEnd),
+          parseClock(input.settings.sleepStart) >
+            parseClock(input.settings.sleepEnd) ? 1 : 0);
+        if (c.kind === 'bedtime') {
+          if (c.originalAt !== bed || c.toAt < bed ||
+              c.toAt > bed + maxBed * MINUTE) return false;
+        } else if (c.kind === 'wake') {
+          if (c.originalAt !== wake || c.toAt > wake ||
+              c.toAt < wake - maxWake * MINUTE) return false;
+        } else return false;
+        const night = nights[c.key] ??= { bed, wake };
+        night[c.kind === 'bedtime' ? 'bed' : 'wake'] = c.toAt;
+      }
+      return Object.values(nights).every(night =>
+        night.bed + MINUTE <= night.wake);
+    }
+    if (!compatible(current.accepted)) {
+      events.push({ kind: 'invalidated', reason: 'incompatible_adjustment' });
+      current = emptyAdjustmentState();
+    }
+    function effective(changes) {
+      const sleepDays = {};
+      let deadline;
+      for (const c of changes) {
+        if (c.kind === 'readiness') deadline = c.toAt;
+        else sleepDays[c.key] = { ...sleepDays[c.key],
+          [c.kind === 'bedtime' ? 'bedtimeAt' : 'wakeAt']: c.toAt };
+      }
+      return { sleepDays, ...(deadline === undefined ? {} : { deadline }) };
+    }
+    // Sleep records expire only after their dated wake boundary. A later
+    // accepted combat deadline remains valid past official war start.
+    const expiredKeys = new Set();
+    for (const c of current.accepted) {
+      if (c.kind === 'readiness') {
+        if (now > c.toAt) expiredKeys.add('readiness:');
+      } else {
+        const [year, month, date] = c.key.split('-').map(Number);
+        const anchor = new Date(year, month - 1, date).getTime();
+        const normalWake = localClock(anchor, parseClock(input.settings.sleepEnd),
+          parseClock(input.settings.sleepStart) >
+            parseClock(input.settings.sleepEnd) ? 1 : 0);
+        const wake = effective(current.accepted).sleepDays[c.key]?.wakeAt ?? normalWake;
+        if (Math.max(wake, normalWake) <= now) {
+          expiredKeys.add(`bedtime:${c.key}`);
+          expiredKeys.add(`wake:${c.key}`);
+        }
+      }
+    }
+    if (expiredKeys.size) {
+      for (const c of current.accepted.filter(change =>
+        expiredKeys.has(`${change.kind}:${change.key ?? ''}`))) {
+        if (c.kind !== 'readiness') {
+          const from = Math.min(c.originalAt, c.toAt);
+          const to = Math.max(c.originalAt, c.toAt);
+          const observed = input.observedHistory?.doses?.some(d =>
+            typeof d === 'object' && d.at >= from && d.at < to &&
+            ['regular', 'stack', 'use'].includes(d.kind));
+          events.push({ kind: 'sleep_window_closed', change: c,
+            status: observed ? 'relevant_dose_observed'
+              : 'opportunity_passed_unconfirmed' });
+        }
+      }
+      current.accepted = current.accepted.filter(c =>
+        !expiredKeys.has(`${c.kind}:${c.key ?? ''}`));
+      events.push({ kind: 'expired', boundaries: [...expiredKeys] });
+    }
+    current.dismissed = current.dismissed.filter(d =>
+      d.at <= now && now - d.at <= 21 * 24 * HOUR).slice(-20);
+    if (current.strategy) current.strategy = reconcileStrategy(current.strategy, input);
+    const original = { ...input, effectiveConstraints: effective(current.accepted) };
+    const searchInput = current.strategy ? { ...input, effectiveConstraints: {
+      ...(original.effectiveConstraints.deadline !== undefined
+        ? { deadline: original.effectiveConstraints.deadline } : {}) } } : original;
+    let evaluated;
+    try { evaluated = evaluateAlternatives(searchInput); }
+    catch (error) {
+      return { state: current, effectiveConstraints: original.effectiveConstraints,
+        accepted: current.accepted, suggestions: { primary: null, others: [] },
+        baseline: null, events, reasons: ['invalid_observation'] };
+    }
+    const wanted = action?.suggestion;
+    if (action?.type === 'accept') {
+      const already = wanted?.changes?.every(c => current.accepted.some(a =>
+        a.kind === c.kind && a.key === c.key && a.toAt === c.toAt));
+      if (already && wanted.changes.length && current.strategy?.assumption === (wanted.assumption ?? 'eight')) reasons.push('already_accepted');
+      else {
+        const fresh = [evaluated.primary, ...evaluated.others,
+          evaluated.conditional, evaluated.mixedSuggestions?.primary,
+          ...(evaluated.mixedSuggestions?.others ?? [])].filter(Boolean)
+          .find(option => wanted?.scopeKey === JSON.stringify(scope) &&
+            JSON.stringify(option.changes) === JSON.stringify(wanted.changes) &&
+            option.assumption === wanted.assumption &&
+            option.differences.feasibleGain === wanted.differences?.feasibleGain &&
+            option.differences.combatGain === wanted.differences?.combatGain &&
+            JSON.stringify(option.reasons) === JSON.stringify(wanted.reasons));
+        if (!fresh) reasons.push('stale_suggestion');
+        else if (fresh.changes.some(c => c.toAt <= now)) {
+          reasons.push('boundary_elapsed');
+        } else {
+          // A strategy switch replaces its sleep authorizations in one write.
+          // Combat commitments remain until explicitly changed.
+          const accepted = current.strategy
+            ? current.accepted.filter(c => c.kind === 'readiness') : [...current.accepted];
+          for (const change of fresh.changes) {
+            const i = accepted.findIndex(c => c.kind === change.kind && c.key === change.key);
+            if (i >= 0) accepted.splice(i, 1);
+            accepted.push({ ...change, acceptedAt: now });
+          }
+          current.accepted = accepted.slice(-32);
+          current.strategy = { v: 1, assumption: fresh.assumption ?? 'eight',
+            selectedAt: now, trainingTarget: current.strategy &&
+              (input.stackState === 'active' || current.strategy.firstStackConsumed)
+              ? current.strategy.trainingTarget
+              : (current.strategy?.trainingDone ?? 0) + fresh.plan.recommended.regular.length,
+            trainingDone: current.strategy?.trainingDone ?? 0,
+            firstStackConsumed: current.strategy?.firstStackConsumed || input.stackState === 'active' };
+          current.scope = scope;
+          events.push({ kind: 'accepted', changes: fresh.changes });
+        }
+      }
+    } else if (action?.type === 'dismiss') {
+      const fresh = [evaluated.primary, ...evaluated.others,
+        evaluated.conditional, evaluated.mixedSuggestions?.primary,
+        ...(evaluated.mixedSuggestions?.others ?? [])].filter(Boolean)
+        .find(option => wanted?.scopeKey === JSON.stringify(scope) &&
+          JSON.stringify(option.changes) === JSON.stringify(wanted.changes) &&
+          option.assumption === wanted.assumption);
+      if (!fresh) reasons.push('stale_suggestion');
+      else {
+        const signature = adjustmentSignature(fresh, scope);
+        current.dismissed = [...current.dismissed.filter(d =>
+          d.signature !== signature), { signature, at: now }].slice(-20);
+        current.scope = scope;
+        events.push({ kind: 'dismissed', signature });
+      }
+    } else if (action?.type === 'confirm_training' && current.strategy?.uncertainTraining &&
+        current.strategy.unclassifiedUses > 0) {
+      current.strategy.trainingDone += current.strategy.unclassifiedUses;
+      current.strategy.unclassifiedUses = 0;
+      current.strategy.uncertainTraining = false;
+      events.push({ kind: 'training_confirmed' });
+    } else if (action?.type === 'undo') {
+      const i = current.accepted.findIndex(c => c.kind === action.kind &&
+        (c.key ?? null) === (action.key ?? null));
+      if (i < 0) reasons.push('adjustment_not_found');
+      else {
+        const [removed] = current.accepted.splice(i, 1);
+        events.push({ kind: 'undone', change: removed });
+      }
+    } else if (action && !['reconcile', 'resolve_review'].includes(action.type))
+      reasons.push('unknown_action');
+    const authorized = effective(current.accepted);
+    const finalInput = { ...input, effectiveConstraints: authorized };
+    let finalEvaluation;
+    try {
+      finalEvaluation = JSON.stringify(authorized) ===
+        JSON.stringify(original.effectiveConstraints)
+        ? evaluated : evaluateAlternatives(current.strategy ? { ...input,
+          effectiveConstraints: authorized.deadline === undefined ? {} : { deadline: authorized.deadline } } : finalInput);
+    }
+    catch (_) { reasons.push('invalid_authorized_constraints'); }
+    const reference = finalEvaluation ? reliabilityPlan(finalInput) : null;
+    const selected = current.strategy && reference
+      ? selectedStrategyPlan(finalInput, current.strategy) : reference;
+    // Clock-only replanning must not rewrite the intent attached to an API
+    // observation immediately before its next observed counter increase.
+    if (current.strategy && selected && (!current.strategy.observation ||
+        input.snapshot.at > current.strategy.observation.at ||
+        ['accept', 'undo', 'confirm_training'].includes(action?.type))) current.strategy.observation = {
+      at: input.snapshot.at, xanax: input.snapshot.xanax,
+      overdoses: input.snapshot.overdoses,
+      kind: selected.next?.kind ?? null, due: selected.next?.at ?? null,
+      stackAt: selected.recommended?.stackStart ?? null,
+      // Distinguish already-known history from a delayed log that contradicts
+      // the next counter observation, even when its timestamp predates this sample.
+      latestUseAt: (input.observedHistory?.doses ?? []).filter(d =>
+        typeof d === 'object' && ['use', 'regular'].includes(d.kind))
+        .reduce((latest, d) => Math.max(latest ?? -Infinity, d.at),
+          current.strategy.observation?.latestUseAt ?? null) };
+    const actualHistory = input.observedHistory;
+    const observations = current.accepted.map(c => {
+      if (c.kind === 'readiness') return { change: c, status: 'accepted' };
+      const from = Math.min(c.originalAt, c.toAt);
+      const to = Math.max(c.originalAt, c.toAt);
+      const observed = actualHistory?.doses?.some(d =>
+        typeof d === 'object' && d.at >= from && d.at < to &&
+        ['regular', 'stack', 'use'].includes(d.kind));
+      return { change: c, status: observed ? 'relevant_dose_observed'
+        : now >= to ? 'opportunity_passed_unconfirmed' : 'accepted' };
+    });
+    const removable = [];
+    if (selected?.recommended) {
+      const reference = reliabilityPlan({ ...input, effectiveConstraints: {} });
+      const full = selected;
+      const baseRegular = reference.recommended?.regular.length ?? 0;
+      const fullGain = full.recommended.regular.length - baseRegular;
+      const fullCombat = !!full.recommended.combatOpportunity &&
+        !reference.recommended?.combatOpportunity;
+      const fullTime = planTimeBenefits(reference, full);
+      for (const c of current.accepted) {
+        if (c.toAt <= now) continue;
+        const without = effective(current.accepted.filter(a => a !== c));
+        const candidateInput = { ...input, effectiveConstraints: without };
+        const candidate = current.strategy
+          ? selectedStrategyPlan(candidateInput, current.strategy) : reliabilityPlan(candidateInput);
+        if (candidate.strategyFeasible === false) continue;
+        if (c.kind === 'readiness') {
+          if (candidate.recommended &&
+              candidate.recommended.regular.length >= full.recommended.regular.length &&
+              (!full.recommended.combatOpportunity ||
+                candidate.recommended.combatOpportunity)) removable.push(c);
+          continue;
+        }
+        const alternativeTime = planTimeBenefits(reference, candidate);
+        if (candidate.recommended &&
+            candidate.recommended.regular.length - baseRegular >= fullGain &&
+            (!fullCombat || candidate.recommended.combatOpportunity) &&
+            (fullTime.cooldownSaved === null || fullTime.cooldownSaved < HOUR ||
+              alternativeTime.cooldownSaved >= HOUR) &&
+            (fullTime.capSaved === null || fullTime.capSaved < HOUR ||
+              alternativeTime.capSaved >= HOUR)) removable.push(c);
+      }
+    }
+    const selectedSchedule = selected?.recommended ?? finalEvaluation?.mixed?.recommended ??
+      (selected?.scenarios?.midpoint?.feasible ? selected.scenarios.midpoint :
+        selected?.scenarios?.favourable?.feasible ? selected.scenarios.favourable : null);
+    let recovery = null;
+    const latestLog = [...input.observedHistory?.doses ?? []]
+      .filter(d => typeof d === 'object').sort((a, b) => b.at - a.at)[0];
+    if (selected && latestLog && ['regular', 'stack', 'use'].includes(latestLog.kind) &&
+        input.snapshot.cooldown > 0) {
+      const observedInterval = selected.currentCooldownClear - latestLog.at;
+      if (observedInterval >= 6 * HOUR && observedInterval < 8 * HOUR) {
+        const counterfactualInput = { ...finalInput, snapshot: { ...input.snapshot,
+          cooldown: (latestLog.at + 8 * HOUR - input.snapshot.at) / 1000 } };
+        const eight = current.strategy ? selectedStrategyPlan(counterfactualInput, current.strategy)
+          : reliabilityPlan(counterfactualInput);
+        recovery = { cooldownSaved: 8 * HOUR - observedInterval,
+          eligibilitySaved: Math.max(0, eight.firstAvailable - selected.firstAvailable),
+          readinessSaved: Math.max(0, (eight.fallback ?? eight.scenarios.conservative).ready -
+            (selected.fallback ?? selected.scenarios.conservative).ready) };
+      }
+    }
+    const adjustmentUse = current.accepted.map(change => {
+      const doses = selectedSchedule ? [...selectedSchedule.regular, ...selectedSchedule.stack] : [];
+      const used = change.kind === 'wake' ? doses.some(t => t >= change.toAt && t < change.toAt + 5 * MINUTE)
+        : change.kind === 'bedtime' ? doses.some(t => t >= change.originalAt && t < change.toAt) : true;
+      let possible = false;
+      if (!used && change.kind === 'wake' && change.toAt > now && selectedSchedule) {
+        // At most four remaining stack doses: 3^4 deterministic cooldown paths.
+        // Compare the same path with and without this five-minute alarm.
+        const count = selectedSchedule.stack.length;
+        const without = reliabilityPlan({ ...finalInput, effectiveConstraints:
+          effective(current.accepted.filter(c => c !== change)) });
+        const awake = (time, intervals) => {
+          for (const interval of intervals) if (time >= interval.start && time < interval.end)
+            time = interval.end;
+          return time;
+        };
+        const start = selectedSchedule.regular.length
+          ? selectedSchedule.regular.at(-1) + 8 * HOUR : selected.firstAvailable;
+        for (let path = 0; path < 3 ** count && !possible; path++) {
+          let code = path;
+          let withAlarm = start;
+          let withoutAlarm = start;
+          let usesAlarm = false;
+          for (let i = 0; i < count; i++) {
+            withAlarm = awake(withAlarm, selected.sleepIntervals);
+            withoutAlarm = awake(withoutAlarm, without.sleepIntervals);
+            usesAlarm ||= withAlarm >= change.toAt && withAlarm < change.toAt + 5 * MINUTE;
+            const cooldown = (6 + code % 3) * HOUR;
+            code = Math.floor(code / 3);
+            if (i < count - 1 || input.settings.requireFinalCooldown) {
+              withAlarm += cooldown;
+              withoutAlarm += cooldown;
+            }
+          }
+          possible = usesAlarm && (input.settings.requireFinalCooldown
+            ? withAlarm <= selected.deadline && withoutAlarm > selected.deadline
+            : withAlarm < selected.deadline && withoutAlarm >= selected.deadline);
+        }
+      }
+      return { change, status: used ? 'required' : possible ? 'contingency' : 'unnecessary' };
+    });
+    for (const item of adjustmentUse) if (item.status === 'contingency') {
+      const index = removable.indexOf(item.change);
+      if (index >= 0) removable.splice(index, 1);
+    }
+    function meaningful(option) {
+      if (current.strategy?.firstStackConsumed && option.assumption === 'mixed_first_stack') return false;
+      if (!current.strategy || !selected?.recommended) return true;
+      const next = option.plan.recommended;
+      const full = selected.recommended;
+      const pending = input.stackState === 'active' || current.strategy.firstStackConsumed
+        ? 0 : Math.max(0, current.strategy.trainingTarget - current.strategy.trainingDone);
+      if (!next || next.regular.length < pending) return false;
+      const sleepCount = current.accepted.filter(c => c.kind !== 'readiness').length;
+      const lowerRisk = (full.futureCooldownHours < 8 || full.firstStackCooldownHours) &&
+        !option.assumption;
+      const extra = next.regular.length > full.regular.length;
+      const fewer = option.changes.filter(c => c.kind !== 'readiness').length < sleepCount;
+      if (!extra && !fewer && !lowerRisk && next.ready >= full.ready &&
+          next.comparison.capDuration >= full.comparison.capDuration) return false;
+      option.differences = { ...option.differences,
+        regularGain: next.regular.length - full.regular.length };
+      option.switching = true;
+      return true;
+    }
+    const shown = finalEvaluation ? [finalEvaluation.primary,
+      ...finalEvaluation.others].filter(Boolean).map(option => ({ ...option,
+        scopeKey: JSON.stringify(scope),
+        signature: adjustmentSignature(option, scope) }))
+      .filter((option, index, list) => list.findIndex(other => other.signature === option.signature) === index)
+      .filter(option => meaningful(option) && !current.dismissed.some(d =>
+        d.signature === option.signature)) : [];
+    const shownMixed = finalEvaluation ? [
+      finalEvaluation.conditional, finalEvaluation.mixedSuggestions?.primary,
+      ...(finalEvaluation.mixedSuggestions?.others ?? [])].filter(Boolean)
+      .map(option => ({ ...option, scopeKey: JSON.stringify(scope),
+        signature: adjustmentSignature(option, scope) }))
+      .filter((option, index, list) => list.findIndex(other => other.signature === option.signature) === index)
+      .filter(option => meaningful(option) && !current.dismissed.some(d =>
+        d.signature === option.signature)) : [];
+    return { state: current, effectiveConstraints: authorized,
+      accepted: current.accepted, suggestions: {
+        primary: shown[0] ?? null, others: shown.slice(1, 4) },
+      mixedSuggestions: { primary: shownMixed[0] ?? null,
+        others: shownMixed.slice(1, 4) },
+      baseline: selected, reference, strategy: current.strategy ?? null,
+      mixed: current.strategy ? null : finalEvaluation?.mixed ?? null,
+      currentReadiness: finalEvaluation?.currentReadiness ?? null,
+      observations, removable, adjustmentUse, recovery, events, reasons };
   }
  
   function windowCrossesSleep(start, end, sleep) {
@@ -445,6 +1874,11 @@
         String(tracked.warId) !== String(war.id)) return false;
     return true;
   }
+  function stoppedForWar(marker, war) {
+    return !!marker && !!war && marker.warAt === war.at &&
+      (marker.warId == null ? null : String(marker.warId)) ===
+      (war.id == null ? null : String(war.id));
+  }
  
   function completedWar(war) {
     const winner = war?.winner;
@@ -482,30 +1916,217 @@
   }
  
   function stackDrugLogs(cache, warAt, cfg, now, currentTracker = null,
-    warId = null) {
+    warId = null, effectiveDeadline = null) {
     if (!validLogCache(cache) ||
         !sameWar(currentTracker, { at: warAt, id: warId }) ||
         currentTracker.status === 'armed') {
       return { uses: [], overdoses: [], cutoff: null };
     }
     const cutoff = currentTracker.startedAt - MINUTE;
-    const deadline = warAt + cfg.offsetHours * HOUR;
+    const deadline = effectiveDeadline ?? warAt + cfg.offsetHours * HOUR;
     const records = cache.records.filter(r =>
       r.at >= cutoff && r.at <= Math.min(now + MINUTE, deadline));
     const uses = records.filter(r => r.kind === 'use');
     const overdoses = records.filter(r => r.kind === 'od');
     return { uses, overdoses, cutoff };
   }
+
+  function latestFirstDose(plan, schedule) {
+    const count = schedule.regular.length + schedule.stack.length;
+    if (!count) return null;
+    const cooldown = schedule.futureCooldownHours * HOUR;
+    let at = schedule.ready === schedule.energyReady
+      ? Math.ceil(plan.deadline / MINUTE) * MINUTE - MINUTE
+      : plan.deadline - cooldown;
+    for (let dose = count - 1; dose >= 0; dose--) {
+      for (let i = plan.sleepIntervals.length - 1; i >= 0; i--) {
+        const interval = plan.sleepIntervals[i];
+        if (interval.start <= at && at < interval.end)
+          at = Math.floor((interval.start - 1) /
+            (interval.alarmReturn ? 1000 : MINUTE)) *
+            (interval.alarmReturn ? 1000 : MINUTE);
+      }
+      if (dose) at -= schedule.firstStackCooldownHours &&
+          dose === schedule.regular.length + 1
+        ? schedule.firstStackCooldownHours * HOUR : cooldown;
+    }
+    return at;
+  }
+
+  function adaptivePresentation(result, snapshot, tracked, now, stale,
+    observedLogs = [], readinessLimit = null) {
+    const plan = result?.baseline;
+    if (!plan) return { stage: 'PLAN UNAVAILABLE', action: 'Refresh API to check the plan',
+      warnings: [], events: [], schedule: null, conditional: false };
+    const ready = result.currentReadiness;
+    if (plan.classification === 'outside_horizon') return {
+      stage: 'WAR ANNOUNCED', action: 'Planning begins within 21 days of war',
+      warnings: [], events: [{ at: plan.warAt, title: 'War starts' }],
+      schedule: null, conditional: false
+    };
+    const mixed = result.mixed?.recommended ?? null;
+    const conditional = !ready && (plan.conditional || !plan.recommended &&
+      (!!mixed || plan.classification === 'shorter_cooldown_only'));
+    const schedule = ready ? null : plan.recommended ?? (conditional
+      ? mixed ?? (plan.scenarios.midpoint.feasible ? plan.scenarios.midpoint
+        : plan.scenarios.favourable) : null);
+    const warnings = [];
+    const fallback = plan.fallback ?? plan.scenarios.conservative;
+    if (conditional) {
+      let warning = schedule?.firstStackCooldownHours
+        ? 'Assumes a 7-hour first stacking cooldown and 8-hour cooldowns otherwise.'
+        : `Assumes ${schedule.futureCooldownHours}-hour cooldowns.`;
+      if (fallback.ready > plan.deadline) {
+        warning += ` With 8-hour cooldowns: ${fmt(fallback.ready)}.`;
+        if (Number.isFinite(readinessLimit) && fallback.ready > readinessLimit)
+          warning += ` Exceeds your readiness limit by ${duration(fallback.ready - readinessLimit)}.`;
+        warning += ' Check the plan after your next Xanax. Later readiness requires approval.';
+      }
+      warnings.push(warning);
+    }
+    if (conditional && schedule?.stack.length >= 2) {
+      const at = schedule.stack.at(-2);
+      const budget = (plan.deadline - at) / HOUR;
+      if (budget < 16 && budget >= 12 && snapshot && schedule.ready !== schedule.energyReady)
+        warnings.push(`If you take ${plan.stackState === 'pre' ? `stacking Xanax #${schedule.stack.length - 1}` : 'your second-to-last stacking Xanax'} at ${short(at)}, your last two cooldowns must total ${Number(budget.toFixed(2))} hours or less to be ready by ${short(plan.deadline)}.`);
+    }
+    if (!ready && plan.classification === 'infeasible_6h') warnings.push(
+      'Not enough time to stack, even with shorter future cooldowns.');
+    if (plan.strategyFeasible === false) warnings.push(
+      plan.stackState === 'active'
+        ? 'You can no longer be ready on time with the planned cooldowns. Review your options; later readiness still requires approval.'
+        : result.strategy?.trainingDone >= result.strategy?.trainingTarget
+        ? 'Training is complete, but you can no longer be ready on time with the planned cooldowns. Review your options.'
+        : 'Your planned training no longer fits. Review your options before taking another training Xanax.');
+    const latest = plan.strategyFeasible === false ? null : schedule && latestFirstDose(plan, schedule);
+    if (latest != null && latest >= now &&
+        latest - now <= 15 * MINUTE) warnings.push(
+      latest <= now
+        ? schedule.regular.length && snapshot.energy > 750
+          ? 'Make room for 250 E and take the planned Xanax now.'
+          : !schedule.regular.length && plan.stackState === 'pre' &&
+              snapshot.energy !== 0
+            ? 'Train to 0 E and take the planned Xanax now.'
+            : 'Take the next planned Xanax now to keep this schedule.'
+        : `Take the next planned Xanax by ${fmt(latest)}.`);
+    if (tracked?.status === 'disrupted') warnings.push(
+      'Possible overdose or unexpected Xanax count. Check your energy and drug cooldown.');
+    const stage = ready?.status === 'ready_now' ? 'READY FOR WAR'
+      : ready?.status === 'cooldown_pending' ? 'FINAL COOLDOWN'
+        : plan.stackState === 'active' ? 'STACKING' : 'PREPARING';
+    let action;
+    if (stale) action = 'Refresh API before taking Xanax';
+    else if (ready?.status === 'ready_now') action = 'Ready for war';
+    else if (ready?.status === 'cooldown_pending') action =
+      `Drug cooldown clear at ${fmt(ready.cooldownClearAt)}`;
+    else if (plan.strategyFeasible === false) action = 'Review recovery options before following a different cooldown strategy';
+    else if (!schedule) action = 'Not enough time to stack';
+    else {
+      // A projected dose is still pending until an actual snapshot or log
+      // accounts for it. Time passing alone must not advance to dose #2.
+      const regular = schedule.regular[0];
+      const stack = schedule.stack[0];
+      const doseAt = regular ?? stack;
+      const kind = regular !== undefined ? 'regular' : 'stack';
+      const available = doseAt === undefined ? null : Math.max(doseAt,
+        plan.currentCooldownClear ?? now);
+      const asleepNow = plan.sleepIntervals?.some(i =>
+        i.start <= now && now < i.end);
+      const condition = conditional
+        ? schedule.firstStackCooldownHours
+          ? 'If the first stacking cooldown is seven hours: '
+          : 'If future cooldowns are shorter: ' : '';
+      if (available == null) action = 'On track';
+      else if (now < available || asleepNow) action = condition +
+        `${kind === 'regular' ? 'Training Xanax' : 'Start stacking'} at ` +
+        fmt(available);
+      else if (kind === 'regular' && snapshot.energy > 750)
+        action = condition + 'Train to make room for 250 E before Training Xanax';
+      else if (kind === 'stack' && plan.stackState === 'pre' &&
+          snapshot.energy !== 0) action = condition +
+            'Train to 0 E before starting your stack';
+      else action = condition + (kind === 'regular'
+        ? 'Training Xanax available now' : 'Take Xanax, then refresh API');
+    }
+    const events = [];
+    for (const log of observedLogs) if (log.kind === 'use' || log.kind === 'od') {
+      events.push({ at: log.at, title: log.kind === 'use'
+        ? 'Xanax use logged' : 'Overdose logged', observed: true });
+    }
+    if (schedule) {
+      for (const at of schedule.regular) events.push({
+        at: Math.max(at, now, plan.currentCooldownClear ?? now),
+        title: conditional ? 'Training Xanax (shorter cooldown only)'
+          : 'Training Xanax', projected: true });
+      for (const [index, at] of schedule.stack.entries()) {
+        events.push({ at: Math.max(at, now, plan.currentCooldownClear ?? now),
+          title: plan.stackState === 'pre'
+            ? `Stacking Xanax #${index + 1}` : 'Stacking Xanax',
+          projected: true });
+      }
+      if (schedule.energyReady >= now) events.push({
+        at: schedule.energyReady, title: 'Energy target ready', projected: true });
+      if (plan.deadline >= now && schedule &&
+          snapshot && schedule.cooldownClear >= now &&
+          result.currentReadiness?.status !== 'ready_now') {
+        events.push({ at: schedule.cooldownClear,
+          title: 'Drug cooldown clear (projected)', projected: true });
+      }
+    } else if (ready?.status === 'cooldown_pending') {
+      events.push({ at: ready.cooldownClearAt,
+        title: 'Drug cooldown clear', projected: true });
+    }
+    for (const interval of plan.sleepIntervals ?? []) {
+      if (!interval.alarmReturn && interval.end > now && interval.start <= plan.deadline) events.push({
+        at: interval.start, title: 'Sleep',
+        detail: `${clockTime(interval.start)}-${clockTime(interval.end)}`,
+        sleep: true });
+    }
+    events.push({ at: plan.warAt, title: 'War starts' });
+    if (plan.deadline !== plan.warAt) events.push({ at: plan.deadline,
+      title: 'Ready for war deadline' });
+    events.sort((a, b) => a.at - b.at || Number(b.observed) - Number(a.observed));
+    const merged = [];
+    for (const event of events) {
+      const prior = merged.at(-1);
+      if (prior && prior.at === event.at && !prior.observed &&
+          !event.observed && !prior.sleep && !event.sleep) {
+        prior.title += ' · ' + event.title;
+      } else merged.push({ ...event });
+    }
+    const extra = [mixed, plan.scenarios.midpoint, plan.scenarios.favourable]
+      .find(s => s?.feasible &&
+        s.regular.length > (schedule?.regular.length ?? 0));
+    const additionalAt = extra?.regular.find(t => !schedule?.regular.includes(t));
+    const sharedTraining = !!schedule?.regular.some(t => extra?.regular.includes(t));
+    const opportunity = !result.strategy && !ready && extra && extra.regular.length >
+      (schedule?.regular.length ?? 0) ? {
+        at: additionalAt ?? extra.regular.at(-1),
+        shared: sharedTraining, hours: extra.futureCooldownHours,
+        firstStackHours: extra.firstStackCooldownHours ?? null,
+        committed: !sharedTraining && additionalAt <= now &&
+          (plan.currentCooldownClear ?? now) <= now && snapshot.energy <= 750,
+        deadline: plan.deadline
+      } : null;
+    return { stage, action, warnings, events: merged, schedule,
+      conditional, opportunity };
+  }
  
   // Pure calculations are executable in Node without a browser.
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
-      preStackPlan, activePlan, parseClock, asleep, awakeAfter, awakeBefore,
+      preStackPlan, activePlan, adaptivePlan, reliabilityPlan, mixedCooldownPlan,
+      evaluateAlternatives,
+      adjustmentLifecycle, emptyAdjustmentState, readAdjustmentState,
+      writeAdjustmentState, validOptimizationPreferences,
+      migrateOptimizationPreferences,
+      parseClock, asleep, awakeAfter, awakeBefore,
       validSettings, migrateSettings, manualWarAt, stackingDeadlinePassed,
       doseAvailableNow, armedNextAction, timelineEvents,
       nearSleep, windowCrossesSleep, beginTracker, reconcile, inferStack, validSnapshot, validTracker,
       parseDrugLogs, mergeDrugLogs, validLogCache, stackDrugLogs,
-      sameWar, completedWar, selectFactionWar, mayInferStack
+      sameWar, completedWar, selectFactionWar, mayInferStack,
+      adaptivePresentation, selectedStrategyPlan
     };
     return;
   }
@@ -545,26 +2166,43 @@
     }[c]));
   }
   function fmt(ms) {
-    return new Date(ms).toLocaleString(undefined, {
+    return new Date(ms).toLocaleString('en-GB', {
       weekday: 'short', month: 'short', day: 'numeric',
-      hour: '2-digit', minute: '2-digit'
+      hour: '2-digit', minute: '2-digit',
+      ...(ms % MINUTE ? { second: '2-digit' } : {}), hour12: false
     });
   }
   function short(ms) {
-    return new Date(ms).toLocaleString(undefined, {
-      weekday: 'short', hour: '2-digit', minute: '2-digit'
+    return new Date(ms).toLocaleString('en-GB', {
+      weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false
     });
   }
   function precise(ms) {
-    return new Date(ms).toLocaleString(undefined, {
+    return new Date(ms).toLocaleString('en-GB', {
       weekday: 'short', month: 'short', day: 'numeric',
-      hour: '2-digit', minute: '2-digit', second: '2-digit'
+      hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false
     });
   }
   function shortPrecise(ms) {
-    return new Date(ms).toLocaleString(undefined, {
-      weekday: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit'
+    return new Date(ms).toLocaleString('en-GB', {
+      weekday: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit',
+      hour12: false
     });
+  }
+  function clockTime(ms) {
+    return new Date(ms).toLocaleTimeString('en-GB', {
+      hour: '2-digit', minute: '2-digit',
+      ...(ms % MINUTE ? { second: '2-digit' } : {}), hour12: false
+    });
+  }
+  function localDay(ms) {
+    const date = new Date(ms);
+    return `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
+  }
+  function dayHeading(ms) {
+    return new Date(ms).toLocaleDateString('en-GB', {
+      weekday: 'long', day: 'numeric', month: 'short'
+    }).replace(/^(\S+) /, '$1, ');
   }
   function tct(ms) {
     return new Date(ms).toLocaleString('en-GB', {
@@ -590,6 +2228,11 @@
   }
  
   let settings = migrateSettings(load(SETTINGS_KEY, defaults));
+  let optimizationPreferences = migrateOptimizationPreferences(
+    load(OPTIMIZATION_KEY, null));
+  const restoredAdjustment = readAdjustmentState(GM_getValue);
+  let adjustmentState = restoredAdjustment.state;
+  let adjustmentStorageError = restoredAdjustment.reason !== null;
   let position = load(POSITION_KEY, { x: 0.88, y: 0.72 });
   if (!Number.isFinite(position?.x) || !Number.isFinite(position?.y)) {
     position = { x: 0.88, y: 0.72 };
@@ -597,6 +2240,15 @@
   let tracker = load(TRACK_KEY, null);
   let observation = load(OBS_KEY, null);
   let drugLogs = load(LOG_KEY, null);
+  let stoppedWar = load(STOP_KEY, null);
+  if (stoppedWar && (!Number.isFinite(stoppedWar.warAt) ||
+      !Object.hasOwn(stoppedWar, 'warId'))) stoppedWar = null;
+  let adjustmentView = load(ADJUSTMENT_VIEW_KEY,
+    { v: 1, hidden: [], surfaced: [] });
+  if (adjustmentView?.v !== 1 || !Array.isArray(adjustmentView.hidden) ||
+      adjustmentView.hidden.some(id => typeof id !== 'string'))
+    adjustmentView = { v: 1, hidden: [], surfaced: [] };
+  if (!Array.isArray(adjustmentView.surfaced)) adjustmentView.surfaced = [];
   if (!validLogCache(drugLogs)) drugLogs = null;
   if (!validSnapshot(observation)) observation = null;
   let storageError = false;
@@ -606,7 +2258,9 @@
   }
   const state = {
     snapshot: null, updatedAt: 0, warList: null, warAt: 0,
-    errors: [], busy: false, trackerStale: false, logError: null
+    errors: [], busy: false, trackerStale: false, logError: null,
+    planning: null, planningKey: null, observedPlan: null,
+    actionMessage: '', stoppedWar
   };
   let tab = 'overview';
   let isOpen = false;
@@ -636,8 +2290,41 @@
  
   function chooseWar(now) {
     if (settings.manualWar) {
-      const at = manualWarAt(settings.manualWar, now, settings.offsetHours);
-      return at === null ? null : { at, id: null, source: 'Manual override' };
+      const at = new Date(settings.manualWar).getTime();
+      const accepted = adjustmentState.scope?.kind === 'manual' &&
+        adjustmentState.scope.manualValue === settings.manualWar &&
+        adjustmentState.scope.at === at
+        ? adjustmentState.accepted.find(c => c.kind === 'readiness')?.toAt : null;
+      const trackedUntil = tracker?.warAt === at && tracker.warId == null
+        ? at + 6 * 24 * HOUR : -Infinity;
+      const cutoff = Math.max(at, at + settings.offsetHours * HOUR,
+        accepted ?? -Infinity, trackedUntil) + (accepted == null ? 0 : MINUTE);
+      return Number.isFinite(at) && now < cutoff
+        ? { at, id: null, source: 'Manual override' } : null;
+    }
+    const agreed = adjustmentState.scope?.kind === 'ranked' &&
+      adjustmentState.accepted.find(c => c.kind === 'readiness');
+    if (agreed && now < agreed.toAt + MINUTE &&
+        Array.isArray(state.warList)) {
+      const matching = state.warList.find(item =>
+        !completedWar(item) &&
+        String(item.id ?? item.war_id ?? '') ===
+          (adjustmentState.scope.id ?? '') &&
+        Number(item.start) * 1000 === adjustmentState.scope.at);
+      if (matching) return { at: adjustmentState.scope.at,
+        id: matching.id ?? matching.war_id ?? null,
+        source: now < adjustmentState.scope.at
+          ? 'Upcoming faction war' : 'Current faction war' };
+    }
+    if (tracker && now - tracker.warAt <= 6 * 24 * HOUR &&
+        Array.isArray(state.warList)) {
+      const matching = state.warList.find(item =>
+        !completedWar(item) && Number(item.start) * 1000 === tracker.warAt &&
+        (tracker.warId == null || String(item.id ?? item.war_id ?? '') ===
+          String(tracker.warId)));
+      if (matching) return { at: tracker.warAt,
+        id: matching.id ?? matching.war_id ?? null,
+        source: now < tracker.warAt ? 'Upcoming faction war' : 'Current faction war' };
     }
     // Only the latest verified API war list can select a war.
     // In particular, a tracking session cannot select its own old war.
@@ -672,6 +2359,22 @@
       at
     };
     return validSnapshot(s) ? s : null;
+  }
+
+  function inferencePlan(result) {
+    if (result?.baseline?.strategyFeasible === false) return null;
+    // Explicit selection is already resolved in baseline. Legacy plans use
+    // the same mixed/shorter fallback order as the displayed schedule.
+    return result?.baseline?.recommended ? result.baseline
+      : result?.mixed?.recommended ? result.mixed
+        : result?.baseline ? (() => {
+          const plan = result.baseline;
+          const schedule = plan.scenarios?.midpoint?.feasible ? plan.scenarios.midpoint
+            : plan.scenarios?.favourable?.feasible ? plan.scenarios.favourable : null;
+          return schedule ? { ...plan, recommended: schedule, next: {
+            kind: schedule.regular.length ? 'regular' : 'stack',
+            at: schedule.regular[0] ?? schedule.stack[0] } } : plan;
+        })() : null;
   }
  
   async function refresh() {
@@ -725,17 +2428,54 @@
           // previous war. Do not reset on an API failure or unknown list.
           const warVerified = !!settings.manualWar ||
             Array.isArray(state.warList);
-          if (tracker && warVerified &&
-              (!sameWar(tracker, war) ||
-               (war && stackingDeadlinePassed(at, war.at, settings.offsetHours)))) {
+          if (tracker && warVerified && !sameWar(tracker, war)) {
             if (!discardTracker()) {
               throw new Error('Could not discard expired stack session');
             }
           }
+          let priorPlan = state.observedPlan && observation &&
+            state.observedPlan.at === observation.at &&
+            state.observedPlan.warId === (war?.id ?? null)
+            ? state.observedPlan.plan : null;
+          const prior = validSnapshot(observation) ? observation : null;
+          const confirmedFirstDose = prior && prior.energy === 0 &&
+            fresh.xanax === prior.xanax + 1 &&
+            fresh.overdoses === prior.overdoses &&
+            fresh.energy - prior.energy >= 200 &&
+            fresh.energy - prior.energy <= 300 &&
+            fresh.cooldown > 0 && fresh.at - prior.at <= 10 * MINUTE;
+          if (!priorPlan && !state.observedPlan && confirmedFirstDose && war) {
+            // A reload can leave a recent stored observation but no in-memory
+            // plan. Rebuild the displayed action before classifying use.
+            try {
+              priorPlan = inferencePlan(adjustmentLifecycle({ input: {
+                now: prior.at, warAt: war.at, settings, snapshot: prior,
+                stackState: 'pre', optimizationPreferences },
+                war, state: adjustmentState }));
+            } catch (_) { priorPlan = null; }
+          }
+          // A recovery projection cannot authorize a new action. However, a
+          // completed selected training objective still establishes stacking
+          // intent for an already observed zero-energy/counter-confirmed use,
+          // even if its actual cooldown will miss the selected deadline.
+          const selectedStackIntent = adjustmentState.scope?.at === war?.at &&
+            (adjustmentState.scope.id ?? null) === (war?.id == null ? null : String(war.id)) &&
+            adjustmentState.strategy && !adjustmentState.strategy.uncertainTraining &&
+            adjustmentState.strategy.trainingDone >= adjustmentState.strategy.trainingTarget;
+          const stackDoseExpected = priorPlan?.warAt === war?.at &&
+            priorPlan.next?.kind === 'stack' && priorPlan.next.at <= fresh.at ||
+            selectedStackIntent;
+          if (tracker?.status === 'armed' &&
+              priorPlan?.warAt === war?.at &&
+              priorPlan.next?.kind === 'regular' &&
+              prior && fresh.xanax > prior.xanax &&
+              !discardTracker()) {
+            throw new Error('Could not disarm a training dose');
+          }
           const next = tracker
             ? reconcile(tracker, fresh)
-            : mayInferStack(at, war, settings) &&
-              fresh.energy >= Math.min(settings.targetEnergy, 500)
+            : !stoppedForWar(state.stoppedWar, war) &&
+              confirmedFirstDose && stackDoseExpected
               ? inferStack(observation, fresh, war)
               : null;
           if (next) {
@@ -777,6 +2517,9 @@
     }
     state.busy = false;
     render();
+    state.observedPlan = inferencePlan(state.planning) && state.snapshot
+      ? { at: state.snapshot.at, warId: chooseWar(Date.now())?.id ?? null,
+        plan: inferencePlan(state.planning) } : null;
   }
  
   const root = document.createElement('div');
@@ -784,7 +2527,7 @@
   root.innerHTML = `
     <button id="lws-launch" aria-label="War Stack Planner" type="button">WS</button>
     <section id="lws-panel" hidden aria-label="War Stack Planner">
-      <header><strong>Likidy's War Stack</strong>
+       <header><strong>Likidy's War Stack Planner</strong>
         <button type="button" id="lws-close" aria-label="Close">×</button></header>
       <nav><button type="button" id="lws-overview">Overview</button>
         <button type="button" id="lws-schedule">Schedule</button></nav>
@@ -803,6 +2546,17 @@
           <button type="submit">Save settings</button>
           <span id="lws-form-error" role="status"></span>
         </form>
+        <details id="lws-optimization"><summary>Optimization settings</summary>
+          <form id="lws-optimization-form">
+            <label class="lws-check"><input name="sleepSuggestionsEnabled" type="checkbox">Suggest sleep changes</label>
+            <label>Maximum later bedtime (minutes)<input name="maxLaterBedtimeMinutes" type="number" min="0" max="10080" step="1"></label>
+            <label>Maximum earlier wake-up (minutes)<input name="maxEarlierWakeMinutes" type="number" min="0" max="10080" step="1"></label>
+            <label class="lws-check"><input name="readinessSuggestionsEnabled" type="checkbox">Suggest later readiness</label>
+            <label>Maximum readiness delay (minutes)<input name="maxReadinessDelayMinutes" type="number" min="0" max="10080" step="1"></label>
+            <button type="submit">Save optimization settings</button>
+            <span id="lws-optimization-error" role="status"></span>
+          </form>
+        </details>
         <details id="lws-api-settings"><summary>API settings <span id="lws-key-summary"></span></summary>
           <div id="lws-api-controls">
             <label for="lws-api-key">Torn API key
@@ -826,7 +2580,7 @@
   css.textContent = `
     #${PANEL_ID},#${PANEL_ID} *{box-sizing:border-box}
     #${PANEL_ID}{font:13px/1.4 Arial,sans-serif;color:#f3e8ff}
-    #lws-launch{position:fixed;z-index:2147483000;width:44px;height:44px;border-radius:50%;border:2px solid #a855f7;background:#27143e;color:#f5eaff;box-shadow:0 2px 12px #000b;font-weight:800;font-size:13px;touch-action:none;user-select:none}
+    #lws-launch{position:fixed;z-index:2147483000;width:32px;height:32px;border-radius:8px;border:2px solid #a855f7;background:#27143e;color:#f5eaff;box-shadow:0 2px 12px #000b;font-weight:800;font-size:12px;cursor:pointer;touch-action:none;user-select:none}
     #lws-launch.lws-risk{border-color:#f87171;color:#fecaca}
     #lws-launch.lws-due{border-color:#fbbf24;color:#fde68a}
     #lws-launch.lws-ready{border-color:#4ade80;color:#dcfce7}
@@ -865,16 +2619,26 @@
     #lws-actions .danger{border-color:#b56c6c}
     #lws-settings{border-top:1px solid #39284a;padding-top:10px;margin-top:14px;min-width:0}
     #lws-settings summary{cursor:pointer;font-weight:600}
-    #lws-form,#lws-form label,#lws-api-controls label{display:grid;grid-template-columns:minmax(0,1fr);width:100%;min-width:0;max-width:100%;gap:8px}
-    #lws-form{margin-top:10px}
-    #lws-form label,#lws-api-settings label{gap:3px}
-    #lws-form .lws-check{display:flex;align-items:center;gap:8px}
-    #lws-form .lws-check input{width:auto;flex:none}
+    #lws-form,#lws-form label,#lws-optimization-form,#lws-optimization-form label,#lws-api-controls label{display:grid;grid-template-columns:minmax(0,1fr);width:100%;min-width:0;max-width:100%;gap:8px}
+    #lws-form,#lws-optimization-form{margin-top:10px}
+    #lws-form label,#lws-optimization-form label,#lws-api-settings label{gap:3px}
+    #lws-form .lws-check,#lws-optimization-form .lws-check{display:flex;align-items:center;gap:8px}
+    #lws-form .lws-check input,#lws-optimization-form .lws-check input{width:auto;flex:none}
     #lws-form .lws-sleep-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;min-width:0}
     #lws-form .lws-sleep-row[hidden]{display:none}
-    #lws-form input,#lws-api-key{display:block;width:100%;min-width:0;max-width:100%;margin:0;background:#21152e;color:#fff;border:1px solid #624275;border-radius:5px;padding:7px;font-size:16px}
+    #lws-form input,#lws-optimization-form input,#lws-api-key{display:block;width:100%;min-width:0;max-width:100%;margin:0;background:#21152e;color:#fff;border:1px solid #624275;border-radius:5px;padding:7px;font-size:16px}
     #lws-form small,#lws-api-settings small{color:#b5a8c7}
     #lws-api-settings{border-top:1px solid #39284a;padding-top:10px;margin-top:14px;min-width:0}
+    #lws-optimization{border-top:1px solid #39284a;padding-top:10px;margin-top:14px}
+    #lws-optimization summary{cursor:pointer;font-weight:600}
+    #lws-optimization-error{color:#fda4af}
+    .lws-suggestion{border:1px solid #65407f;border-radius:8px;padding:10px;display:grid;gap:6px}
+    .lws-suggestion button{margin-right:6px}
+    .lws-accepted{border:1px solid #65407f;border-radius:8px;padding:6px;display:flex;align-items:center;gap:5px;min-width:0}
+    .lws-accepted span{flex:1;min-width:0;overflow-wrap:anywhere}
+    .lws-accepted small{display:block;color:#b8a7c9}
+    .lws-accepted button{flex:none;width:auto;padding:4px 7px;font-size:11px}
+    .lws-day{margin:5px 0 0;color:#d3b6ed}
     #lws-api-settings summary{cursor:pointer;font-weight:600}
     #lws-key-summary{float:right;color:#b8a7c9;font-size:11px;font-weight:400}
     #lws-api-controls{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;padding-top:12px;min-width:0}
@@ -1037,195 +2801,542 @@
     return events.map(e => eventHtml(e.title, e.detail, e.precise ? shortPrecise(e.at) : short(e.at),
       e.sleep ? 'sleep' : e.near ? 'near' : e.observed ? 'observed' : '')).join('');
   }
- 
-  function render() {
+
+  function currentPlannerInput(now, war, tracked) {
+    const logs = validLogCache(drugLogs) ? drugLogs.records.filter(r =>
+      r.kind === 'use' && r.at <= now).map(r => ({ at: r.at, kind: 'use' })) : [];
+    return { now, warAt: war.at, settings, snapshot: state.snapshot,
+      stackState: tracked && tracked.status !== 'armed' ? 'active' : 'pre',
+      observedHistory: { status: validLogCache(drugLogs) ? 'partial' : 'unknown',
+        doses: logs }, optimizationPreferences };
+  }
+
+  function runPlanner(action = null) {
     const now = Date.now();
     const war = chooseWar(now);
-    const tracked = sameWar(tracker, war) ? tracker : null;
-    const s = state.snapshot;
-    const cd = remainingCooldown(now);
-    const stale = !s || now - s.at > FRESH_MS || state.trackerStale;
-    launcher.classList.remove('lws-risk', 'lws-due', 'lws-ready');
-    if (!validApiKey(apiKey)) {
-      content.innerHTML = '<div class="lws-priority"><span class="lws-muted">SETUP NEEDED</span>' +
-        '<strong>Enter your Torn API key in Settings to load your war and dosing schedule.</strong></div>' +
-        '<p class="lws-muted">All actions are read-only. No Xanax or training is automated.</p>';
-      stamp.textContent = 'API key needed';
-      return;
+    if (war && state.stoppedWar && !stoppedForWar(state.stoppedWar, war)) {
+      if (remove(STOP_KEY)) state.stoppedWar = null;
+      else storageError = true;
     }
-    let html = '';
-    if (storageError) html += caution('Tracker storage failed or was invalid. Do not rely on persistence.');
-    if (stale) html += caution('API readings are stale or incomplete. Refresh before acting.');
-    if (state.errors.length) html += caution('API request error: ' + state.errors.join('; '));
-    if (state.logError) html += '<p class="lws-muted">' + esc(state.logError) + '</p>';
- 
-    if (!war) {
-      html += caution(settings.manualWar &&
-        new Date(settings.manualWar).getTime() + settings.offsetHours * HOUR <= now
-        ? 'Manual readiness deadline has passed. Clear the override in Settings to use the faction API.'
-        : 'No upcoming or ongoing war verified. Set a manual war start if needed.');
-    } else if (stackingDeadlinePassed(now, war.at, settings.offsetHours)) {
-      html += `<div class="lws-priority"><span class="lws-muted">${now >= war.at ? 'WAR UNDERWAY' : 'STACK DEADLINE PASSED'}</span>
-        <strong>Stacking deadline has passed. No further pre-war doses are scheduled.</strong></div>` +
-        field('War start', `${fmt(war.at)} · ${tct(war.at)}`);
-      if (settings.offsetHours !== 0) {
-        html += field('Readiness deadline', fmt(war.at + settings.offsetHours * HOUR));
-      }
-    } else if (!s || cd === null) {
-      html += field('War starts', fmt(war.at));
-    } else {
-      const stackLogs = stackDrugLogs(drugLogs, war.at, settings, now, tracked, war.id);
-      const plan = (tracked && tracked.status !== 'armed') ||
-        (!tracked && mayInferStack(now, war, settings) && s.energy >= Math.min(settings.targetEnergy, 500))
-        ? activePlan(now, war.at, settings, s.energy, cd)
-        : tracked && tracked.status === 'armed'
-          ? activePlan(now, war.at, settings, 0, cd)
-          : preStackPlan(now, war.at, settings, cd);
-      const possibleStack = !tracked && mayInferStack(now, war, settings) && s.energy >= Math.min(settings.targetEnergy, 500); // Only before a successful refresh.
-      const futureDue = plan.kind === 'active' && plan.window
-        ? doseAvailableNow(now, plan)
-        : plan.doses[0] && plan.doses[0] <= now + MINUTE;
-      const ready = !!tracked && tracked.status !== 'armed' &&
-        s.energy >= settings.targetEnergy &&
-        (!settings.requireFinalCooldown || cd === 0) && !stale;
-      const risk = !plan.feasible || tracked?.status === 'disrupted';
-      if (risk || stale) launcher.classList.add('lws-risk');
-      else if (ready) launcher.classList.add('lws-ready');
-      else if (futureDue || (plan.kind === 'pre' && now >= plan.latestStart)) {
-        launcher.classList.add('lws-due');
-      }
- 
-      let stage, action;
-      if (possibleStack) {
-        stage = 'POSSIBLE STACK · INFERRED';
-        action = 'Current energy indicates an existing stack; refresh to establish tracking';
-      } else if (!tracked) {
-        stage = risk ? 'AT RISK' : now >= plan.latestStart ? 'PREPARE' : 'NORMAL TRAINING';
-        action = risk ? 'Deadline is not feasible with current constraints'
-          : now < plan.latestStart
-            ? `Train normally until ${fmt(plan.latestStart)}`
-            : cd > 0 ? `Wait for drug cooldown: ${duration(cd * 1000)}`
-              : s.energy !== 0 ? 'Train to 0 E before Xanax #1'
-                : '0 E observed. Take Xanax #1, then refresh API';
-      } else if (tracked.status === 'armed') {
-        stage = risk ? 'AT RISK · ARMED' : 'AWAITING FIRST XANAX';
-        action = armedNextAction(now, plan, s.energy, cd);
-      } else if (ready) {
-        stage = 'READY · VERIFIED BARS';
-        action = settings.requireFinalCooldown
-          ? 'Energy target reached, drug cooldown clear'
-          : 'Energy target reached';
-      } else {
-        stage = risk ? 'AT RISK' : stackLogs.uses.length ? 'STACKING · LOGGED USES' : tracked?.uncertain ? 'STACKING · INFERRED' : 'STACKING ACTIVE';
-        if (stale) {
-          action = 'Refresh API to confirm the next-dose window';
-        } else if (plan.remaining === 0) {
-          action = `Target reached. Cooldown clears in ${duration(cd * 1000)}`;
-        } else if (!plan.feasible) {
-          action = `Latest safe window missed. Next eligible: ${fmt(plan.window.available)}`;
-        } else if (futureDue) {
-          action = `Next Xanax available now · take by ${fmt(plan.window.latestSafe)}`;
-        } else {
-          action = `Next Xanax window: ${fmt(plan.window.available)} to ${fmt(plan.window.latestSafe)}`;
-        }
-      }
-      if (risk) launcher.classList.add('lws-risk');
- 
-      const warnings = [];
-      if (risk) warnings.push('Current constraints do not meet the configured readiness deadline.');
-      if (plan.kind === 'active' && plan.window) {
-        if (plan.window.available > plan.window.latestSafe) {
-          warnings.push('The conservative dose window has closed. Earliest projected ' +
-            (plan.requireFinalCooldown ? 'cooldown clearance: ' : 'energy readiness: ') +
-            fmt(plan.earliestReady) + '.');
-        } else if (windowCrossesSleep(
-          plan.window.available, plan.window.latestSafe, plan.sleep
-        )) {
-          warnings.push('This dosing window spans sleep hours. Only take Xanax while awake.');
-        } else if (now >= plan.window.latestSafe - 30 * MINUTE) {
-          warnings.push('Less than 30 minutes remain before the latest safe dose time.');
-        }
-      }
-      if (tracked?.uncertain && stackLogs.uses.length === 0) warnings.push(
-        'Earlier dose details are inferred. Current energy and cooldown drive the remaining plan.');
-      if (tracked?.status === 'disrupted') warnings.push(
-        'Overdose or counter anomaly detected. The stack is not automatically abandoned.');
-      if (stackLogs.overdoses.length) warnings.push(
-        `${stackLogs.overdoses.length} overdose event(s) logged within this stacking period. Confirm current bars and review the plan.`);
-      if (possibleStack) warnings.push(
-        'Energy above natural maximum indicates a possible stack, not proof of Xanax use. Refresh to persist a baseline.');
-      if (war.source.startsWith('Saved')) warnings.push(
-        'Using saved war time because current war record is unavailable.');
-      const warningsHtml = warnings.map(caution).join('');
- 
-      if (tab === 'overview') {
-        html += `<div class="lws-priority"><span class="lws-muted">${esc(stage)} · NEXT ACTION</span>
-          <strong>${esc(action)}</strong></div>` + warningsHtml +
-          `<div class="lws-grid">${field('War start', `${fmt(war.at)} · ${tct(war.at)}`)}
-          ${field('War countdown', war.at <= now ? 'War started' : duration(war.at - now))}</div>
-          <div class="lws-grid">${field('Energy', `${s.energy} / ${settings.targetEnergy} E`)}
-          ${field('Drug cooldown', duration(cd * 1000))}</div>`;
-        if (!tracked && now < plan.latestStart) {
-          html += field('Last pre-stack Xanax', fmt(plan.lastRegular));
-        }
-        html += row('Remaining doses', String(plan.remaining));
-        if (plan.kind === 'active' && plan.window) {
-          html += `<div class="lws-grid">${field('Next dose available', fmt(plan.window.available))}
-            ${field('Latest safe dose time', fmt(plan.window.latestSafe))}</div>`;
-        }
-        html += (settings.offsetHours !== 0
-            ? row('Readiness deadline', fmt(plan.deadline)) : '') +
-          row(settings.requireFinalCooldown ? 'Projected cooldown clear' :
-            plan.remaining ? 'Projected energy readiness' : 'Energy target reached',
-            fmt(plan.ready));
-        if (stackLogs.uses.length) {
-          html += row('Xanax use log entries', String(stackLogs.uses.length));
-          stackLogs.uses.forEach((e, i) => {
-            html += row(`Logged Xanax #${i + 1}`, precise(e.at));
-          });
-        }
-        if (tracked?.uses > 0) html += row('Counter increases since tracking', String(tracked.uses));
-        if (stackLogs.uses.length && tracked?.firstZeroObserved === false) {
-          html += '<p class="lws-muted">First-dose zero-energy preparation was not independently captured. Log timestamps confirm use, not starting energy.</p>';
-        }
-        if (tracked?.detection) html += row('Initial stack evidence',
-          stackLogs.uses.length ? 'Xanax use logged · initial zero E unverified' :
-          tracked.detection === 'counter-and-bars' ? 'Counter + energy · corroborated' :
-          tracked.detection === 'counter-inferred' ? 'Counter change · inferred' :
-          'Elevated energy · inferred');
-        const close = plan.doses.map((t, i) => ({ i, m: nearSleep(t, plan.sleep) }))
-          .find(x => x.m !== null);
-        if (close) html += caution(`A future dose is ${close.m} minute(s) before sleep.`);
-        html += `<div id="lws-actions">`;
-        if (tracked) {
-          html += `<button type="button" class="danger" data-act="end">Stop tracking</button>`;
-        } else if (!stale && now < war.at) {
-          if (s.energy === 0 && cd === 0) {
-            html += `<button type="button" data-act="start">Start stack tracking (0 E)</button>`;
-          } else if (s.energy > s.max) {
-            html += `<button type="button" data-act="adopt">Adopt existing stack (unverified)</button>`;
+    const tracked = sameWar(tracker, war) ? tracker : null;
+    const stale = !state.snapshot || now - state.snapshot.at > FRESH_MS ||
+      state.trackerStale;
+    const warStatus = settings.manualWar || Array.isArray(state.warList)
+      ? 'confirmed_absent' : 'unavailable';
+    if (!war || stale) {
+      if (action?.type === 'accept' || action?.type === 'dismiss' ||
+          action?.type === 'undo') state.actionMessage =
+        'Refresh API and verify the war before changing the plan.';
+      if (!war) {
+        let held = adjustmentLifecycle({ input: { now, warAt: NaN }, war: null,
+          state: adjustmentState, warStatus,
+          action: action?.type === 'resolve_review' ? action : null });
+        if (JSON.stringify(held.state) !== JSON.stringify(adjustmentState)) {
+          const saved = writeAdjustmentState(GM_setValue, held.state);
+          if (saved.ok) adjustmentState = held.state;
+          else {
+            adjustmentStorageError = true;
+            held = adjustmentLifecycle({ input: { now, warAt: NaN },
+              war: null, state: adjustmentState });
           }
         }
-        html += `</div>`;
+        state.planning = held;
+      } else state.planning = null;
+      state.planningKey = null;
+      return { war, tracked, stale, result: state.planning };
+    }
+    const input = currentPlannerInput(now, war, tracked);
+    const key = JSON.stringify([Math.floor(now / MINUTE), state.snapshot.at,
+      state.snapshot.energy, state.snapshot.cooldown,
+      state.snapshot.xanax, state.snapshot.overdoses,
+      war.at, war.id, settings, optimizationPreferences, adjustmentState,
+      tracked?.status, drugLogs?.fetchedAt, state.trackerStale]);
+    const cachedPlan = state.planning?.baseline;
+    const cachedSchedule = cachedPlan?.recommended ??
+      state.planning?.mixed?.recommended ??
+      (cachedPlan?.classification === 'shorter_cooldown_only'
+        ? cachedPlan.scenarios.midpoint.feasible
+          ? cachedPlan.scenarios.midpoint : cachedPlan.scenarios.favourable
+        : null);
+    const cachedFirstDose = cachedSchedule
+      ? Math.min(cachedSchedule.regular[0] ?? Infinity,
+        cachedSchedule.stack[0] ?? Infinity) : Infinity;
+    const overdue = Number.isFinite(cachedFirstDose) &&
+      now > cachedFirstDose + Math.max(0,
+        cachedSchedule.comparison.deadlineMargin);
+    if (!action && key === state.planningKey && state.planning &&
+        (!state.planningBoundary || now < state.planningBoundary) &&
+        !overdue) {
+      return { war, tracked, stale, result: state.planning };
+    }
+    const started = typeof performance !== 'undefined' ? performance.now() : 0;
+    let result = adjustmentLifecycle({ input, war,
+      state: adjustmentState, action });
+    const changed = JSON.stringify(result.state) !== JSON.stringify(adjustmentState);
+    if (changed) {
+      const saved = writeAdjustmentState(GM_setValue, result.state);
+      if (saved.ok) {
+        adjustmentState = result.state;
+        adjustmentStorageError = false;
       } else {
-        html += '<strong>Stacking timeline</strong>' +
-          warningsHtml + (possibleStack ? '' : timeline(plan, tracked, stackLogs));
+        adjustmentStorageError = true;
+        state.actionMessage = 'Adjustment could not be saved. The previous plan remains active.';
+        result = adjustmentLifecycle({ input, war, state: adjustmentState });
+      }
+    }
+    if (action && !state.actionMessage) state.actionMessage = result.reasons?.length
+      ? result.reasons.includes('incompatible_adjustment')
+        ? 'The agreed combat time is outside the current limits. Restore the previous settings or discard it.'
+        : 'The requested change is no longer available. Review the current plan.'
+      : changed ? 'Plan updated.' : '';
+    if (action && state.actionMessage === 'Plan updated.') state.successUntil = now + 5000;
+    state.planningMs = typeof performance !== 'undefined'
+      ? performance.now() - started : null;
+    state.planning = result;
+    if (action && inferencePlan(result)) state.observedPlan = {
+      at: state.snapshot.at, warId: war.id ?? null,
+      plan: inferencePlan(result) };
+    state.planningKey = JSON.stringify([Math.floor(now / MINUTE),
+      state.snapshot.at, state.snapshot.energy, state.snapshot.cooldown,
+      state.snapshot.xanax, state.snapshot.overdoses,
+      war.at, war.id, settings, optimizationPreferences,
+      adjustmentState, tracked?.status, drugLogs?.fetchedAt,
+      state.trackerStale]);
+    const future = [result.baseline?.next?.at, result.mixed?.next?.at,
+      result.baseline?.currentCooldownClear, result.baseline?.deadline,
+      ...result.baseline?.sleepIntervals?.flatMap(i => [i.start, i.end]) ?? []]
+      .filter(t => Number.isFinite(t) && t > now);
+    state.planningBoundary = future.length ? Math.min(...future) : null;
+    return { war, tracked, stale, result };
+  }
+
+  function adjustmentDescription(change, warAt) {
+    if (change.kind === 'bedtime') return `Stay up until ${fmt(change.toAt)}.`;
+    if (change.kind === 'wake') return `Take Xanax at ${fmt(change.toAt)} (alarm).`;
+    return change.toAt > warAt
+      ? `Start fighting at ${fmt(change.toAt)}.`
+      : `Move readiness to ${fmt(change.toAt)}.`;
+  }
+  function adjustmentViewId(change) {
+    return `${change.kind}:${change.key ?? ''}:${change.toAt}`;
+  }
+  function acceptedRow(change, index, warAt, removable, use) {
+    return `<div class="lws-accepted"><span>${esc(adjustmentDescription(change, warAt))}` +
+      `${use === 'contingency' ? '<small>Recovery contingency only; no dose is scheduled at this alarm. Reassess after the next Xanax, before bedtime.</small>' : ''}` +
+      `${removable ? `<small>${change.kind === 'readiness'
+        ? 'The original deadline now fits. Agreed combat time stays until Undo.'
+        : 'No longer needed for the selected plan. ' +
+          (change.kind === 'wake'
+            ? `Normal wake is ${esc(fmt(change.originalAt))}.` : '')}</small>`
+        : ''}</span>` +
+      `<button type="button" data-act="undo" data-index="${index}">Undo</button>` +
+      `<button type="button" data-act="hide-adjustment" data-index="${index}" aria-label="Hide adjustment" title="Hide adjustment">X</button></div>`;
+  }
+
+  function suggestionHtml(option, index, warAt) {
+    const gain = option.differences.regularGain;
+    const ready = option.plan.recommended.ready;
+    const eightHourReady = option.fallback?.ready ??
+      (option.assumption === 'seven' || option.assumption === 'mixed_first_stack'
+        ? null : ready);
+    const readinessLimit = warAt + settings.offsetHours * HOUR +
+      optimizationPreferences.maxReadinessDelayMinutes * MINUTE;
+    const alarms = option.changes.filter(c => c.kind === 'wake');
+    const bedtime = option.changes.some(c => c.kind === 'bedtime');
+    const sleep = alarms.length > 1 ? 'Multiple alarms'
+      : alarms.length ? (localDay(alarms[0].toAt) === localDay(warAt)
+        ? 'War-day alarm' : 'Earlier alarm') : 'Normal sleep';
+    const benefitTitle = gain > 0 ? 'Extra training'
+      : option.switching ? 'Same training'
+        : option.differences.feasibleGain ? 'Complete your stack'
+          : option.differences.combatGain ? 'Extra combat Xanax'
+            : option.reasons.includes('cooldown_idle_reduced')
+              ? 'Less waiting between Xanax' : 'Less time at energy cap';
+    const tradeoff = `${benefitTitle} · ${ready > warAt ? 'Delayed readiness' : 'Ready by war start'} · ` +
+      (bedtime ? alarms.length ? `${sleep} and later bedtime` : 'Later bedtime' : sleep);
+    const benefit = option.switching && gain <= 0 ? 'Keep your planned training Xanax' : gain > 0 ? `Fit ${gain === 1 ? 'one' : gain} extra training Xanax`
+      : option.differences.feasibleGain ? 'Complete your stack'
+        : option.differences.combatGain ? 'Fit another combat Xanax'
+          : option.reasons.includes('cooldown_idle_reduced')
+            ? 'Reduce waiting between Xanax doses'
+            : 'Spend less time at the energy cap';
+    const decisionAt = option.changes.filter(c => c.kind !== 'readiness')
+      .map(c => c.kind === 'bedtime' ? c.originalAt :
+        Math.min(c.toAt, localClock(c.toAt, parseClock(settings.sleepStart),
+          parseClock(settings.sleepStart) > parseClock(settings.sleepEnd) ? -1 : 0)))
+      .reduce((first, at) => Math.min(first, at), Infinity);
+    return `<div class="lws-suggestion"><strong>${esc(tradeoff)}</strong><small>${gain > 0 ? `Training Xanax: +${gain}` : esc(benefit)}</small>` +
+      `<small>Projected readiness: ${esc(fmt(ready))}.</small>` +
+      (option.changes.length ? '<small><b>Required changes</b></small>' : '') +
+      option.changes.map(c => `<div>${esc(adjustmentDescription(c, warAt))}</div>`).join('') +
+      `<small><b>Reliability</b></small><small>${option.assumption === 'mixed_first_stack'
+        ? 'Assumes a 7-hour first stacking cooldown and 8-hour cooldowns otherwise.'
+        : option.assumption === 'seven'
+          ? 'Assumes 7-hour cooldowns.'
+          : 'Fits with 8-hour cooldowns.'}</small>` +
+      (option.assumption === 'seven' && Number.isFinite(option.fallback?.ready)
+        ? `<small>With 8-hour cooldowns: ${esc(fmt(option.fallback.ready))}.</small>` : '') +
+      (Number.isFinite(eightHourReady) && eightHourReady > readinessLimit
+        ? `<small>Exceeds your readiness limit by ${esc(duration(eightHourReady - readinessLimit))}.</small>` : '') +
+      (Number.isFinite(decisionAt)
+        ? `<small>${decisionAt <= Date.now() ? 'Decide now' : 'Decide by ' + esc(fmt(decisionAt))}. Check your drug cooldown first.</small>`
+        : '') +
+      `<div><button type="button" data-act="accept" data-index="${index}">` +
+      `Select strategy</button>` +
+      `<button type="button" data-act="dismiss" data-index="${index}">Dismiss</button></div></div>`;
+  }
+
+  let alternativesOpen = false;
+  function renderAdaptive() {
+    const now = Date.now();
+    const otherOpen = content.querySelector('details[data-other]')?.open ?? false;
+    const alternatives = content.querySelector('details[data-alternatives]');
+    if (alternatives) alternativesOpen = alternatives.open;
+    const acceptedOpen = content.querySelector('details[data-accepted]')?.open ?? false;
+    const historyOpen = content.querySelector('details[data-history]')?.open ?? false;
+    const { war, tracked, stale, result } = runPlanner();
+    const s = state.snapshot;
+    const cd = remainingCooldown(now);
+    launcher.classList.remove('lws-risk', 'lws-due', 'lws-ready');
+    let html = '';
+    if (!validApiKey(apiKey)) html += caution('Enter your Torn API key in Settings.');
+    if (storageError || adjustmentStorageError) html += caution(
+      'Saved planner data could not be read or written. Check storage before relying on changes.');
+    if (stale) html += caution('API readings are stale or incomplete. Refresh before acting.');
+    if (state.errors.length) html += caution('API request error: ' + state.errors.join('; '));
+    if (state.logError) html += `<p class="lws-muted">${esc(state.logError)}</p>`;
+    if (state.actionMessage === 'Plan updated.' && now >= (state.successUntil ?? 0)) state.actionMessage = '';
+    if (state.actionMessage) html += `<p role="status">${esc(state.actionMessage)}</p>`;
+    if (!war) html += caution(result?.review?.reason === 'war_removed'
+      ? 'The previously planned war is no longer in the current war list. Review your agreed combat time.'
+      : 'No war is currently verified. Your saved adjustments are retained while the API is unavailable.');
+    if (!war && result?.review?.reason === 'war_unavailable' &&
+        adjustmentState.accepted.some(c => c.kind === 'readiness')) html +=
+      '<p class="lws-muted">Your agreed combat time is saved. Refresh to verify the war before using this plan.</p>';
+    if (result?.review && result.review.reason !== 'war_unavailable') {
+      html += caution(`Review the agreed combat time${result.review.combatAt
+        ? ` at ${fmt(result.review.combatAt)}` : ''} before changing this plan.`);
+      html += '<div id="lws-actions">';
+      if (war && result.review.reason !== 'war_changed') html +=
+        '<button type="button" data-act="review-keep">Keep combat time</button>';
+      html += '<button type="button" data-act="review-discard">Discard old adjustments</button></div>';
+    }
+    if (war) html += `<div class="lws-grid">${field('War starts', fmt(war.at))}` +
+      (result?.baseline?.deadline !== undefined && result.baseline.deadline !== war.at
+        ? field('Ready for war by', fmt(result.baseline.deadline)) : '') + '</div>';
+    if (s && cd !== null) html += `<div class="lws-grid">` +
+      field('Energy', `${s.energy} / ${settings.targetEnergy} E`) +
+      field('Drug cooldown', duration(cd * 1000)) + '</div>';
+    const observedLogs = validLogCache(drugLogs)
+      ? drugLogs.records.filter(r => r.at <= now &&
+        r.at >= (tracked?.startedAt ?? now - 96 * HOUR)) : [];
+    const view = result?.baseline && s
+      ? adaptivePresentation(result, s, tracked, now, stale, observedLogs,
+        war.at + settings.offsetHours * HOUR +
+          optimizationPreferences.maxReadinessDelayMinutes * MINUTE)
+      : null;
+    if (war && result?.accepted) {
+      const scope = JSON.stringify([war.id ?? null, war.at]);
+      if (adjustmentView.scope && adjustmentView.scope !== scope) {
+        const next = { v: 1, scope, hidden: [], surfaced: [] };
+        if (save(ADJUSTMENT_VIEW_KEY, next)) adjustmentView = next;
+        else storageError = true;
+      }
+      adjustmentView.scope = scope;
+      const validIds = new Set(result.accepted.map(adjustmentViewId));
+      const attention = new Set([
+        ...(result.removable ?? []).map(adjustmentViewId),
+        ...(result.observations ?? []).filter(o =>
+          o.status === 'opportunity_passed_unconfirmed')
+          .map(o => adjustmentViewId(o.change))
+      ]);
+      const newlySurfaced = adjustmentView.hidden.filter(id =>
+        attention.has(id) && !adjustmentView.surfaced.includes(id));
+      const hidden = adjustmentView.hidden.filter(id =>
+        validIds.has(id) && !newlySurfaced.includes(id));
+      const surfaced = [...new Set([...adjustmentView.surfaced,
+        ...newlySurfaced])].filter(id => validIds.has(id));
+      if (hidden.length !== adjustmentView.hidden.length ||
+          surfaced.length !== adjustmentView.surfaced.length) {
+        const next = { v: 1, scope: adjustmentView.scope, hidden, surfaced };
+        if (save(ADJUSTMENT_VIEW_KEY, next)) adjustmentView = next;
+        else storageError = true;
+      }
+    }
+    if (view) {
+      const stopped = stoppedForWar(state.stoppedWar, war);
+      if (stopped) {
+        view.stage = 'NORMAL TRAINING';
+        view.action = 'Stack tracking stopped. Train normally.';
+        view.schedule = null;
+        view.warnings = [];
+        view.events = view.events.filter(e => !e.projected && !e.sleep);
+      }
+      if (tracked && !observedLogs.some(r => r.kind === 'use')) {
+        for (const event of tracked.events) if (event.kind === 'use' ||
+            event.kind === 'od' || event.kind === 'inferred') {
+          view.events.push({ at: event.at, observed: true,
+            title: event.kind === 'od' ? 'Overdose observed' :
+              event.kind === 'inferred' ? 'Stack recognized from bars' :
+                'Xanax use observed',
+            detail: 'Exact dose time is unverified.' });
+        }
+        view.events.sort((a, b) => a.at - b.at);
+      }
+      if (!tracked && s.energy > s.max) view.warnings.push(
+        'Energy above the normal maximum may be an existing stack. Adopt it only if appropriate.');
+      if (!stopped && !stale && result.currentReadiness?.status === 'ready_now')
+        launcher.classList.add('lws-ready');
+      else if (!stopped && (stale ||
+          result.baseline.classification !== 'feasible_8h' ||
+          tracked?.status === 'disrupted'))
+        launcher.classList.add('lws-risk');
+      else if (!stopped && (result.baseline.next?.at <= now + MINUTE ||
+          view.warnings.some(w => w.startsWith('Take the next planned Xanax'))))
+        launcher.classList.add('lws-due');
+      if (tab === 'overview') {
+        html += `<div class="lws-priority"><span class="lws-muted">${esc(view.stage)} · NEXT ACTION</span>` +
+          `<strong>${esc(view.action)}</strong></div>`;
+        if (view.schedule?.stackStart != null && view.schedule.stackStart >= now &&
+            !view.action.includes('Start stacking at '))
+          html += field('Start stacking', fmt(view.schedule.stackStart));
+        if (view.schedule?.stackStart > now &&
+            view.schedule.regular.length === 0 &&
+            result.baseline.stackState === 'pre' && s.energy !== 0)
+          html += '<small class="lws-muted">Train to 0 E before stacking.</small>';
+        if (view.schedule && view.schedule.energyReady >= now)
+          html += field('Energy target ready', fmt(view.schedule.energyReady));
+        if (view.schedule && settings.requireFinalCooldown &&
+            view.schedule.cooldownClear >= now)
+          html += field('Projected drug cooldown clear', fmt(view.schedule.cooldownClear));
+        for (const warning of view.warnings) html += caution(warning);
+        if (result.strategy?.uncertainTraining) html += caution('Observed Xanax use could not be classified. Confirm training intent or adopt an existing stack if appropriate.') +
+          '<button type="button" data-act="confirm-training">Confirm observed doses were training</button>';
+        if (result.strategy) html += (result.baseline.strategyFeasible === false
+          ? '<small>Recovery projection (not selected): ' : '<small>Selected strategy: ') +
+          (view.schedule?.firstStackCooldownHours ? 'Assumes a 7-hour first stacking cooldown and 8-hour cooldowns otherwise'
+            : view.schedule?.futureCooldownHours < 8 ? `Assumes ${view.schedule.futureCooldownHours}-hour cooldowns` : 'Fits with 8-hour cooldowns') +
+          (result.baseline.stackState === 'active' || result.strategy.firstStackConsumed
+            ? `. Training doses used: ${result.strategy.trainingDone} / ${result.strategy.trainingTarget}; training ended.`
+            : '. Training doses remaining: ' + Math.max(0, result.strategy.trainingTarget - result.strategy.trainingDone)) + '</small>';
+        if (view.opportunity && !stopped) html +=
+          `<div class="lws-suggestion"><strong>${view.opportunity.committed
+            ? 'Training Xanax available now' : 'An extra training Xanax may fit'}</strong>` +
+          `<small>${view.opportunity.shared ? 'The current training dose already fits. A further dose may become possible after observing its actual cooldown. ' : ''}${view.opportunity.committed
+            ? view.opportunity.firstStackHours
+              ? `Taking it now means your first stacking cooldown must clear within seven hours to be ready by ${fmt(view.opportunity.deadline)}. Later cooldowns are estimated at eight hours.`
+              : `Taking it now means your stack needs ${view.opportunity.hours}-hour future cooldowns to be ready by ${fmt(view.opportunity.deadline)}.`
+            : view.opportunity.firstStackHours
+              ? `Fits with a seven-hour first stacking cooldown and eight hours after later doses. Check actual cooldown before the training Xanax at ${fmt(view.opportunity.at)}.`
+              : `Fits with ${view.opportunity.hours}-hour future cooldowns. Check the actual cooldown before taking it at ${fmt(view.opportunity.at)}.`}</small></div>`;
+        if (tracked?.uncertain && !observedLogs.some(r => r.kind === 'use'))
+          html += caution('Earlier stack doses are inferred. Current bars and cooldown drive this plan.');
+        if (!stopped && result.accepted?.length) {
+          const visible = [];
+          const hidden = [];
+          for (const [index, change] of result.accepted.entries()) {
+            const removable = result.removable?.some(c =>
+              c.kind === change.kind && c.key === change.key);
+            (adjustmentView.hidden.includes(adjustmentViewId(change))
+              ? hidden : visible).push(acceptedRow(change, index, war.at, removable,
+                result.adjustmentUse?.find(item => item.change === change)?.status));
+          }
+          html += (visible.length ? '<strong>Accepted adjustments</strong>' : '') + visible.join('');
+          if (hidden.length) html += `<details data-accepted${acceptedOpen ? ' open' : ''}>` +
+            `<summary>${visible.length ? 'Hidden adjustments' : 'Accepted adjustments'} (${hidden.length})</summary>` +
+            hidden.join('') + '</details>';
+        }
+        const safeSuggestions = [result.suggestions.primary,
+          ...result.suggestions.others].filter(Boolean);
+        const mixedSuggestions = [result.mixedSuggestions?.primary,
+          ...(result.mixedSuggestions?.others ?? [])].filter(Boolean)
+          .filter(option => !safeSuggestions.some(safe =>
+            JSON.stringify(safe.changes) === JSON.stringify(option.changes) &&
+            safe.plan.recommended?.regular.length >=
+              option.plan.recommended?.regular.length));
+        state.shownSuggestions = stopped ? [] : [
+          ...safeSuggestions, ...mixedSuggestions].sort((a, b) => {
+          const left = a.plan.recommended;
+          const right = b.plan.recommended;
+          return Number(right?.feasible) - Number(left?.feasible) ||
+            Number(right?.combatOpportunity) - Number(left?.combatOpportunity) ||
+            (right?.regular.length ?? 0) - (left?.regular.length ?? 0) ||
+            JSON.stringify(a.changes).localeCompare(JSON.stringify(b.changes));
+        }).slice(0, 4);
+        if (state.shownSuggestions.length) {
+          if (result.strategy) {
+            html += `<details data-alternatives${alternativesOpen ? ' open' : ''}><summary>Alternative strategies (${state.shownSuggestions.length})</summary>` +
+              state.shownSuggestions.map((o, i) => suggestionHtml(o, i, war.at)).join('') + '</details>';
+          } else {
+          const sharedGain = state.shownSuggestions.every(o => o.differences.regularGain === state.shownSuggestions[0].differences.regularGain)
+            ? state.shownSuggestions[0].differences.regularGain : 0;
+          if (sharedGain > 0) html += `<strong>Fit ${sharedGain === 1 ? 'one' : sharedGain} extra training Xanax</strong>`;
+          html += (state.shownSuggestions.length === 1
+            ? '<strong>Recommended adjustment</strong>' : '<strong>Adjustment options</strong>') +
+            suggestionHtml(state.shownSuggestions[0], 0, war.at);
+          if (state.shownSuggestions.length > 1) html +=
+            `<details data-other${otherOpen ? ' open' : ''}><summary>Other adjustment options</summary>` +
+            state.shownSuggestions.slice(1).map((o, i) =>
+              suggestionHtml(o, i + 1, war.at)).join('') + '</details>';
+          }
+        }
+        html += '<div id="lws-actions">';
+        if (tracked) html += '<button type="button" class="danger" data-act="end">Stop tracking</button>';
+        else if (!stale && now < war.at && s.energy === 0 && cd === 0 &&
+            (result.baseline.next?.kind === 'stack' &&
+              result.baseline.next.at <= now ||
+              !result.baseline.recommended &&
+              result.mixed?.next?.kind === 'stack' &&
+              result.mixed.next.at <= now))
+          html += '<button type="button" data-act="start">Start stack tracking (0 E)</button>';
+        else if (!stale && now < war.at && s.energy > s.max)
+          html += '<button type="button" data-act="adopt">Adopt existing stack (unverified)</button>';
+        html += '</div>';
+      } else {
+        html += '<strong>Upcoming schedule</strong>';
+        if (view.schedule) html += `<small class="lws-muted">Future Xanax times assume ` +
+          (view.schedule.firstStackCooldownHours
+            ? 'seven hours after the first stacking dose and eight hours after other doses.'
+            : `${view.schedule.futureCooldownHours}-hour cooldowns.`) +
+          ' Actual readings update the plan.</small>';
+        const upcoming = view.events.filter(e => !e.observed && e.at >= now);
+        let day = null;
+        for (const e of upcoming) {
+          if (localDay(e.at) !== day) {
+            day = localDay(e.at);
+            html += `<strong class="lws-day">${esc(dayHeading(e.at))}</strong>`;
+          }
+          html += eventHtml(e.title, e.detail ?? '', clockTime(e.at),
+            e.sleep ? 'sleep' : '');
+        }
+        const history = view.events.filter(e => e.observed);
+        if (history.length) html += `<details data-history${historyOpen ? ' open' : ''}>` +
+          `<summary>Xanax history (${history.length})</summary>` +
+          history.map(e => eventHtml(e.title, e.detail ?? '',
+            e.at % MINUTE ? precise(e.at) : fmt(e.at), 'observed')).join('') +
+          '</details>';
       }
     }
     content.innerHTML = html;
-    for (const key of ['overview', 'schedule']) {
-      root.querySelector('#lws-' + key).classList.toggle('current', tab === key);
-    }
+    for (const key of ['overview', 'schedule']) root.querySelector('#lws-' + key)
+      .classList.toggle('current', tab === key);
     stamp.textContent = 'v0.4.1 · ' + (state.busy ? 'Updating…' :
       state.updatedAt ? `Read ${short(state.updatedAt)}` : 'Not refreshed');
   }
  
+  function render() {
+    renderAdaptive();
+  }
+
   content.addEventListener('click', event => {
-    const action = event.target.closest?.('button[data-act]')?.dataset.act;
+    const button = event.target.closest?.('button[data-act]');
+    const action = button?.dataset.act;
+    const index = Number(button?.dataset.index);
+    if (action === 'hide-adjustment') {
+      const change = state.planning?.accepted?.[index];
+      if (change) {
+        const hidden = [...new Set([...adjustmentView.hidden,
+          adjustmentViewId(change)])].slice(-32);
+        const next = { v: 1, scope: adjustmentView.scope, hidden,
+          surfaced: adjustmentView.surfaced };
+        if (save(ADJUSTMENT_VIEW_KEY, next)) adjustmentView = next;
+        else storageError = true;
+        render();
+      }
+      return;
+    }
+    if (['accept', 'dismiss', 'undo', 'confirm-training', 'review-keep', 'review-discard'].includes(action)) {
+      state.actionMessage = '';
+      if (action === 'accept' || action === 'dismiss') {
+        const suggestion = state.shownSuggestions?.[index];
+        if (suggestion) {
+          if (action === 'accept' && state.planning?.accepted.length) {
+            const old = state.planning.accepted;
+            const retained = old.filter(c => {
+              const replacement = suggestion.changes.find(n => n.kind === c.kind && n.key === c.key);
+              return replacement ? replacement.toAt === c.toAt
+                : c.kind === 'readiness' || !state.planning.strategy;
+            });
+            const removed = old.filter(c => !retained.includes(c));
+            const combat = old.find(c => c.kind === 'readiness');
+            const nextCombat = suggestion.changes.find(c => c.kind === 'readiness');
+            const preview = [
+              ...retained.map(c => 'Keep: ' + adjustmentDescription(c, state.planning.baseline.warAt)),
+              ...removed.map(c => 'Remove/replace: ' + adjustmentDescription(c, state.planning.baseline.warAt)),
+              ...suggestion.changes.filter(c => !retained.some(r => r.kind === c.kind && r.key === c.key && r.toAt === c.toAt))
+                .map(c => 'Accept: ' + adjustmentDescription(c, state.planning.baseline.warAt)),
+              'Cooldown assumption: ' + (suggestion.assumption ?? 'eight-hour') + '.',
+              combat && nextCombat && combat.toAt !== nextCombat.toAt ? 'This changes the agreed combat time.' : ''
+            ].filter(Boolean).join('\n');
+            const changedCombat = combat && nextCombat && combat.toAt !== nextCombat.toAt;
+            const harmfulRemoval = removed.some(c => c.kind !== 'readiness' &&
+              !state.planning.removable?.some(r => r.kind === c.kind && r.key === c.key));
+            if ((changedCombat || harmfulRemoval) && !window.confirm(preview + '\nSelect this strategy?')) return;
+          }
+          runPlanner({ type: action, suggestion });
+        }
+      } else if (action === 'undo') {
+        const change = state.planning?.accepted?.[index];
+        if (change) {
+          if (change.kind !== 'readiness' && state.planning?.strategy &&
+              !state.planning.removable?.some(c => c.kind === change.kind && c.key === change.key)) {
+            const war = chooseWar(Date.now());
+            if (!war || state.trackerStale || Date.now() - state.snapshot.at > FRESH_MS) {
+              runPlanner({ type: 'undo', kind: change.kind, key: change.key });
+              render();
+              return;
+            }
+            const preview = adjustmentLifecycle({
+              input: currentPlannerInput(Date.now(), war, sameWar(tracker, war) ? tracker : null),
+              war, state: adjustmentState, action: { type: 'undo', kind: change.kind, key: change.key } });
+            if (preview.baseline?.strategyFeasible === false && !window.confirm(
+              'Removing this adjustment means the selected training objective no longer fits its acknowledged cooldown assumptions. Other accepted adjustments remain. Remove it?')) return;
+          }
+          if (change.kind === 'readiness') {
+            const war = chooseWar(Date.now());
+            const tracked = sameWar(tracker, war) ? tracker : null;
+            let consequence = 'The original readiness deadline may no longer fit.';
+            if (war && state.snapshot && !state.trackerStale) {
+              const remaining = state.planning.accepted.filter(c => c !== change);
+              const sleepDays = {};
+              for (const c of remaining) if (c.kind !== 'readiness')
+                sleepDays[c.key] = { ...sleepDays[c.key],
+                  [c.kind === 'bedtime' ? 'bedtimeAt' : 'wakeAt']: c.toAt };
+              try {
+                const preview = reliabilityPlan({
+                  ...currentPlannerInput(Date.now(), war, tracked),
+                  effectiveConstraints: { sleepDays } });
+                consequence = preview.classification === 'feasible_8h'
+                  ? 'The original readiness deadline still fits.'
+                  : 'The original readiness deadline has no eight-hour plan.';
+              } catch (_) {}
+            }
+            if (!window.confirm(`${consequence} Undo the agreed combat time?`)) return;
+          }
+          runPlanner({ type: 'undo', kind: change.kind, key: change.key });
+        }
+      } else if (action === 'confirm-training') {
+        if (window.confirm('Confirm the observed unclassified Xanax uses were regular training doses for this strategy?'))
+          runPlanner({ type: 'confirm_training' });
+      } else if (action === 'review-keep') {
+        runPlanner({ type: 'resolve_review', decision: 'keep' });
+      } else if (window.confirm('Discard the previously agreed combat time and adjustments?')) {
+        runPlanner({ type: 'resolve_review', decision: 'discard' });
+      }
+      render();
+      return;
+    }
     if (action === 'end' && window.confirm(
       'Stop this war stack session? Your historical Torn drug logs will be preserved. Future untracked stacks may be inferred from sufficiently elevated energy near the stacking window.'
     )) {
-      discardTracker();
+      const war = chooseWar(Date.now());
+      const marker = war ? { warAt: war.at, warId: war.id } : null;
+      if (marker && save(STOP_KEY, marker)) {
+        if (discardTracker()) state.stoppedWar = marker;
+        else if (!remove(STOP_KEY)) storageError = true;
+      } else {
+        storageError = true;
+      }
       render();
       return;
     }
@@ -1242,6 +3353,22 @@
       window.alert('Start tracking requires 0 energy and no drug cooldown.');
       return;
     }
+    if (action === 'start') {
+      const result = runPlanner().result;
+      const safe = result?.baseline?.strategyFeasible !== false &&
+        result?.baseline?.next?.kind === 'stack' &&
+        result.baseline.next.at <= now;
+      const mixed = !result?.baseline?.recommended &&
+        result?.mixed?.next?.kind === 'stack' &&
+        result.mixed.next.at <= now;
+      if (!safe && !mixed) {
+        window.alert('The authorized plan still calls for training or waiting before stacking.');
+        return;
+      }
+      if (mixed && !window.confirm(
+        'Starting now depends on a seven-hour first stacking cooldown. Later cooldowns are estimated at eight hours. Start tracking?'
+      )) return;
+    }
     if (action === 'adopt' && s.energy <= s.max) {
       window.alert('Existing stack is not established from the energy bar.');
       return;
@@ -1251,8 +3378,16 @@
     )) return;
     try {
       const next = beginTracker(s, war, action === 'adopt');
-      if (save(TRACK_KEY, next)) tracker = next;
-      else storageError = true;
+      if (save(TRACK_KEY, next)) {
+        if (!state.stoppedWar || remove(STOP_KEY)) {
+          tracker = next;
+          state.stoppedWar = null;
+        } else {
+          if (!remove(TRACK_KEY)) storageError = true;
+          storageError = true;
+          state.actionMessage = 'Tracking could not be saved. Try again.';
+        }
+      } else storageError = true;
     } catch (error) {
       window.alert(error.message);
     }
@@ -1266,6 +3401,12 @@
       else input.value = String(settings[key]);
     }
     updateSleepInputs();
+    const optimizationForm = root.querySelector('#lws-optimization-form');
+    for (const key of Object.keys(optimizationDefaults)) {
+      const input = optimizationForm.elements.namedItem(key);
+      if (input.type === 'checkbox') input.checked = optimizationPreferences[key];
+      else input.value = String(optimizationPreferences[key]);
+    }
   }
   function updateSleepInputs() {
     const enabled = form.elements.namedItem('sleepEnabled').checked;
@@ -1287,13 +3428,71 @@
       root.querySelector('#lws-form-error').textContent = 'Invalid settings';
       return;
     }
+    const combat = adjustmentState.accepted.find(c => c.kind === 'readiness');
+    if (combat && JSON.stringify(candidate) !== JSON.stringify(settings)) {
+      let consequence = 'The original readiness deadline may no longer fit.';
+      const now = Date.now();
+      const war = chooseWar(now);
+      if (war && state.snapshot && !state.trackerStale &&
+          now - state.snapshot.at <= FRESH_MS) {
+        try {
+          const prior = currentPlannerInput(now, war,
+            sameWar(tracker, war) ? tracker : null);
+          const nextWarAt = candidate.manualWar
+            ? new Date(candidate.manualWar).getTime() : war.at;
+          const preview = reliabilityPlan({ ...prior, settings: candidate,
+            warAt: nextWarAt, effectiveConstraints: {} });
+          consequence = preview.classification === 'feasible_8h'
+            ? 'The new original deadline has an eight-hour plan.'
+            : 'The new original deadline has no eight-hour plan.';
+        } catch (_) {}
+      }
+      if (!window.confirm(`Agreed combat time: ${fmt(combat.toAt)}. ${consequence} ` +
+          'Saving pauses the agreed plan until you review it. Continue?')) return;
+    }
     if (!save(SETTINGS_KEY, candidate)) {
       root.querySelector('#lws-form-error').textContent = 'Settings could not be saved';
       return;
     }
     settings = candidate;
+    state.observedPlan = null;
     root.querySelector('#lws-form-error').textContent = '';
     root.querySelector('#lws-settings').open = false;
+    render();
+  });
+
+  root.querySelector('#lws-optimization-form').addEventListener('submit', event => {
+    event.preventDefault();
+    const optimizationForm = event.currentTarget;
+    const candidate = {
+      sleepSuggestionsEnabled: optimizationForm.elements.namedItem(
+        'sleepSuggestionsEnabled').checked,
+      maxLaterBedtimeMinutes: Number(optimizationForm.elements.namedItem(
+        'maxLaterBedtimeMinutes').value),
+      maxEarlierWakeMinutes: Number(optimizationForm.elements.namedItem(
+        'maxEarlierWakeMinutes').value),
+      readinessSuggestionsEnabled: optimizationForm.elements.namedItem(
+        'readinessSuggestionsEnabled').checked,
+      maxReadinessDelayMinutes: Number(optimizationForm.elements.namedItem(
+        'maxReadinessDelayMinutes').value)
+    };
+    const error = root.querySelector('#lws-optimization-error');
+    if (!validOptimizationPreferences(candidate)) {
+      error.textContent = 'Enter whole minutes within the allowed range.';
+      return;
+    }
+    const combat = adjustmentState.accepted.find(c => c.kind === 'readiness');
+    if (combat && JSON.stringify(candidate) !== JSON.stringify(optimizationPreferences) &&
+        !window.confirm(`Agreed combat time: ${fmt(combat.toAt)}. ` +
+          'These limits may make it unavailable. Saving pauses the agreed plan until you review it. Continue?'))
+      return;
+    if (!save(OPTIMIZATION_KEY, candidate)) {
+      error.textContent = 'Optimization settings could not be saved.';
+      return;
+    }
+    optimizationPreferences = candidate;
+    state.observedPlan = null;
+    error.textContent = '';
     render();
   });
  
@@ -1309,7 +3508,8 @@
   }
  
   function clearAccountData() {
-    const keys = [TRACK_KEY, OBS_KEY, LOG_KEY];
+    const keys = [TRACK_KEY, OBS_KEY, LOG_KEY, ADJUSTMENT_KEY,
+      STOP_KEY, ADJUSTMENT_VIEW_KEY];
     if (!keys.every(remove)) {
       storageError = true;
       return false;
@@ -1317,7 +3517,11 @@
     tracker = null;
     observation = null;
     drugLogs = null;
+    adjustmentState = emptyAdjustmentState();
+    adjustmentView = { v: 1, hidden: [], surfaced: [] };
+    state.stoppedWar = null;
     state.snapshot = null;
+    state.observedPlan = null;
     state.updatedAt = 0;
     state.warList = null;
     state.warAt = 0;
@@ -1376,8 +3580,8 @@
   });
  
   function setPosition(x, y, persist = false) {
-    const left = Math.min(Math.max(8, innerWidth - 52), Math.max(8, x));
-    const top = Math.min(Math.max(8, innerHeight - 52), Math.max(8, y));
+    const left = Math.min(Math.max(8, innerWidth - 40), Math.max(8, x));
+    const top = Math.min(Math.max(8, innerHeight - 40), Math.max(8, y));
     launcher.style.left = left + 'px';
     launcher.style.top = top + 'px';
     if (persist) {
@@ -1423,6 +3627,7 @@
   });
   for (const name of ['overview', 'schedule']) {
     root.querySelector('#lws-' + name).addEventListener('click', () => {
+      if (tab !== name) root.querySelector('#lws-scroll').scrollTop = 0;
       tab = name;
       render();
     });

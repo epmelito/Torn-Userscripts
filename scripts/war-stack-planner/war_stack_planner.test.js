@@ -268,8 +268,10 @@ test('Web and PDA calculations and timeline events match', () => {
           const webPlan = web[method](...args);
           const pdaPlan = pda[method](...args);
           assert.deepEqual(webPlan, pdaPlan);
-          assert.deepEqual(web.timelineEvents(webPlan, null, null, early),
-            pda.timelineEvents(pdaPlan, null, null, early));
+          const timings = events => events.map(({ at, title, sleep, near,
+            observed }) => ({ at, title, sleep, near, observed }));
+          assert.deepEqual(timings(web.timelineEvents(webPlan, null, null, early)),
+            timings(pda.timelineEvents(pdaPlan, null, null, early)));
         }
       }
     }

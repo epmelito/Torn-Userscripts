@@ -1,0 +1,1272 @@
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const path = require('node:path');
+
+process.env.TZ = 'Europe/Prague';
+const source = fs.readFileSync(path.join(__dirname,
+  'web/war_stack_planner_web.js'), 'utf8');
+const web = require('./web/war_stack_planner_web.js');
+const at = value => Date.parse(value);
+const HOUR = 3600000;
+
+function browserFixture(options = {}) {
+  let now = options.now ?? at('2026-11-25T06:00:00+01:00');
+  let failedWar = !!options.failWar;
+  let failedStorage = false;
+  let warAt = options.warAt ?? at('2026-11-25T23:00:00+01:00');
+  let warId = 42;
+  let warEnded = false;
+  let extraWar = null;
+  let energy = options.energy ?? 0;
+  let cooldown = options.cooldown ?? 0;
+  let xanax = options.xanax ?? 0;
+  let overdoses = options.overdoses ?? 0;
+  let logs = options.logs ?? [];
+  const store = new Map(Object.entries(options.store ?? {}));
+  const writes = [];
+  const alerts = [];
+  let calculationCalls = 0;
+  const nodes = new Map();
+  const listeners = new Map();
+  const timers = [];
+  function element(id) {
+    if (nodes.has(id)) return nodes.get(id);
+    const handlers = new Map();
+    const classes = new Set();
+    const value = { id, style: {}, hidden: false, open: false,
+      innerHTML: '', textContent: '', value: '', checked: false,
+      classList: { add: x => classes.add(x), remove: (...xs) =>
+        xs.forEach(x => classes.delete(x)), toggle: (x, enabled) =>
+        enabled ? classes.add(x) : classes.delete(x), contains: x => classes.has(x) },
+      addEventListener: (name, fn) => handlers.set(name, fn),
+      emit: (name, event = {}) => handlers.get(name)?.(event),
+      querySelector: selector => element(selector),
+      setPointerCapture: () => {},
+      get offsetLeft() { return parseFloat(this.style.left) || 0; },
+      get offsetTop() { return parseFloat(this.style.top) || 0; }
+    };
+    nodes.set(id, value);
+    return value;
+  }
+  function form(id, keys) {
+    const value = element(id);
+    const inputs = new Map(keys.map(([key, type]) => [key,
+      { type, value: '', checked: false, addEventListener() {} }]));
+    value.elements = { namedItem: key => inputs.get(key) };
+    return value;
+  }
+  form('#lws-form', [['targetEnergy', 'number'], ['offsetHours', 'number'],
+    ['sleepEnabled', 'checkbox'], ['requireFinalCooldown', 'checkbox'],
+    ['sleepStart', 'time'], ['sleepEnd', 'time'], ['manualWar', 'datetime-local']]);
+  form('#lws-optimization-form', [
+    ['sleepSuggestionsEnabled', 'checkbox'], ['maxLaterBedtimeMinutes', 'number'],
+    ['maxEarlierWakeMinutes', 'number'], ['readinessSuggestionsEnabled', 'checkbox'],
+    ['maxReadinessDelayMinutes', 'number']]);
+  const root = element('root');
+  const document = { hidden: false, head: { appendChild() {} },
+    body: { appendChild() {} }, createElement: name => name === 'div'
+      ? root : element(name), getElementById: () => null,
+    addEventListener: (name, fn) => listeners.set(name, fn) };
+  const window = { confirm: () => true, alert: value => alerts.push(value),
+    addEventListener: (name, fn) => listeners.set(name, fn) };
+  window.top = window.self = window;
+  class Clock extends Date {
+    constructor(...args) { super(...(args.length ? args : [now])); }
+    static now() { return now; }
+  }
+  const sandbox = { window, document, Date: Clock, Intl, console,
+    performance: { now: () => { calculationCalls++; return performance.now(); } },
+    innerWidth: options.width ?? 1200, innerHeight: 800,
+    setInterval: fn => { timers.push(fn); },
+    GM_getValue: (key, fallback) => store.has(key) ? store.get(key) : fallback,
+    GM_setValue: (key, value) => {
+      if (failedStorage) throw Error('storage failed');
+      writes.push(key); store.set(key, value);
+    },
+    GM_deleteValue: key => store.delete(key),
+    GM_xmlhttpRequest: request => {
+      const url = request.url;
+      if (failedWar && url.includes('/faction/rankedwars')) {
+        request.onerror(); return;
+      }
+      const data = url.includes('/user/bars')
+        ? { bars: { energy: { current: energy,
+          maximum: 150 } } }
+        : url.includes('/user/cooldowns') ? { cooldowns: { drug: cooldown } }
+          : url.includes('/user/personalstats')
+            ? { personalstats: { drugs: { xanax, overdoses } } }
+            : url.includes('/faction/rankedwars')
+              ? { rankedwars: [{ id: warId, start: warAt / 1000,
+                end: warEnded ? now / 1000 : 0 },
+                ...(extraWar ? [extraWar] : [])] }
+              : { log: logs };
+      request.onload({ status: 200, responseText: JSON.stringify(data) });
+    }
+  };
+  vm.runInNewContext(source, sandbox);
+  const flush = async () => { await new Promise(setImmediate);
+    await new Promise(setImmediate); };
+  const click = (act, index = 0) => element('#lws-content').emit('click', {
+    target: { closest: () => ({ dataset: { act, index: String(index) } }) }
+  });
+  return { nodes, store, writes, alerts, click, flush, sandbox,
+    calculationCalls: () => calculationCalls,
+    setNow: time => { now = time; },
+    setWar: (id, start) => { warId = id; warAt = start; },
+    endWar: value => { warEnded = value; },
+    setApi: changes => {
+      if (changes.energy !== undefined) energy = changes.energy;
+      if (changes.cooldown !== undefined) cooldown = changes.cooldown;
+      if (changes.xanax !== undefined) xanax = changes.xanax;
+      if (changes.overdoses !== undefined) overdoses = changes.overdoses;
+      if (changes.logs !== undefined) logs = changes.logs;
+    },
+    setExtraWar: value => { extraWar = value; },
+    failWar: value => { failedWar = value; },
+    failStorage: value => { failedStorage = value; },
+    refresh: async () => { element('#lws-refresh').emit('click'); await flush(); },
+    tick: async () => { for (const fn of timers) fn(); await flush(); },
+    content: () => element('#lws-content').innerHTML };
+}
+
+test('optimization preferences migrate without changing recurring settings', () => {
+  assert.deepEqual(web.migrateOptimizationPreferences(null), {
+    sleepSuggestionsEnabled: true, maxLaterBedtimeMinutes: 30,
+    maxEarlierWakeMinutes: 60, readinessSuggestionsEnabled: true,
+    maxReadinessDelayMinutes: 120 });
+  assert.equal(web.migrateOptimizationPreferences({
+    maxEarlierWakeMinutes: -1 }).maxEarlierWakeMinutes, 60);
+});
+
+test('authorized presentation separates preparation, conditional doses and readiness', () => {
+  const settings = { targetEnergy: 250, offsetHours: 0, sleepEnabled: true,
+    requireFinalCooldown: true, sleepStart: '02:00', sleepEnd: '08:00', manualWar: '' };
+  const make = (now, warAt, extra = {}) => ({ now, warAt,
+    settings: { ...settings, ...extra.settings },
+    snapshot: { at: now, energy: 0, max: 150, cooldown: 0,
+      xanax: 0, overdoses: 0, ...extra.snapshot },
+    stackState: extra.stackState ?? 'pre' });
+  const shorter = make(at('2026-11-25T06:00:00+01:00'),
+    at('2026-11-25T15:00:00+01:00'));
+  const shorterResult = web.evaluateAlternatives(shorter);
+  const conditional = web.adaptivePresentation(shorterResult,
+    shorter.snapshot, null, shorter.now, false);
+  assert.equal(conditional.conditional, true);
+  assert.match(conditional.action, /shorter|Train to 0 E/i);
+  assert.equal(conditional.events.some(e => /Stacking Xanax.*shorter cooldown only/.test(e.title)), false);
+  assert.ok(conditional.events.some(e => /Drug cooldown clear/.test(e.title) && e.projected));
+  const impossible = make(at('2026-11-25T04:00:00+01:00'),
+    at('2026-11-25T13:00:00+01:00'));
+  const blocked = web.adaptivePresentation(web.evaluateAlternatives(impossible),
+    impossible.snapshot, null, impossible.now, false);
+  assert.equal(blocked.schedule, null);
+  assert.match(blocked.action, /Not enough time/);
+  const active = make(at('2026-11-25T12:00:00+01:00'),
+    at('2026-11-26T21:00:00+01:00'), { stackState: 'active',
+      snapshot: { energy: 250 }, settings: { sleepEnabled: false,
+        targetEnergy: 1000 } });
+  const activeView = web.adaptivePresentation(web.evaluateAlternatives(active),
+    active.snapshot, { status: 'active', events: [] }, active.now, false);
+  assert.equal(activeView.stage, 'STACKING');
+  const complete = make(at('2026-11-26T21:10:00+01:00'),
+    at('2026-11-26T21:00:00+01:00'), { stackState: 'active',
+      snapshot: { energy: 1000 }, settings: { sleepEnabled: false,
+        targetEnergy: 1000 } });
+  const ready = web.adaptivePresentation(web.evaluateAlternatives(complete),
+    complete.snapshot, { status: 'active', events: [] }, complete.now, false);
+  assert.equal(ready.action, 'Ready for war');
+  assert.equal(ready.warnings.some(w => /Not enough time/.test(w)), false);
+  const stale = web.adaptivePresentation(shorterResult, shorter.snapshot,
+    null, shorter.now, true);
+  assert.match(stale.action, /Refresh API/);
+});
+
+test('Web runtime restores, accepts, persists and reuses an authorized plan', async () => {
+  const settings = { targetEnergy: 250, offsetHours: 0, sleepEnabled: true,
+    requireFinalCooldown: true, sleepStart: '02:00', sleepEnd: '08:00', manualWar: '' };
+  const preferences = { sleepSuggestionsEnabled: true,
+    maxLaterBedtimeMinutes: 0, maxEarlierWakeMinutes: 60,
+    readinessSuggestionsEnabled: false, maxReadinessDelayMinutes: 120 };
+  const store = { 'likidy-warstack-web-api-key-v1': '1234567890abcdef',
+    'likidy-warstack-web-settings-v1': JSON.stringify(settings),
+    'likidy-warstack-web-optimization-v1': JSON.stringify(preferences) };
+  const browser = browserFixture({ store, width: 330 });
+  await browser.flush();
+  assert.match(browser.content(), /Recommended adjustment/);
+  assert.match(browser.content(), /Take Xanax at/);
+  browser.click('accept');
+  assert.match(browser.content(), /Accepted adjustments/);
+  assert.equal(browser.writes.filter(k => k.endsWith('adjustments-v1')).length, 1);
+  browser.nodes.get('#lws-overview').emit('click');
+  assert.equal(browser.writes.filter(k => k.endsWith('adjustments-v1')).length, 1);
+  browser.nodes.get('#lws-schedule').emit('click');
+  assert.match(browser.content(), /07:00/);
+  assert.match(browser.content(), /Training Xanax/);
+  browser.failWar(true);
+  await browser.refresh();
+  assert.match(browser.content(), /No war is currently verified/);
+  assert.equal(browser.writes.filter(k => k.endsWith('adjustments-v1')).length, 1);
+  browser.failWar(false);
+  await browser.refresh();
+  assert.match(browser.content(), /07:00/);
+  const restored = browserFixture({ store: Object.fromEntries(browser.store), width: 330 });
+  await restored.flush();
+  assert.match(restored.content(), /Accepted adjustments/);
+  restored.failStorage(true);
+  restored.click('undo');
+  assert.match(restored.content(), /Accepted adjustments/);
+  assert.match(restored.content(), /could not be saved/);
+  restored.failStorage(false);
+  restored.setWar(99, at('2026-11-26T00:00:00+01:00'));
+  await restored.refresh();
+  assert.doesNotMatch(restored.content(), /Accepted adjustments/);
+  assert.equal(restored.writes.filter(k => k.endsWith('adjustments-v1')).length, 1);
+});
+
+test('initial API unavailability does not erase restored intent', async () => {
+  const state = { v: 1, scope: { kind: 'ranked', id: '42', at: 1,
+    settingsKey: 'x', preferencesKey: 'y', timezone: 'Europe/Prague', key: 'z' },
+  accepted: [], dismissed: [{ signature: 'x', at: 1 }] };
+  const store = { 'likidy-warstack-web-api-key-v1': '1234567890abcdef',
+    'likidy-warstack-web-adjustments-v1': JSON.stringify(state) };
+  const browser = browserFixture({ store, failWar: true });
+  await browser.flush();
+  assert.deepEqual(JSON.parse(browser.store.get(
+    'likidy-warstack-web-adjustments-v1')), state);
+  assert.equal(browser.writes.filter(k => k.endsWith('adjustments-v1')).length, 0);
+});
+
+test('optimization form stores separate validated preferences', async () => {
+  const original = JSON.stringify({ targetEnergy: 250, offsetHours: 0,
+    sleepEnabled: true, requireFinalCooldown: true, sleepStart: '02:00',
+    sleepEnd: '08:00', manualWar: '' });
+  const browser = browserFixture({ store: {
+    'likidy-warstack-web-api-key-v1': '1234567890abcdef',
+    'likidy-warstack-web-settings-v1': original } });
+  await browser.flush();
+  const form = browser.nodes.get('#lws-optimization-form');
+  form.elements.namedItem('maxEarlierWakeMinutes').value = '45';
+  form.emit('submit', { preventDefault() {}, currentTarget: form });
+  assert.equal(JSON.parse(browser.store.get(
+    'likidy-warstack-web-optimization-v1')).maxEarlierWakeMinutes, 45);
+  assert.equal(browser.store.get('likidy-warstack-web-settings-v1'), original);
+  form.elements.namedItem('maxEarlierWakeMinutes').value = '-1';
+  form.emit('submit', { preventDefault() {}, currentTarget: form });
+  assert.equal(JSON.parse(browser.store.get(
+    'likidy-warstack-web-optimization-v1')).maxEarlierWakeMinutes, 45);
+});
+
+test('dismissal and undo write once per action and survive reload', async () => {
+  const settings = { targetEnergy: 250, offsetHours: 0, sleepEnabled: true,
+    requireFinalCooldown: true, sleepStart: '02:00', sleepEnd: '08:00', manualWar: '' };
+  const preferences = { sleepSuggestionsEnabled: true,
+    maxLaterBedtimeMinutes: 0, maxEarlierWakeMinutes: 60,
+    readinessSuggestionsEnabled: false, maxReadinessDelayMinutes: 120 };
+  const store = { 'likidy-warstack-web-api-key-v1': '1234567890abcdef',
+    'likidy-warstack-web-settings-v1': JSON.stringify(settings),
+    'likidy-warstack-web-optimization-v1': JSON.stringify(preferences) };
+  const browser = browserFixture({ store });
+  await browser.flush();
+  browser.click('dismiss');
+  assert.doesNotMatch(browser.content(), /Recommended adjustment/);
+  assert.equal(browser.writes.filter(k => k.endsWith('adjustments-v1')).length, 1);
+  await browser.refresh();
+  assert.equal(browser.writes.filter(k => k.endsWith('adjustments-v1')).length, 1);
+  const reloaded = browserFixture({ store: Object.fromEntries(browser.store) });
+  await reloaded.flush();
+  assert.doesNotMatch(reloaded.content(), /Recommended adjustment/);
+  const fresh = browserFixture({ store });
+  await fresh.flush();
+  fresh.click('accept');
+  fresh.click('undo');
+  assert.doesNotMatch(fresh.content(), /Accepted adjustments/);
+  assert.equal(fresh.writes.filter(k => k.endsWith('adjustments-v1')).length, 2);
+});
+
+test('manual war retains an accepted combat time past the original deadline', async () => {
+  const manualWar = '2026-11-25T21:00';
+  const warAt = at('2026-11-25T21:00:00+01:00');
+  const now = at('2026-11-25T21:15:00+01:00');
+  const settings = { targetEnergy: 250, offsetHours: 0, sleepEnabled: false,
+    requireFinalCooldown: true, sleepStart: '02:00', sleepEnd: '08:00', manualWar };
+  const preferences = web.migrateOptimizationPreferences(null);
+  const identity = { kind: 'manual', manualValue: manualWar, id: null, at: warAt };
+  const scope = { ...identity,
+    settingsKey: JSON.stringify([250, 0, false, true, '02:00', '08:00']),
+    preferencesKey: JSON.stringify([true, 30, 60, true, 120]),
+    timezone: 'Europe/Prague', key: JSON.stringify(identity) };
+  const state = { v: 1, scope, accepted: [{ kind: 'readiness', key: null,
+    field: 'deadline', originalAt: warAt, fromAt: warAt,
+    toAt: warAt + HOUR, minutesFromOriginal: 60,
+    additionalMinutes: 60, acceptedAt: warAt - HOUR }], dismissed: [] };
+  const browser = browserFixture({ now, warAt,
+    store: { 'likidy-warstack-web-api-key-v1': '1234567890abcdef',
+      'likidy-warstack-web-settings-v1': JSON.stringify(settings),
+      'likidy-warstack-web-optimization-v1': JSON.stringify(preferences),
+      'likidy-warstack-web-adjustments-v1': JSON.stringify(state) } });
+  await browser.flush();
+  assert.match(browser.content(), /Accepted adjustments/);
+  assert.match(browser.content(), /Ready for war by/);
+  assert.equal(browser.writes.filter(k => k.endsWith('adjustments-v1')).length, 0);
+  browser.setNow(warAt + HOUR + 30000);
+  await browser.refresh();
+  assert.doesNotMatch(browser.content(), /Accepted adjustments/);
+  assert.equal(browser.writes.filter(k => k.endsWith('adjustments-v1')).length, 1);
+});
+
+test('accepted current ranked war remains selected when another war is announced', async () => {
+  const warAt = at('2026-11-25T21:00:00+01:00');
+  const now = at('2026-11-25T21:15:00+01:00');
+  const settings = { targetEnergy: 250, offsetHours: 0, sleepEnabled: false,
+    requireFinalCooldown: true, sleepStart: '02:00', sleepEnd: '08:00', manualWar: '' };
+  const identity = { kind: 'ranked', id: '42', at: warAt };
+  const scope = { ...identity,
+    settingsKey: JSON.stringify([250, 0, false, true, '02:00', '08:00']),
+    preferencesKey: JSON.stringify([true, 30, 60, true, 120]),
+    timezone: 'Europe/Prague', key: JSON.stringify(identity) };
+  const accepted = { v: 1, scope, accepted: [{ kind: 'readiness', key: null,
+    field: 'deadline', originalAt: warAt, fromAt: warAt,
+    toAt: warAt + HOUR, minutesFromOriginal: 60,
+    additionalMinutes: 60, acceptedAt: warAt - HOUR }], dismissed: [] };
+  const browser = browserFixture({ now, warAt,
+    store: { 'likidy-warstack-web-api-key-v1': '1234567890abcdef',
+      'likidy-warstack-web-settings-v1': JSON.stringify(settings),
+      'likidy-warstack-web-adjustments-v1': JSON.stringify(accepted) } });
+  await browser.flush();
+  browser.setExtraWar({ id: 99, start: (warAt + 24 * HOUR) / 1000, end: 0 });
+  await browser.refresh();
+  assert.match(browser.content(), /Accepted adjustments/);
+  assert.doesNotMatch(browser.content(), /Review the agreed combat time/);
+  assert.equal(browser.writes.filter(k => k.endsWith('adjustments-v1')).length, 0);
+});
+
+test('advancing clock never treats a projected training dose as observed', async () => {
+  const now = at('2026-11-25T12:00:00+01:00');
+  const settings = { targetEnergy: 1000, offsetHours: 0,
+    sleepEnabled: false, requireFinalCooldown: true,
+    sleepStart: '02:00', sleepEnd: '08:00', manualWar: '' };
+  const browser = browserFixture({ now, warAt: now + 48 * HOUR,
+    store: { 'likidy-warstack-web-api-key-v1': '1234567890abcdef',
+      'likidy-warstack-web-settings-v1': JSON.stringify(settings) } });
+  await browser.flush();
+  assert.match(browser.content(), /Training Xanax available now/);
+  assert.doesNotMatch(browser.content(), /Start stack tracking \(0 E\)/);
+  browser.click('start');
+  assert.match(browser.alerts.at(-1), /training or waiting/);
+  assert.equal(browser.store.has('likidy-warstack-web-tracker-v1'), false);
+  const initialCalculations = browser.calculationCalls();
+  browser.nodes.get('#lws-overview').emit('click');
+  assert.equal(browser.calculationCalls(), initialCalculations);
+  browser.setNow(now + 30000);
+  browser.nodes.get('#lws-overview').emit('click');
+  assert.ok(browser.calculationCalls() > initialCalculations);
+  const afterOverdue = browser.calculationCalls();
+  browser.nodes.get('#lws-overview').emit('click');
+  assert.equal(browser.calculationCalls(), afterOverdue);
+  assert.match(browser.content(), /NEXT ACTION<\/span><strong>Training Xanax available now/);
+  assert.match(browser.content(), /shorter|Training Xanax available now/i);
+  browser.nodes.get('#lws-schedule').emit('click');
+  assert.match(browser.content(), /Training Xanax/);
+  browser.setNow(now + 60000);
+  browser.setApi({ energy: 250, cooldown: 8 * 3600, xanax: 1 });
+  await browser.refresh();
+  browser.nodes.get('#lws-overview').emit('click');
+  assert.doesNotMatch(browser.content(), /Stop tracking|Stack recognized/);
+  assert.match(browser.content(), /Train to 0 E|Training Xanax|Not enough time/);
+  assert.match(browser.content(), /Adopt existing stack/);
+  browser.click('adopt');
+  assert.match(browser.content(), /Stop tracking/);
+});
+
+test('a still-feasible overdue training dose remains available now', async () => {
+  const now = at('2026-11-25T12:00:00+01:00');
+  const settings = { targetEnergy: 1000, offsetHours: 0,
+    sleepEnabled: false, requireFinalCooldown: true,
+    sleepStart: '02:00', sleepEnd: '08:00', manualWar: '' };
+  const browser = browserFixture({ now, warAt: now + 49 * HOUR,
+    store: { 'likidy-warstack-web-api-key-v1': '1234567890abcdef',
+      'likidy-warstack-web-settings-v1': JSON.stringify(settings) } });
+  await browser.flush();
+  browser.setNow(now + 30000);
+  browser.nodes.get('#lws-overview').emit('click');
+  assert.match(browser.content(), /Training Xanax available now/);
+  assert.doesNotMatch(browser.content(), /shorter future cooldowns/);
+  browser.nodes.get('#lws-schedule').emit('click');
+  assert.match(browser.content(), /Training Xanax/);
+});
+
+test('confirmed first stacking dose still starts automatic tracking', async () => {
+  const now = at('2026-11-25T12:00:00+01:00');
+  const settings = { targetEnergy: 250, offsetHours: 0,
+    sleepEnabled: false, requireFinalCooldown: true,
+    sleepStart: '02:00', sleepEnd: '08:00', manualWar: '' };
+  const browser = browserFixture({ now, warAt: now + 8 * HOUR,
+    store: { 'likidy-warstack-web-api-key-v1': '1234567890abcdef',
+      'likidy-warstack-web-settings-v1': JSON.stringify(settings) } });
+  await browser.flush();
+  assert.match(browser.content(), /Start stack tracking \(0 E\)/);
+  browser.setNow(now + 30000);
+  browser.setApi({ energy: 250, cooldown: 8 * 3600, xanax: 1 });
+  await browser.refresh();
+  assert.match(browser.content(), /Stop tracking/);
+  assert.ok(browser.store.has('likidy-warstack-web-tracker-v1'));
+});
+
+test('a previously armed regular training dose does not become a stack', async () => {
+  const now = at('2026-11-25T12:00:00+01:00');
+  const settings = { targetEnergy: 1000, offsetHours: 0,
+    sleepEnabled: false, requireFinalCooldown: true,
+    sleepStart: '02:00', sleepEnd: '08:00', manualWar: '' };
+  const armed = web.beginTracker({ at: now - 1000, energy: 0,
+    max: 150, cooldown: 0, xanax: 0, overdoses: 0 },
+  { at: now + 48 * HOUR, id: 42 });
+  const browser = browserFixture({ now, warAt: now + 48 * HOUR,
+    store: { 'likidy-warstack-web-api-key-v1': '1234567890abcdef',
+      'likidy-warstack-web-settings-v1': JSON.stringify(settings),
+      'likidy-warstack-web-tracker-v1': JSON.stringify(armed) } });
+  await browser.flush();
+  assert.match(browser.content(), /Training Xanax available now/);
+  browser.setNow(now + 30000);
+  browser.setApi({ energy: 250, cooldown: 8 * 3600, xanax: 1 });
+  await browser.refresh();
+  assert.equal(browser.store.has('likidy-warstack-web-tracker-v1'), false);
+  assert.doesNotMatch(browser.content(), /Stop tracking/);
+  assert.match(browser.content(), /Adopt existing stack/);
+});
+
+test('reload reconstructs prior intent before classifying a recent dose', async () => {
+  const priorAt = at('2026-11-25T12:00:00+01:00');
+  const prior = { at: priorAt, energy: 0, max: 150,
+    cooldown: 0, xanax: 0, overdoses: 0 };
+  for (const [targetEnergy, hours, shouldTrack] of [
+    [250, 8, true], [1000, 48, false]
+  ]) {
+    const settings = { targetEnergy, offsetHours: 0,
+      sleepEnabled: false, requireFinalCooldown: true,
+      sleepStart: '02:00', sleepEnd: '08:00', manualWar: '' };
+    const browser = browserFixture({ now: priorAt + 30000,
+      warAt: priorAt + hours * HOUR, energy: 250,
+      cooldown: 8 * 3600, xanax: 1,
+      store: { 'likidy-warstack-web-api-key-v1': '1234567890abcdef',
+        'likidy-warstack-web-settings-v1': JSON.stringify(settings),
+        'likidy-warstack-web-last-observation-v1': JSON.stringify(prior) } });
+    await browser.flush();
+    assert.equal(browser.store.has('likidy-warstack-web-tracker-v1'), shouldTrack);
+  }
+});
+
+test('a changed war identity cannot inherit pending stack inference', async () => {
+  const now = at('2026-11-25T12:00:00+01:00');
+  const warAt = now + 8 * HOUR;
+  const settings = { targetEnergy: 250, offsetHours: 0,
+    sleepEnabled: false, requireFinalCooldown: true,
+    sleepStart: '02:00', sleepEnd: '08:00', manualWar: '' };
+  const browser = browserFixture({ now, warAt,
+    store: { 'likidy-warstack-web-api-key-v1': '1234567890abcdef',
+      'likidy-warstack-web-settings-v1': JSON.stringify(settings) } });
+  await browser.flush();
+  browser.setNow(now + 30000);
+  browser.setWar(99, warAt);
+  browser.setApi({ energy: 250, cooldown: 8 * 3600, xanax: 1 });
+  await browser.refresh();
+  assert.equal(browser.store.has('likidy-warstack-web-tracker-v1'), false);
+});
+
+test('cooldown expiry updates exact eligibility without an API refresh', async () => {
+  const now = at('2026-11-25T12:00:00+01:00');
+  const settings = { targetEnergy: 250, offsetHours: 0,
+    sleepEnabled: false, requireFinalCooldown: true,
+    sleepStart: '02:00', sleepEnd: '08:00', manualWar: '' };
+  const browser = browserFixture({ now, cooldown: 30,
+    warAt: now + 30 * HOUR,
+    store: { 'likidy-warstack-web-api-key-v1': '1234567890abcdef',
+      'likidy-warstack-web-settings-v1': JSON.stringify(settings) } });
+  await browser.flush();
+  assert.doesNotMatch(browser.content(), /Training Xanax available now/);
+  browser.setNow(now + 30000);
+  browser.nodes.get('#lws-overview').emit('click');
+  assert.match(browser.content(), /Training Xanax available now/);
+});
+
+test('stale observations suppress a cached actionable dose', async () => {
+  const now = at('2026-11-25T12:00:00+01:00');
+  const settings = { targetEnergy: 1000, offsetHours: 0,
+    sleepEnabled: false, requireFinalCooldown: true,
+    sleepStart: '02:00', sleepEnd: '08:00', manualWar: '' };
+  const browser = browserFixture({ now, warAt: now + 48 * HOUR,
+    store: { 'likidy-warstack-web-api-key-v1': '1234567890abcdef',
+      'likidy-warstack-web-settings-v1': JSON.stringify(settings) } });
+  await browser.flush();
+  browser.setNow(now + 5 * 60000 + 1000);
+  browser.nodes.get('#lws-overview').emit('click');
+  assert.match(browser.content(), /API readings are stale/);
+  assert.doesNotMatch(browser.content(), /Training Xanax available now/);
+});
+
+test('completed tracked stack survives war start and can be stopped', async () => {
+  const warAt = at('2026-11-27T21:00:00+01:00');
+  const before = warAt - 1000;
+  const settings = { targetEnergy: 1000, offsetHours: 0,
+    sleepEnabled: false, requireFinalCooldown: true,
+    sleepStart: '02:00', sleepEnd: '08:00', manualWar: '' };
+  const snapshot = { at: before - 1000, energy: 1000, max: 150,
+    cooldown: 0, xanax: 4, overdoses: 0 };
+  const tracker = web.beginTracker(snapshot, { at: warAt, id: 42 }, true);
+  const browser = browserFixture({ now: before, warAt, energy: 1000, xanax: 4,
+    store: { 'likidy-warstack-web-api-key-v1': '1234567890abcdef',
+      'likidy-warstack-web-settings-v1': JSON.stringify(settings),
+      'likidy-warstack-web-tracker-v1': JSON.stringify(tracker) } });
+  await browser.flush();
+  assert.match(browser.content(), /Ready for war/);
+  browser.setNow(warAt);
+  await browser.refresh();
+  assert.match(browser.content(), /Ready for war/);
+  browser.setNow(warAt + 1000);
+  await browser.refresh();
+  assert.match(browser.content(), /Ready for war/);
+  assert.ok(browser.store.has('likidy-warstack-web-tracker-v1'));
+  browser.click('end');
+  assert.equal(browser.store.has('likidy-warstack-web-tracker-v1'), false);
+  await browser.refresh();
+  assert.doesNotMatch(browser.content(), /Stop tracking|Ready for war/);
+  assert.match(browser.content(), /Train normally/);
+});
+
+test('tracked cooldown and incomplete energy survive the deadline', async () => {
+  const warAt = at('2026-11-27T21:00:00+01:00');
+  const settings = { targetEnergy: 1000, offsetHours: 0,
+    sleepEnabled: false, requireFinalCooldown: true,
+    sleepStart: '02:00', sleepEnd: '08:00', manualWar: '' };
+  for (const [energy, cooldown, action] of [
+    [1000, 3600, /Drug cooldown clear at/],
+    [250, 0, /Not enough time to stack/]
+  ]) {
+    const before = warAt - 1000;
+    const snapshot = { at: before - 1000, energy, max: 150,
+      cooldown, xanax: 4, overdoses: 0 };
+    const tracker = web.beginTracker(snapshot, { at: warAt, id: 42 }, true);
+    const browser = browserFixture({ now: before, warAt, energy, cooldown,
+      xanax: 4, store: { 'likidy-warstack-web-api-key-v1': '1234567890abcdef',
+        'likidy-warstack-web-settings-v1': JSON.stringify(settings),
+        'likidy-warstack-web-tracker-v1': JSON.stringify(tracker) } });
+    await browser.flush();
+    browser.setNow(warAt + 1000);
+    await browser.refresh();
+    assert.match(browser.content(), action);
+    assert.ok(browser.store.has('likidy-warstack-web-tracker-v1'));
+  }
+});
+
+test('tracked stack follows actual energy and ends for a different or completed war', async () => {
+  const warAt = at('2026-11-27T21:00:00+01:00');
+  const now = warAt + 1000;
+  const settings = { targetEnergy: 1000, offsetHours: 0,
+    sleepEnabled: false, requireFinalCooldown: true,
+    sleepStart: '02:00', sleepEnd: '08:00', manualWar: '' };
+  const tracker = web.beginTracker({ at: warAt - 1000, energy: 1000,
+    max: 150, cooldown: 0, xanax: 4, overdoses: 0 },
+  { at: warAt, id: 42 }, true);
+  const stored = { 'likidy-warstack-web-api-key-v1': '1234567890abcdef',
+    'likidy-warstack-web-settings-v1': JSON.stringify(settings),
+    'likidy-warstack-web-tracker-v1': JSON.stringify(tracker) };
+  const browser = browserFixture({ now, warAt, energy: 1000, xanax: 4,
+    store: stored });
+  await browser.flush();
+  assert.match(browser.content(), /Ready for war/);
+  browser.setApi({ energy: 500 });
+  await browser.refresh();
+  assert.doesNotMatch(browser.content(), /<strong>Ready for war<\/strong>/);
+  assert.ok(browser.store.has('likidy-warstack-web-tracker-v1'));
+  browser.setWar(99, warAt + 24 * HOUR);
+  await browser.refresh();
+  assert.equal(browser.store.has('likidy-warstack-web-tracker-v1'), false);
+  const completed = browserFixture({ now, warAt, energy: 1000, xanax: 4,
+    store: stored });
+  await completed.flush();
+  completed.endWar(true);
+  await completed.refresh();
+  assert.equal(completed.store.has('likidy-warstack-web-tracker-v1'), false);
+});
+
+test('accepted later readiness retains a completed tracker past both deadlines', async () => {
+  const warAt = at('2026-11-27T21:00:00+01:00');
+  const settings = { targetEnergy: 1000, offsetHours: 0,
+    sleepEnabled: false, requireFinalCooldown: true,
+    sleepStart: '02:00', sleepEnd: '08:00', manualWar: '' };
+  const identity = { kind: 'ranked', id: '42', at: warAt };
+  const scope = { ...identity,
+    settingsKey: JSON.stringify([1000, 0, false, true, '02:00', '08:00']),
+    preferencesKey: JSON.stringify([true, 30, 60, true, 120]),
+    timezone: 'Europe/Prague', key: JSON.stringify(identity) };
+  const accepted = { v: 1, scope, accepted: [{ kind: 'readiness', key: null,
+    field: 'deadline', originalAt: warAt, fromAt: warAt,
+    toAt: warAt + HOUR, minutesFromOriginal: 60,
+    additionalMinutes: 60, acceptedAt: warAt - HOUR }], dismissed: [] };
+  const tracker = web.beginTracker({ at: warAt - 1000, energy: 1000,
+    max: 150, cooldown: 0, xanax: 4, overdoses: 0 },
+  { at: warAt, id: 42 }, true);
+  const browser = browserFixture({ now: warAt + 1000, warAt,
+    energy: 1000, xanax: 4,
+    store: { 'likidy-warstack-web-api-key-v1': '1234567890abcdef',
+      'likidy-warstack-web-settings-v1': JSON.stringify(settings),
+      'likidy-warstack-web-adjustments-v1': JSON.stringify(accepted),
+      'likidy-warstack-web-tracker-v1': JSON.stringify(tracker) } });
+  await browser.flush();
+  assert.match(browser.content(), /Ready for war/);
+  browser.setNow(warAt + HOUR + 1000);
+  await browser.refresh();
+  assert.match(browser.content(), /Ready for war/);
+  assert.ok(browser.store.has('likidy-warstack-web-tracker-v1'));
+});
+
+test('manual tracked stack remains recognized after its configured deadline', async () => {
+  const warAt = at('2026-11-27T21:00:00+01:00');
+  const now = warAt + 1000;
+  const settings = { targetEnergy: 1000, offsetHours: 0,
+    sleepEnabled: false, requireFinalCooldown: true,
+    sleepStart: '02:00', sleepEnd: '08:00',
+    manualWar: '2026-11-27T21:00' };
+  const tracker = web.beginTracker({ at: warAt - 1000, energy: 1000,
+    max: 150, cooldown: 0, xanax: 4, overdoses: 0 },
+  { at: warAt, id: null }, true);
+  const browser = browserFixture({ now, warAt, energy: 1000, xanax: 4,
+    store: { 'likidy-warstack-web-api-key-v1': '1234567890abcdef',
+      'likidy-warstack-web-settings-v1': JSON.stringify(settings),
+      'likidy-warstack-web-tracker-v1': JSON.stringify(tracker) } });
+  await browser.flush();
+  assert.match(browser.content(), /Ready for war/);
+  assert.ok(browser.store.has('likidy-warstack-web-tracker-v1'));
+});
+
+test('Web launcher distinguishes click and drag and clamps in a narrow viewport', async () => {
+  const browser = browserFixture();
+  await browser.flush();
+  const launch = browser.nodes.get('#lws-launch');
+  const panel = browser.nodes.get('#lws-panel');
+  launch.emit('pointerdown', { button: 0, pointerId: 1, clientX: 20, clientY: 20 });
+  launch.emit('pointerup', { pointerId: 1 });
+  assert.equal(panel.hidden, false);
+  launch.emit('pointerdown', { button: 0, pointerId: 2, clientX: 20, clientY: 20 });
+  launch.emit('pointermove', { pointerId: 2, clientX: 2000, clientY: 2000 });
+  launch.emit('pointerup', { pointerId: 2 });
+  assert.equal(panel.hidden, false);
+  assert.ok(launch.offsetLeft <= 1160);
+  browser.sandbox.innerWidth = 330;
+  browser.sandbox.innerHeight = 600;
+  assert.ok(browser.nodes.get('#lws-launch'));
+  assert.match(browser.nodes.get('root').innerHTML, /Likidy's War Stack Planner/);
+});
+
+test('accepted X hides only presentation and hidden Undo removes authorization', async () => {
+  const now = at('2026-11-25T06:00:00+01:00');
+  const settings = { targetEnergy: 250, offsetHours: 0,
+    sleepEnabled: true, requireFinalCooldown: true,
+    sleepStart: '02:00', sleepEnd: '08:00', manualWar: '' };
+  const browser = browserFixture({ now,
+    store: { 'likidy-warstack-web-api-key-v1': '1234567890abcdef',
+      'likidy-warstack-web-settings-v1': JSON.stringify(settings),
+      'likidy-warstack-web-optimization-v1': JSON.stringify({
+        readinessSuggestionsEnabled: false }) } });
+  await browser.flush();
+  assert.match(browser.content(), /Decide now/);
+  browser.click('accept');
+  const accepted = browser.store.get('likidy-warstack-web-adjustments-v1');
+  assert.match(browser.content(), /Accepted adjustments/);
+  browser.click('hide-adjustment');
+  assert.equal(JSON.parse(browser.store.get(
+    'likidy-warstack-web-adjustment-view-v1')).hidden.length, 1);
+  assert.equal(browser.store.get('likidy-warstack-web-adjustments-v1'), accepted);
+  assert.match(browser.content(), /<details data-accepted/);
+  const reloaded = browserFixture({ now,
+    store: Object.fromEntries(browser.store) });
+  await reloaded.flush();
+  assert.match(reloaded.content(), /<details data-accepted/);
+  reloaded.click('undo');
+  assert.equal(JSON.parse(reloaded.store.get(
+    'likidy-warstack-web-adjustments-v1')).accepted.length, 0);
+  assert.deepEqual(JSON.parse(reloaded.store.get(
+    'likidy-warstack-web-adjustment-view-v1')).hidden, []);
+  const expired = browserFixture({ now: at('2026-11-25T08:00:00+01:00'),
+    store: Object.fromEntries(browser.store) });
+  await expired.flush();
+  assert.deepEqual(JSON.parse(expired.store.get(
+    'likidy-warstack-web-adjustment-view-v1')).hidden, []);
+});
+
+test('stop marker survives reload, failed adoption, successful adoption and a new war', async () => {
+  const now = at('2026-11-25T12:00:00+01:00');
+  const warAt = now + 48 * HOUR;
+  const settings = { targetEnergy: 1000, offsetHours: 0,
+    sleepEnabled: false, requireFinalCooldown: true,
+    sleepStart: '02:00', sleepEnd: '08:00', manualWar: '' };
+  const tracked = web.beginTracker({ at: now, energy: 250, max: 150,
+    cooldown: 0, xanax: 1, overdoses: 0 },
+  { at: warAt, id: 42 }, true);
+  const first = browserFixture({ now, warAt, energy: 250, xanax: 1,
+    store: { 'likidy-warstack-web-api-key-v1': '1234567890abcdef',
+      'likidy-warstack-web-settings-v1': JSON.stringify(settings),
+      'likidy-warstack-web-tracker-v1': JSON.stringify(tracked) } });
+  await first.flush();
+  first.click('end');
+  assert.equal(first.store.has('likidy-warstack-web-tracker-v1'), false);
+  const stopped = browserFixture({ now, warAt, energy: 250, xanax: 1,
+    store: Object.fromEntries(first.store) });
+  await stopped.flush();
+  assert.match(stopped.content(), /NORMAL TRAINING/);
+  stopped.failStorage(true);
+  stopped.click('adopt');
+  assert.match(stopped.content(), /NORMAL TRAINING/);
+  assert.ok(stopped.store.has('likidy-warstack-web-stopped-war-v1'));
+  stopped.failStorage(false);
+  stopped.click('adopt');
+  assert.ok(stopped.store.has('likidy-warstack-web-tracker-v1'));
+  assert.equal(stopped.store.has('likidy-warstack-web-stopped-war-v1'), false);
+  assert.doesNotMatch(stopped.content(), /NORMAL TRAINING/);
+  stopped.click('end');
+  stopped.setApi({ energy: 0, xanax: 1 });
+  stopped.setWar(99, warAt);
+  await stopped.refresh();
+  assert.equal(stopped.store.has('likidy-warstack-web-stopped-war-v1'), false);
+});
+
+test('schedule leads with upcoming local days and collapses history', async () => {
+  const now = at('2026-11-25T12:00:00+01:00');
+  const settings = { targetEnergy: 1000, offsetHours: 0,
+    sleepEnabled: true, requireFinalCooldown: true,
+    sleepStart: '02:00', sleepEnd: '08:00', manualWar: '' };
+  const browser = browserFixture({ now, warAt: now + 48 * HOUR,
+    store: { 'likidy-warstack-web-api-key-v1': '1234567890abcdef',
+      'likidy-warstack-web-settings-v1': JSON.stringify(settings),
+      'likidy-warstack-web-dose-logs-v1': JSON.stringify({ v: 1,
+        fetchedAt: now - HOUR, capped: false, records: [{ id: 'old-use',
+          kind: 'use', at: now - HOUR }] }) } });
+  await browser.flush();
+  const scroll = browser.nodes.get('root').querySelector('#lws-scroll');
+  scroll.scrollTop = 150;
+  browser.nodes.get('#lws-schedule').emit('click');
+  assert.equal(scroll.scrollTop, 0);
+  const html = browser.content();
+  assert.ok(html.indexOf('Upcoming schedule') < html.indexOf('Xanax history'));
+  assert.match(html, /Wednesday, 25 Nov/);
+  assert.match(html, /<details data-history/);
+  assert.doesNotMatch(html, /Projected; refresh after each dose|\bAM\b|\bPM\b/);
+  scroll.scrollTop = 120;
+  await browser.refresh();
+  assert.equal(scroll.scrollTop, 120);
+  browser.nodes.get('#lws-overview').emit('click');
+  assert.equal(scroll.scrollTop, 0);
+});
+
+test('conditional training dose names its future cooldown dependency', async () => {
+  const now = at('2026-11-25T08:00:00+01:00');
+  const settings = { targetEnergy: 1000, offsetHours: 1,
+    sleepEnabled: true, requireFinalCooldown: true,
+    sleepStart: '02:00', sleepEnd: '08:00', manualWar: '' };
+  const browser = browserFixture({ now, energy: 15,
+    warAt: at('2026-11-26T21:00:00+01:00'),
+    store: { 'likidy-warstack-web-api-key-v1': '1234567890abcdef',
+      'likidy-warstack-web-settings-v1': JSON.stringify(settings) } });
+  await browser.flush();
+  assert.match(browser.content(), /Training Xanax available now/);
+  assert.match(browser.content(), /needs 7-hour future cooldowns/);
+  assert.match(browser.content(), /Start stacking at/);
+});
+
+test('automatic visible refresh replaces observed energy and cooldown', async () => {
+  const now = at('2026-11-25T08:00:00+01:00');
+  const settings = { targetEnergy: 1000, offsetHours: 1,
+    sleepEnabled: true, requireFinalCooldown: true,
+    sleepStart: '02:00', sleepEnd: '08:00', manualWar: '' };
+  const browser = browserFixture({ now, energy: 15,
+    warAt: at('2026-11-26T21:00:00+01:00'),
+    store: { 'likidy-warstack-web-api-key-v1': '1234567890abcdef',
+      'likidy-warstack-web-settings-v1': JSON.stringify(settings) } });
+  await browser.flush();
+  browser.setNow(now + 91 * 1000);
+  browser.setApi({ energy: 265, cooldown: 7 * 3600, xanax: 1 });
+  await browser.tick();
+  assert.match(browser.content(), /265 \/ 1000 E/);
+  assert.equal(JSON.parse(browser.store.get(
+    'likidy-warstack-web-last-observation-v1')).energy, 265);
+});
+
+test('mixed readiness suggestion needs acceptance and survives reload', async () => {
+  const now = at('2026-11-25T12:00:00+01:00');
+  const warAt = now + 38.5 * HOUR;
+  const settings = { targetEnergy: 1000, offsetHours: 0,
+    sleepEnabled: false, requireFinalCooldown: true,
+    sleepStart: '02:00', sleepEnd: '08:00', manualWar: '' };
+  const browser = browserFixture({ now, warAt,
+    store: { 'likidy-warstack-web-api-key-v1': '1234567890abcdef',
+      'likidy-warstack-web-settings-v1': JSON.stringify(settings),
+      'likidy-warstack-web-optimization-v1': JSON.stringify({
+        readinessSuggestionsEnabled: true,
+        maxReadinessDelayMinutes: 60 }) } });
+  await browser.flush();
+  assert.match(browser.content(), /7-hour first stacking cooldown/);
+  assert.equal(browser.store.has('likidy-warstack-web-adjustments-v1'), false);
+  chooseRendered(browser, ' · Delayed readiness · ');
+  const accepted = JSON.parse(browser.store.get(
+    'likidy-warstack-web-adjustments-v1'));
+  assert.equal(accepted.accepted[0].kind, 'readiness');
+  assert.equal(accepted.accepted[0].toAt, warAt + 30 * 60000);
+  const reloaded = browserFixture({ now, warAt,
+    store: Object.fromEntries(browser.store) });
+  await reloaded.flush();
+  assert.match(reloaded.content(), /Ready for war by/);
+  assert.match(reloaded.content(),
+    /If the first stacking cooldown is seven hours: Training Xanax available now/);
+});
+
+test('reloading an armed mixed stack and observing the first dose consumes its allowance', async () => {
+  const now = at('2026-11-25T20:00:00+01:00');
+  const warAt = now + 31 * HOUR;
+  const settings = { targetEnergy: 1000, offsetHours: 0,
+    sleepEnabled: false, requireFinalCooldown: true,
+    sleepStart: '02:00', sleepEnd: '08:00', manualWar: '' };
+  const browser = browserFixture({ now, warAt,
+    store: { 'likidy-warstack-web-api-key-v1': '1234567890abcdef',
+      'likidy-warstack-web-settings-v1': JSON.stringify(settings) } });
+  await browser.flush();
+  assert.match(browser.content(), /Start stack tracking/);
+  browser.click('start');
+  assert.ok(browser.store.has('likidy-warstack-web-tracker-v1'));
+  const reloaded = browserFixture({ now, warAt,
+    store: Object.fromEntries(browser.store) });
+  await reloaded.flush();
+  assert.match(reloaded.content(), /first stacking cooldown/);
+  reloaded.setNow(now + 30000);
+  reloaded.setApi({ energy: 250, cooldown: 7.5 * 3600, xanax: 1 });
+  await reloaded.refresh();
+  assert.match(reloaded.content(), /STACKING/);
+  assert.match(reloaded.content(), /With 8-hour cooldowns:.*Later readiness requires approval/);
+  assert.doesNotMatch(reloaded.content(), /first stacking cooldown/);
+});
+
+test('mixed first stacking use is recognized automatically across refresh and reload', async () => {
+  const now = at('2026-11-25T20:00:00+01:00');
+  const warAt = now + 31 * HOUR;
+  const settings = { targetEnergy: 1000, offsetHours: 0,
+    sleepEnabled: false, requireFinalCooldown: true,
+    sleepStart: '02:00', sleepEnd: '08:00', manualWar: '' };
+  for (const [hours, arm, reload] of [
+    [7, false, false], [6.5, false, true], [7.5, false, true],
+    [6.5, true, false], [7.5, true, true]
+  ]) {
+    const initial = browserFixture({ now, warAt,
+      store: { 'likidy-warstack-web-api-key-v1': '1234567890abcdef',
+        'likidy-warstack-web-settings-v1': JSON.stringify(settings) } });
+    await initial.flush();
+    assert.match(initial.content(), /first stacking cooldown/);
+    if (arm) initial.click('start');
+    const afterDose = now + 30000;
+    let browser = initial;
+    if (reload) browser = browserFixture({ now: afterDose, warAt,
+      energy: 250, cooldown: hours * 3600 - 30, xanax: 1,
+      store: Object.fromEntries(initial.store) });
+    else {
+      browser.setNow(afterDose);
+      browser.setApi({ energy: 250, cooldown: hours * 3600 - 30,
+        xanax: 1 });
+      await browser.refresh();
+    }
+    if (reload) await browser.flush();
+    const tracked = JSON.parse(browser.store.get(
+      'likidy-warstack-web-tracker-v1'));
+    assert.equal(tracked.status, 'active');
+    assert.equal(tracked.uses, 1);
+    assert.match(browser.content(), /STACKING/);
+    assert.doesNotMatch(browser.content(), /first stacking cooldown/);
+    if (hours <= 7) assert.doesNotMatch(browser.content(),
+      /Reassess after the next Xanax/);
+    else assert.match(browser.content(),
+      /Check the plan after your next Xanax/);
+  }
+});
+
+test('stored early alarm window keeps Overview and Schedule in sync after reload', async () => {
+  const alarm = at('2026-11-25T06:00:00+01:00');
+  const warAt = at('2026-11-25T23:00:00+01:00');
+  const settings = { targetEnergy: 250, offsetHours: 0,
+    sleepEnabled: true, requireFinalCooldown: true,
+    sleepStart: '02:00', sleepEnd: '08:00', manualWar: '' };
+  const identity = { kind: 'ranked', id: '42', at: warAt };
+  const scope = { ...identity, key: JSON.stringify(identity),
+    settingsKey: JSON.stringify([250, 0, true, true, '02:00', '08:00']),
+    preferencesKey: JSON.stringify([true, 30, 120, true, 120]),
+    timezone: 'Europe/Prague' };
+  const accepted = { v: 1, scope, accepted: [{ kind: 'wake',
+    key: '2026-11-25', field: 'wakeAt',
+    originalAt: at('2026-11-25T08:00:00+01:00'),
+    fromAt: at('2026-11-25T08:00:00+01:00'), toAt: alarm,
+    minutesFromOriginal: 120, additionalMinutes: 120,
+    acceptedAt: alarm - HOUR }], dismissed: [] };
+  const store = { 'likidy-warstack-web-api-key-v1': '1234567890abcdef',
+    'likidy-warstack-web-settings-v1': JSON.stringify(settings),
+    'likidy-warstack-web-optimization-v1': JSON.stringify({
+      maxEarlierWakeMinutes: 120 }),
+    'likidy-warstack-web-adjustments-v1': JSON.stringify(accepted) };
+  for (const [offset, cooldown, expected] of [
+    [0, 0, '06:00'], [30000, 0, '06:00:30'],
+    [4 * 60000, 0, '06:04'], [30000, 90, '06:02']
+  ]) {
+    const browser = browserFixture({ now: alarm + offset, warAt, cooldown,
+      store });
+    await browser.flush();
+    assert.match(browser.content(), new RegExp(
+      offset && !cooldown ? 'Training Xanax available now'
+        : `Training Xanax (?:available now|at .*${expected})`));
+    browser.nodes.get('#lws-schedule').emit('click');
+    assert.match(browser.content(), new RegExp(expected));
+    assert.doesNotMatch(browser.content(), /06:05-08:00/);
+  }
+  for (const offset of [5 * 60000, 6 * 60000]) {
+    const browser = browserFixture({ now: alarm + offset, warAt, store });
+    await browser.flush();
+    assert.doesNotMatch(browser.content(), /Training Xanax available now/);
+    browser.nodes.get('#lws-schedule').emit('click');
+    assert.doesNotMatch(browser.content(), /<strong>Training Xanax<\/strong>/);
+  }
+});
+
+test('a mixed training opportunity is not inferred as the first stacking dose', async () => {
+  const now = at('2026-11-25T12:00:00+01:00');
+  const warAt = now + 39 * HOUR;
+  const settings = { targetEnergy: 1000, offsetHours: 0,
+    sleepEnabled: false, requireFinalCooldown: true,
+    sleepStart: '02:00', sleepEnd: '08:00', manualWar: '' };
+  const first = browserFixture({ now, warAt,
+    store: { 'likidy-warstack-web-api-key-v1': '1234567890abcdef',
+      'likidy-warstack-web-settings-v1': JSON.stringify(settings) } });
+  await first.flush();
+  assert.match(first.content(), /Training Xanax available now/);
+  const priorStore = Object.fromEntries(first.store);
+  const afterDose = now + 30000;
+  first.setNow(afterDose);
+  first.setApi({ energy: 250, cooldown: 7 * 3600 - 30, xanax: 1 });
+  await first.refresh();
+  assert.equal(first.store.has('likidy-warstack-web-tracker-v1'), false);
+  const reloaded = browserFixture({ now: afterDose, warAt,
+    energy: 250, cooldown: 7 * 3600 - 30, xanax: 1,
+    store: priorStore });
+  await reloaded.flush();
+  assert.equal(reloaded.store.has('likidy-warstack-web-tracker-v1'), false);
+});
+
+function stage5Browser(store = {}, now = at('2026-11-25T02:43:00+01:00')) {
+  return browserFixture({ now, energy: 50, cooldown: 6540,
+    warAt: at('2026-11-26T21:00:00+01:00'), store: {
+      'likidy-warstack-web-api-key-v1': '1234567890abcdef',
+      'likidy-warstack-web-settings-v1': JSON.stringify({ targetEnergy: 1000,
+        offsetHours: 1, sleepEnabled: true, requireFinalCooldown: true,
+        sleepStart: '02:00', sleepEnd: '08:00', manualWar: '' }),
+      'likidy-warstack-web-optimization-v1': JSON.stringify({
+        maxLaterBedtimeMinutes: 60, maxEarlierWakeMinutes: 120, maxReadinessDelayMinutes: 120 }),
+      ...store } });
+}
+function chooseRendered(browser, label) {
+  const cards = browser.content().split('<div class="lws-suggestion">');
+  const card = cards.find(c => c.slice(0, c.indexOf('data-act="accept"')).includes(label));
+  assert.ok(card, `Missing strategy: ${label}`);
+  const index = Number(card.match(/data-act="accept" data-index="(\d+)"/)[1]);
+  browser.click('accept', index);
+}
+
+test('December multi-day choices render conditional alarms and preserve combat time on selection', async () => {
+  const now = at('2026-12-01T22:34:00+01:00');
+  const warAt = at('2026-12-04T21:00:00+01:00');
+  const browser = browserFixture({ now, warAt, energy: 30, cooldown: 353 * 60,
+    store: { 'likidy-warstack-web-api-key-v1': '1234567890abcdef',
+      'likidy-warstack-web-settings-v1': JSON.stringify({ targetEnergy: 1000,
+        offsetHours: 0, sleepEnabled: true, requireFinalCooldown: true,
+        sleepStart: '02:00', sleepEnd: '08:00', manualWar: '' }),
+      'likidy-warstack-web-optimization-v1': JSON.stringify({
+        maxLaterBedtimeMinutes: 60, maxEarlierWakeMinutes: 120,
+        maxReadinessDelayMinutes: 60 }) } });
+  await browser.flush();
+  assert.match(browser.content(), /Fri 4 Dec, 07:00 \(alarm\)/);
+  assert.match(browser.content(), /Start fighting at Fri 4 Dec, 22:00/);
+  assert.match(browser.content(), /With 8-hour cooldowns: Sat 5 Dec, 00:00/);
+  assert.match(browser.content(), /Exceeds your readiness limit by 2h 0m\./);
+  chooseRendered(browser, 'Extra training · Ready by war start · War-day alarm');
+  const stored = JSON.parse(browser.store.get('likidy-warstack-web-adjustments-v1'));
+  assert.equal(stored.strategy.trainingTarget, 4);
+  assert.equal(stored.strategy.assumption, 'seven');
+  assert.equal(stored.accepted.some(c => c.kind === 'readiness'), false);
+  assert.match(browser.content(), /Later readiness requires approval/);
+});
+
+test('fixture A runtime uses the selected plan across tabs, reload and temporary API failure', async () => {
+  const browser = stage5Browser();
+  await browser.flush();
+  chooseRendered(browser, 'Assumes a 7-hour first stacking cooldown and 8-hour cooldowns otherwise.');
+  assert.match(browser.content(), /Training Xanax at Wed 25 Nov, 07:00/);
+  assert.match(browser.content(), /<details data-alternatives><summary>Alternative strategies \(\d+\)<\/summary>/);
+  assert.match(browser.content(), /Selected strategy: Assumes a 7-hour first stacking cooldown/);
+  browser.nodes.get('details[data-alternatives]').open = true;
+  await browser.refresh();
+  assert.match(browser.content(), /<details data-alternatives open>/);
+  browser.nodes.get('details[data-alternatives]').open = false;
+  await browser.refresh();
+  assert.match(browser.content(), /<details data-alternatives>/);
+  assert.doesNotMatch(browser.content(), /No longer needed for the selected plan/);
+  browser.nodes.get('#lws-schedule').emit('click');
+  assert.match(browser.content(), /Training Xanax[\s\S]*07:00/);
+  assert.match(browser.content(), /Stacking Xanax #1[\s\S]*15:00/);
+  assert.match(browser.content(), /Drug cooldown clear/);
+  assert.doesNotMatch(browser.content(), /Later readiness requires approval/);
+  assert.doesNotMatch(browser.content(), /Stacking Xanax \(shorter cooldown only\)/);
+  const saved = Object.fromEntries(browser.store);
+  const reload = stage5Browser(saved);
+  await reload.flush();
+  assert.match(reload.content(), /Training Xanax at Wed 25 Nov, 07:00/);
+  reload.failWar(true);
+  await reload.refresh();
+  assert.equal(JSON.parse(reload.store.get('likidy-warstack-web-adjustments-v1')).strategy.assumption,
+    'mixed_first_stack');
+  reload.failWar(false);
+  await reload.refresh();
+  assert.match(reload.content(), /Training Xanax at Wed 25 Nov, 07:00/);
+});
+
+test('mixed strategy Undo previews the lost objective; X preserves strategy and has one heading', async () => {
+  const browser = stage5Browser();
+  await browser.flush();
+  chooseRendered(browser, 'Assumes a 7-hour first stacking cooldown and 8-hour cooldowns otherwise.');
+  const saved = browser.store.get('likidy-warstack-web-adjustments-v1');
+  browser.click('hide-adjustment', 0);
+  browser.click('hide-adjustment', 1);
+  assert.equal(browser.store.get('likidy-warstack-web-adjustments-v1'), saved);
+  assert.equal((browser.content().match(/Accepted adjustments/g) ?? []).length, 1);
+  assert.match(browser.content(), /Accepted adjustments \(2\)/);
+  assert.match(browser.content(), /title="Hide adjustment"/);
+  const prompts = [];
+  browser.sandbox.window.confirm = message => { prompts.push(message); return false; };
+  browser.click('undo', 0);
+  assert.equal(browser.store.get('likidy-warstack-web-adjustments-v1'), saved);
+  assert.match(prompts[0], /selected training objective no longer fits/);
+  browser.sandbox.window.confirm = () => true;
+  browser.click('undo', 0);
+  const state = JSON.parse(browser.store.get('likidy-warstack-web-adjustments-v1'));
+  assert.equal(state.accepted.length, 1);
+  assert.equal(state.accepted[0].key, '2026-11-26');
+  assert.match(browser.content(), /planned training no longer fits/);
+});
+
+test('conditional strategy selection discloses fallback, adds no combat commitment, and switches atomically', async () => {
+  const browser = stage5Browser();
+  await browser.flush();
+  assert.match(browser.content(), /With 8-hour cooldowns: Fri 27 Nov, 00:00/);
+  chooseRendered(browser, 'Assumes a 7-hour first stacking cooldown and 8-hour cooldowns otherwise.');
+  const prompts = [];
+  browser.sandbox.window.confirm = message => { prompts.push(message); return true; };
+  chooseRendered(browser, 'Assumes 7-hour cooldowns.');
+  assert.match(prompts[0], /Remove\/replace:/);
+  const state = JSON.parse(browser.store.get('likidy-warstack-web-adjustments-v1'));
+  assert.equal(state.accepted.length, 0);
+  assert.equal(state.strategy.assumption, 'seven');
+  assert.match(browser.content(), /If future cooldowns are shorter: Training Xanax at Wed 25 Nov, 08:00/);
+  assert.match(browser.content(), /Thu 26 Nov, 22:00/);
+  assert.match(browser.content(), /Later readiness requires approval/);
+});
+
+test('successful feedback expires while storage errors remain actionable', async () => {
+  const browser = stage5Browser();
+  await browser.flush();
+  chooseRendered(browser, 'Assumes a 7-hour first stacking cooldown and 8-hour cooldowns otherwise.');
+  assert.match(browser.content(), /Plan updated\./);
+  browser.setNow(at('2026-11-25T02:43:06+01:00'));
+  browser.nodes.get('#lws-schedule').emit('click');
+  assert.doesNotMatch(browser.content(), /Plan updated\./);
+  browser.nodes.get('#lws-overview').emit('click');
+  browser.failStorage(true);
+  browser.click('undo', 0);
+  assert.match(browser.content(), /Adjustment could not be saved/);
+  browser.setNow(at('2026-11-25T02:43:20+01:00'));
+  browser.nodes.get('#lws-schedule').emit('click');
+  assert.match(browser.content(), /Adjustment could not be saved/);
+});
+
+test('changing the API account key clears selected intent with the existing account data boundary', async () => {
+  const browser = stage5Browser();
+  await browser.flush();
+  chooseRendered(browser, 'Assumes a 7-hour first stacking cooldown and 8-hour cooldowns otherwise.');
+  browser.nodes.get('#lws-api-key').value = 'fedcba0987654321';
+  browser.nodes.get('#lws-key-save').emit('click');
+  await browser.flush();
+  assert.equal(browser.store.has('likidy-warstack-web-adjustments-v1'), false);
+});
+
+test('selected mixed strategy tracks training then recognizes its first stack automatically', async () => {
+  const browser = stage5Browser();
+  await browser.flush();
+  chooseRendered(browser, 'Assumes a 7-hour first stacking cooldown and 8-hour cooldowns otherwise.');
+  browser.setNow(at('2026-11-25T07:00:00+01:00'));
+  browser.setApi({ energy: 0, cooldown: 0 });
+  await browser.refresh();
+  browser.setNow(at('2026-11-25T07:00:30+01:00'));
+  browser.setApi({ energy: 250, cooldown: 8 * 3600, xanax: 1 });
+  await browser.refresh();
+  assert.equal(JSON.parse(browser.store.get('likidy-warstack-web-adjustments-v1')).strategy.trainingDone, 1);
+  assert.equal(browser.store.has('likidy-warstack-web-tracker-v1'), false);
+  browser.setNow(at('2026-11-25T15:00:30+01:00'));
+  browser.setApi({ energy: 0, cooldown: 0 });
+  await browser.refresh();
+  browser.setNow(at('2026-11-25T15:01:00+01:00'));
+  browser.setApi({ energy: 250, cooldown: 7 * 3600, xanax: 2 });
+  await browser.refresh();
+  assert.equal(JSON.parse(browser.store.get('likidy-warstack-web-adjustments-v1')).strategy.firstStackConsumed, true);
+  assert.match(browser.content(), /Stop tracking/);
+  assert.doesNotMatch(browser.content(), /first stacking cooldown is seven hours: Training/);
+});
+
+test('review runtime: active recovery closes training phase without fabricating completion', async () => {
+  const browser = stage5Browser();
+  await browser.flush();
+  chooseRendered(browser, 'Assumes a 7-hour first stacking cooldown and 8-hour cooldowns otherwise.');
+  const now = at('2026-11-25T15:30:00+01:00');
+  browser.setNow(now);
+  browser.setApi({ energy: 250, cooldown: 28800 });
+  await browser.refresh();
+  browser.click('adopt');
+  assert.match(browser.content(), /Training doses used: 0 \/ 1; training ended/);
+  assert.doesNotMatch(browser.content(), /Training doses remaining/);
+  assert.doesNotMatch(browser.content(), /before another training dose/);
+  assert.match(browser.content(), /Start fighting at Fri 27 Nov, 00:00/);
+  const key = 'likidy-warstack-web-adjustments-v1';
+  const prior = JSON.parse(browser.store.get(key));
+  assert.equal(prior.strategy.trainingDone, 0);
+  assert.equal(prior.strategy.firstStackConsumed, true);
+  assert.equal(prior.accepted.some(c => c.kind === 'readiness'), false);
+  browser.sandbox.window.confirm = () => false;
+  chooseRendered(browser, ' · Delayed readiness · ');
+  assert.equal(JSON.parse(browser.store.get(key)).accepted.some(c => c.kind === 'readiness'), false);
+  browser.sandbox.window.confirm = () => true;
+  chooseRendered(browser, ' · Delayed readiness · ');
+  const accepted = JSON.parse(browser.store.get(key));
+  assert.equal(accepted.accepted.find(c => c.kind === 'readiness').toAt,
+    at('2026-11-27T00:00:00+01:00'));
+  assert.equal(accepted.strategy.trainingTarget, 1);
+  assert.equal(accepted.strategy.trainingDone, 0);
+  const reloaded = browserFixture({ now, energy: 250, cooldown: 28800,
+    warAt: at('2026-11-26T21:00:00+01:00'), store: Object.fromEntries(browser.store) });
+  await reloaded.flush();
+  assert.match(reloaded.content(), /Training doses used: 0 \/ 1; training ended/);
+  assert.match(reloaded.content(), /Fri 27 Nov, 00:00/);
+});
+
+test('review runtime: unexpected use retains classification through reload and confirmation is idempotent', async () => {
+  const browser = stage5Browser();
+  await browser.flush();
+  chooseRendered(browser, 'Assumes a 7-hour first stacking cooldown and 8-hour cooldowns otherwise.');
+  browser.click('undo', 0);
+  browser.setNow(at('2026-11-25T07:59:00+01:00'));
+  browser.setApi({ energy: 50, cooldown: 0 });
+  await browser.refresh();
+  const now = at('2026-11-25T08:01:00+01:00');
+  const logs = [{ id: 'review-use', details: { id: 2290 },
+    timestamp: at('2026-11-25T08:00:00+01:00') / 1000 }];
+  browser.setNow(now);
+  browser.setApi({ energy: 10, cooldown: 25200, xanax: 1, logs });
+  await browser.refresh();
+  assert.match(browser.content(), /Confirm observed doses were training/);
+  assert.equal(browser.store.has('likidy-warstack-web-tracker-v1'), false);
+  const key = 'likidy-warstack-web-adjustments-v1';
+  assert.equal(JSON.parse(browser.store.get(key)).strategy.trainingDone, 0);
+  const reload = browserFixture({ now, energy: 10, cooldown: 25200, xanax: 1, logs,
+    warAt: at('2026-11-26T21:00:00+01:00'), store: Object.fromEntries(browser.store) });
+  await reload.flush();
+  assert.match(reload.content(), /Confirm observed doses were training/);
+  reload.sandbox.window.confirm = () => false;
+  reload.click('confirm-training');
+  assert.equal(JSON.parse(reload.store.get(key)).strategy.trainingDone, 0);
+  reload.sandbox.window.confirm = () => true;
+  reload.click('confirm-training');
+  assert.equal(JSON.parse(reload.store.get(key)).strategy.trainingDone, 1);
+  assert.doesNotMatch(reload.content(), /Confirm observed doses were training/);
+  await reload.refresh();
+  assert.equal(JSON.parse(reload.store.get(key)).strategy.trainingDone, 1);
+  assert.match(reload.content(), /Training doses remaining: 0/);
+  assert.doesNotMatch(reload.content(), /Training Xanax available now/);
+});
+
+test('review runtime: recovery projection is visible but cannot authorize tracking', async () => {
+  const browser = stage5Browser();
+  await browser.flush();
+  chooseRendered(browser, 'Assumes a 7-hour first stacking cooldown and 8-hour cooldowns otherwise.');
+  const now = at('2026-11-25T18:00:00+01:00');
+  browser.setNow(now);
+  browser.setApi({ energy: 0, cooldown: 0 });
+  await browser.refresh();
+  assert.match(browser.content(), /planned training no longer fits/);
+  assert.match(browser.content(), /Review recovery options/);
+  assert.match(browser.content(), /Recovery projection \(not selected\)/);
+  assert.doesNotMatch(browser.content(), /data-act="start"/);
+  browser.click('start');
+  assert.match(browser.alerts.at(-1), /authorized plan/);
+  assert.equal(browser.store.has('likidy-warstack-web-tracker-v1'), false);
+  browser.nodes.get('#lws-schedule').emit('click');
+  assert.match(browser.content(), /Stacking Xanax/);
+  browser.setNow(now + 30000);
+  browser.setApi({ energy: 250, cooldown: 25200, xanax: 1 });
+  await browser.refresh();
+  assert.equal(browser.store.has('likidy-warstack-web-tracker-v1'), false,
+    'automatic recognition must not use an unauthorized recovery projection');
+  const stored = JSON.parse(browser.store.get('likidy-warstack-web-adjustments-v1'));
+  assert.equal(stored.strategy.trainingDone, 0);
+  assert.equal(stored.strategy.uncertainTraining, true);
+});
+
+test('review runtime: actual log time prevents incorrect recent training classification', async () => {
+  const browser = stage5Browser();
+  await browser.flush();
+  chooseRendered(browser, 'Assumes a 7-hour first stacking cooldown and 8-hour cooldowns otherwise.');
+  browser.setNow(at('2026-11-25T06:59:00+01:00'));
+  browser.setApi({ energy: 50, cooldown: 0 });
+  await browser.refresh();
+  browser.setNow(at('2026-11-25T07:00:30+01:00'));
+  browser.setApi({ energy: 10, cooldown: 25200, xanax: 1,
+    logs: [{ id: 'early-use', details: { id: 2290 },
+      timestamp: at('2026-11-25T06:59:30+01:00') / 1000 }] });
+  await browser.refresh();
+  assert.match(browser.content(), /Confirm observed doses were training/);
+  assert.equal(JSON.parse(browser.store.get('likidy-warstack-web-adjustments-v1')).strategy.trainingDone, 0);
+});
+
+
+test('adjustment cards use consistent headers, content order and reliability wording', async () => {
+  const browser = stage5Browser();
+  await browser.flush();
+  const cards = browser.content().split('<div class="lws-suggestion">').slice(1)
+    .map(card => card.slice(0, card.indexOf('</button></div></div>')))
+    .filter(card => card.includes('data-act="accept"'));
+  assert.ok(cards.length >= 3);
+  assert.ok(cards.some(card => card.startsWith(
+    '<strong>Extra training · Delayed readiness · Normal sleep</strong>')));
+  assert.ok(cards.some(card => card.startsWith(
+    '<strong>Extra training · Delayed readiness · Multiple alarms</strong>')), cards.map(card => card.split('</strong>')[0]).join('\n'));
+  for (const card of cards) {
+    assert.match(card, /^<strong>[^<]+ · (Ready by war start|Delayed readiness) · [^<]+<\/strong><small>[^<]+<\/small><small>Projected readiness: [^<]+<\/small>/);
+    const readiness = card.indexOf('Projected readiness:');
+    assert.match(card, /<small><b>Reliability<\/b><\/small>/);
+    assert.doesNotMatch(card, /Complete your stack with 8-hour cooldowns/);
+    const reliability = card.search(/(?:Fits with 8-hour cooldowns|Assumes 7-hour cooldowns|Assumes a 7-hour first stacking cooldown and 8-hour cooldowns otherwise)\./);
+    assert.ok(reliability > readiness);
+    const changes = [...card.matchAll(/<div>(?:Stay up until|Take Xanax at|Start fighting at|Move readiness to)/g)];
+    if (changes.length) assert.ok(card.indexOf('<b>Required changes</b>') > readiness);
+    for (const change of changes) {
+      assert.ok(change.index > readiness && change.index < reliability);
+    }
+    const decision = card.search(/Decide (?:now|by)/);
+    if (decision !== -1) assert.ok(decision > reliability);
+    assert.ok(card.indexOf('data-act="accept"') > reliability);
+    assert.match(card, /Select strategy<\/button><button type="button" data-act="dismiss"/);
+    assert.doesNotMatch(card, /Preferred readiness:|Training Xanax at|All changes are needed|\+\d+ E/);
+    if (card.includes('Assumes 7-hour cooldowns.')) {
+      assert.doesNotMatch(card, /Exceeds your readiness limit/);
+      assert.match(card, /Assumes 7-hour cooldowns\.<\/small><small>With 8-hour cooldowns: Fri 27 Nov, 00:00\./);
+    }
+  }
+});

@@ -1,0 +1,389 @@
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+process.env.TZ = 'Europe/Prague';
+const web = require('./web/war_stack_planner_web.js');
+const at = text => Date.parse(text + '+01:00');
+const HOUR = 3600000;
+const minute = 60000;
+function fixture() {
+  const now = at('2026-11-25T02:43:00');
+  return { now, warAt: at('2026-11-26T21:00:00'),
+    settings: { targetEnergy: 1000, offsetHours: 1, sleepEnabled: true,
+      requireFinalCooldown: true, sleepStart: '02:00', sleepEnd: '08:00', manualWar: '' },
+    snapshot: { at: now, energy: 50, max: 150, cooldown: 6540, xanax: 100, overdoses: 0 },
+    optimizationPreferences: { maxLaterBedtimeMinutes: 60,
+      maxEarlierWakeMinutes: 120, maxReadinessDelayMinutes: 120 } };
+}
+const options = result => [result.suggestions.primary, ...result.suggestions.others,
+  result.mixedSuggestions?.primary, ...result.mixedSuggestions?.others ?? []].filter(Boolean);
+const step = (input, state, action, war = { id: 42, at: input.warAt }) =>
+  web.adjustmentLifecycle({ input, state, action, war });
+function selectMixed(input = fixture()) {
+  const first = step(input);
+  const suggestion = options(first).find(o => o.assumption === 'mixed_first_stack' &&
+    o.changes.length === 2 && o.changes.every(c => c.kind === 'wake'));
+  assert.ok(suggestion);
+  return step(input, first.state, { type: 'accept', suggestion });
+}
+const times = (day, clocks) => clocks.map(clock => at(`2026-11-${day}T${clock}:00`));
+
+test('fixture A retains the selected mixed training objective and exact schedule', () => {
+  const input = fixture();
+  const selected = selectMixed(input);
+  const schedule = selected.baseline.recommended;
+  assert.deepEqual(schedule.regular, times(25, ['07:00']));
+  assert.deepEqual(schedule.stack, [...times(25, ['15:00', '22:00']), ...times(26, ['06:00', '14:00'])]);
+  assert.equal(schedule.cooldownClear, at('2026-11-26T22:00:00'));
+  assert.equal(selected.reference.recommended.regular.length, 0);
+  assert.deepEqual(selected.removable, []);
+  const view = web.adaptivePresentation(selected, input.snapshot, null, input.now, false);
+  assert.match(view.action, /Training Xanax at Wed 25 Nov, 07:00/);
+  assert.equal(view.schedule, schedule);
+  assert.equal(view.opportunity, null);
+  assert.ok(view.events.some(e => e.at === schedule.cooldownClear && /Drug cooldown clear/.test(e.title)));
+  assert.ok(options(selected).every(o => o.differences.regularGain <= 0 || o.plan.recommended.regular.length > 1));
+});
+
+test('selected strategy survives storage, missing war and legacy records grant no strategy', () => {
+  const input = fixture();
+  const selected = selectMixed(input);
+  let raw;
+  assert.equal(web.writeAdjustmentState((key, value) => { raw = value; }, selected.state).ok, true);
+  const restored = web.readAdjustmentState(() => raw).state;
+  assert.deepEqual(step(input, restored).baseline.recommended, selected.baseline.recommended);
+  const unavailable = web.adjustmentLifecycle({ input, state: restored, war: null });
+  assert.deepEqual(unavailable.state.strategy, restored.strategy);
+  const legacy = { ...restored }; delete legacy.strategy;
+  assert.equal(step(input, legacy).baseline.recommended.regular.length, 0);
+  assert.equal(step(input, restored, null, { id: 43, at: input.warAt }).state.strategy, undefined);
+});
+
+test('fixture B offers a shared training action without authorizing later readiness', () => {
+  const input = fixture();
+  const first = step(input);
+  const suggestion = options(first).find(o => o.assumption === 'seven');
+  assert.deepEqual(suggestion.changes, []);
+  assert.deepEqual(suggestion.plan.recommended.regular, times(25, ['08:00']));
+  assert.deepEqual(suggestion.plan.recommended.stack, [...times(25, ['15:00', '22:00']), ...times(26, ['08:00', '15:00'])]);
+  assert.deepEqual(suggestion.fallback.stack, [...times(25, ['16:00']), ...times(26, ['00:00', '08:00', '16:00'])]);
+  assert.equal(suggestion.fallback.ready, at('2026-11-27T00:00:00'));
+  const selected = step(input, first.state, { type: 'accept', suggestion });
+  assert.deepEqual(selected.accepted, []);
+  assert.equal(selected.baseline.deadline, at('2026-11-26T22:00:00'));
+  assert.equal(selected.baseline.conditional, true);
+  assert.match(web.adaptivePresentation(selected, input.snapshot, null, input.now, false).action,
+    /If future cooldowns are shorter: Training Xanax at Wed 25 Nov, 08:00/);
+});
+
+test('conditional later fallback is unavailable with disabled flexibility or a hard combat time', () => {
+  const input = fixture();
+  input.optimizationPreferences.readinessSuggestionsEnabled = false;
+  assert.equal(options(step(input)).some(o => o.assumption === 'seven'), false);
+  input.optimizationPreferences.readinessSuggestionsEnabled = true;
+  const first = step(input);
+  const delay = options(first).find(o => o.changes.some(c => c.kind === 'readiness') && !o.assumption);
+  const accepted = step(input, first.state, { type: 'accept', suggestion: delay });
+  assert.equal(options(accepted).some(o => o.assumption === 'seven'), false);
+  assert.equal(step(input, accepted.state).baseline.deadline, at('2026-11-27T00:00:00'));
+});
+
+test('verified training use fulfills the target once and actual cooldown can remove mixed dependency', () => {
+  const input = fixture();
+  let result = selectMixed(input);
+  const before = at('2026-11-25T07:00:00');
+  const fresh = { ...input, now: before, snapshot: { ...input.snapshot, at: before, cooldown: 0 } };
+  result = step(fresh, result.state);
+  fresh.now += minute;
+  fresh.snapshot = { ...fresh.snapshot, at: fresh.now, xanax: 101, energy: 300, cooldown: 6 * 3600 };
+  result = step(fresh, result.state);
+  assert.equal(result.strategy.trainingDone, 1);
+  assert.equal(result.baseline.recommended.regular.length, 0);
+  assert.equal(result.baseline.recommended.firstStackCooldownHours, undefined);
+  const again = step(fresh, JSON.parse(JSON.stringify(result.state)));
+  assert.equal(again.strategy.trainingDone, 1);
+  assert.equal(again.baseline.recommended.regular.length, 0);
+});
+
+test('logged training across a closed-browser gap reconciles only a uniquely identifiable use', () => {
+  const input = fixture();
+  const selected = selectMixed(input);
+  const now = at('2026-11-25T08:57:13');
+  const source = { ...input, now,
+    snapshot: { ...input.snapshot, at: now, xanax: 101, energy: 30, cooldown: 23417 },
+    observedHistory: { status: 'partial', doses: [{ kind: 'use', at: at('2026-11-25T07:56:41') }] } };
+  const result = step(source, selected.state);
+  assert.equal(result.strategy.trainingDone, 1);
+  assert.equal(result.baseline.recommended.regular.length, 0);
+  const uncertain = step({ ...source, observedHistory: { status: 'unknown', doses: [] } }, selected.state);
+  assert.equal(uncertain.strategy.trainingDone, 0);
+  assert.equal(uncertain.strategy.uncertainTraining, true);
+  assert.equal(uncertain.baseline.strategyFeasible, false);
+  const resolved = step(source, uncertain.state, { type: 'confirm_training' });
+  assert.equal(resolved.strategy.trainingDone, 1);
+});
+
+test('first-stack allowance stays consumed across reload, overdose and pre-stack recalculation', () => {
+  const input = fixture();
+  const selected = selectMixed(input);
+  const now = at('2026-11-25T15:01:00');
+  const source = { ...input, now, stackState: 'active',
+    snapshot: { ...input.snapshot, at: now, energy: 250, cooldown: 8 * 3600, xanax: 102 } };
+  const active = step(source, selected.state);
+  assert.equal(active.strategy.firstStackConsumed, true);
+  source.snapshot.overdoses++;
+  source.snapshot.energy = 0;
+  source.stackState = 'pre';
+  const after = step(source, JSON.parse(JSON.stringify(active.state)));
+  assert.equal(after.strategy.firstStackConsumed, true);
+  assert.equal(after.baseline.recommended?.firstStackCooldownHours, undefined);
+  assert.equal(after.mixed, null);
+});
+
+test('switching from mixed alarms to conditional normal waking replaces sleep authorizations', () => {
+  const input = fixture();
+  const selected = selectMixed(input);
+  const suggestion = options(selected).find(o => o.assumption === 'seven');
+  assert.ok(suggestion);
+  const changed = step(input, selected.state, { type: 'accept', suggestion });
+  assert.deepEqual(changed.reasons, []);
+  assert.deepEqual(changed.accepted, []);
+  assert.equal(changed.strategy.assumption, 'seven');
+  assert.equal(changed.baseline.recommended.regular[0], at('2026-11-25T08:00:00'));
+});
+
+test('Undo one required alarm retains the other and declares the objective infeasible', () => {
+  const input = fixture();
+  const selected = selectMixed(input);
+  const undone = step(input, selected.state, { type: 'undo', kind: 'wake', key: '2026-11-25' });
+  assert.equal(undone.accepted.length, 1);
+  assert.equal(undone.accepted[0].key, '2026-11-26');
+  assert.equal(undone.baseline.strategyFeasible, false);
+  assert.equal(undone.strategy.trainingTarget, 1);
+});
+
+test('fixture C starts at exact cooldown clearance and avoids a mandatory unused alarm', () => {
+  const input = fixture();
+  const selected = selectMixed(input);
+  const now = at('2026-11-25T08:57:13');
+  const source = { ...input, now,
+    snapshot: { ...input.snapshot, at: now, energy: 30, cooldown: 23417, xanax: 101 },
+    observedHistory: { status: 'partial', doses: [{ kind: 'use', at: at('2026-11-25T07:56:41') }] } };
+  const legacy = { ...selected.state }; delete legacy.strategy;
+  const result = step(source, legacy);
+  const view = web.adaptivePresentation(result, source.snapshot, null, now, false);
+  const clear = now + 23417 * 1000;
+  assert.equal(view.schedule.stackStart, clear);
+  assert.deepEqual(view.schedule.stack, [clear, clear + 7 * HOUR,
+    at('2026-11-26T08:00:00'), at('2026-11-26T15:00:00')]);
+  assert.equal(view.schedule.cooldownClear, at('2026-11-26T22:00:00'));
+  assert.equal(result.baseline.scenarios.conservative.ready, at('2026-11-27T00:00:00'));
+  assert.equal(result.adjustmentUse[0].status, 'contingency');
+  assert.ok(view.warnings.some(w => /last two cooldowns must total 14 hours or less/.test(w)));
+  assert.match(view.action, /If future cooldowns are shorter/);
+  // Delaying until 18:00 puts an eight-hour eligibility at sleep start (02:00).
+  assert.equal(at('2026-11-25T18:00:00') + 8 * HOUR, at('2026-11-26T02:00:00'));
+  assert.ok(clear + 8 * HOUR < at('2026-11-26T02:00:00'));
+});
+
+test('reliable plans keep late starts; active conditional plans protect exact eligibility', () => {
+  const input = fixture();
+  const reliable = web.reliabilityPlan(input);
+  assert.ok(reliable.recommended.stackStart > reliable.firstAvailable);
+  const now = at('2026-11-26T08:00:13');
+  const active = { ...input, now, stackState: 'active',
+    snapshot: { ...input.snapshot, at: now, energy: 500, cooldown: 0 } };
+  const plan = web.reliabilityPlan(active);
+  assert.equal(plan.scenarios.midpoint.stackStart, now);
+  assert.equal(plan.scenarios.midpoint.cooldownClear, now + 14 * HOUR);
+});
+
+test('malformed strategy extension fails closed and a single-dose stack never shortens its final mixed cooldown', () => {
+  const input = fixture();
+  const state = selectMixed(input).state;
+  assert.equal(web.readAdjustmentState(() => JSON.stringify({ ...state,
+    strategy: { ...state.strategy, trainingDone: -1 } })).reason, 'malformed_storage');
+  input.settings.targetEnergy = 250;
+  const plan = web.selectedStrategyPlan(input, { v: 1, trainingTarget: 0, trainingDone: 0,
+    assumption: 'mixed_first_stack', firstStackConsumed: false });
+  assert.equal(plan.recommended.cooldownClear - plan.recommended.stack[0], 8 * HOUR);
+});
+
+test('additional training identifies the divergence after an already scheduled 06:00 dose', () => {
+  const input = fixture();
+  input.effectiveConstraints = { sleepDays: {
+    '2026-11-25': { wakeAt: at('2026-11-25T06:00:00') },
+    '2026-11-26': { wakeAt: at('2026-11-26T06:00:00') } } };
+  const result = web.evaluateAlternatives(input);
+  const view = web.adaptivePresentation(result, input.snapshot, null, input.now, false);
+  assert.deepEqual(view.schedule.regular, times(25, ['06:00']));
+  assert.equal(view.opportunity.at, at('2026-11-25T12:00:00'));
+  assert.equal(view.opportunity.shared, true);
+  assert.equal(view.opportunity.committed, false);
+  assert.equal(view.schedule.futureCooldownHours, 8);
+});
+
+test('actual cooldown savings absorbed by sleep do not subtract directly from readiness', () => {
+  const input = fixture();
+  const selected = selectMixed(input);
+  const now = at('2026-11-25T08:57:13');
+  const source = { ...input, now,
+    snapshot: { ...input.snapshot, at: now, energy: 30, cooldown: 23417, xanax: 101 },
+    observedHistory: { status: 'partial', doses: [{ kind: 'use', at: at('2026-11-25T07:56:41') }] } };
+  const legacy = { ...selected.state }; delete legacy.strategy;
+  const result = step(source, legacy);
+  assert.equal(result.recovery.cooldownSaved, 8 * HOUR - (now + 23417 * 1000 - at('2026-11-25T07:56:41')));
+  assert.equal(result.recovery.readinessSaved, 0);
+  assert.equal(result.baseline.scenarios.conservative.ready, at('2026-11-27T00:00:00'));
+});
+
+test('selected option dismissal survives refresh without altering intent or boundaries', () => {
+  const input = fixture();
+  const selected = selectMixed(input);
+  const suggestion = options(selected).find(o => o.assumption === 'seven');
+  const dismissed = step(input, selected.state, { type: 'dismiss', suggestion });
+  const refreshed = step(input, JSON.parse(JSON.stringify(dismissed.state)));
+  assert.deepEqual(refreshed.accepted, selected.accepted);
+  assert.equal(refreshed.strategy.assumption, 'mixed_first_stack');
+  assert.equal(options(refreshed).some(o => o.assumption === 'seven'), false);
+});
+
+test('review: active stacking retains incomplete training history and offers midnight recovery', () => {
+  const input = fixture();
+  const selected = selectMixed(input);
+  const now = at('2026-11-25T15:30:00');
+  const active = { ...input, now, stackState: 'active',
+    snapshot: { ...input.snapshot, at: now, energy: 250, cooldown: 28800 } };
+  const result = step(active, selected.state);
+  const midnight = options(result).find(o => o.changes.some(c =>
+    c.kind === 'readiness' && c.toAt === at('2026-11-27T00:00:00')));
+  assert.ok(midnight, 'unfinished pre-stack training must not suppress active-stack recovery');
+  // Once midnight is explicitly proposed, the reliable planner may wait
+  // from 23:30 eligibility until 00:00 without losing the eight-hour fit.
+  assert.deepEqual(midnight.plan.recommended.stack, times(26, ['00:00', '08:00', '16:00']));
+  assert.equal(result.baseline.currentCooldownClear, at('2026-11-25T23:30:00'));
+  assert.equal(midnight.plan.recommended.cooldownClear, at('2026-11-27T00:00:00'));
+  assert.equal(result.strategy.trainingDone, 0);
+  assert.equal(result.strategy.trainingTarget, 1);
+  assert.equal(result.strategy.firstStackConsumed, true);
+  assert.equal(result.baseline.deadline, at('2026-11-26T22:00:00'));
+  assert.equal(result.accepted.some(c => c.kind === 'readiness'), false);
+  const agreed = step(active, result.state, { type: 'accept', suggestion: midnight });
+  assert.equal(agreed.baseline.deadline, at('2026-11-27T00:00:00'));
+  assert.equal(agreed.strategy.trainingDone, 0);
+  assert.equal(agreed.strategy.trainingTarget, 1, 'switching must retain the incomplete historical objective');
+  assert.equal(agreed.strategy.firstStackConsumed, true);
+});
+
+test('review: unexpected logged use requires classification and counts exactly once after reload', () => {
+  const input = fixture();
+  const selected = selectMixed(input);
+  const undone = step(input, selected.state, { type: 'undo', kind: 'wake', key: '2026-11-25' });
+  const before = at('2026-11-25T07:59:00');
+  const source = { ...input, now: before,
+    snapshot: { ...input.snapshot, at: before, energy: 50, cooldown: 0 } };
+  const prior = step(source, undone.state);
+  source.now = at('2026-11-25T08:01:00');
+  source.snapshot = { ...source.snapshot, at: source.now, energy: 10, cooldown: 25200, xanax: 101 };
+  source.observedHistory = { status: 'partial', doses: [{ kind: 'use', at: at('2026-11-25T08:00:00') }] };
+  const result = step(source, prior.state);
+  assert.equal(result.strategy.trainingDone, 0);
+  assert.equal(result.strategy.uncertainTraining, true);
+  assert.equal(result.strategy.unclassifiedUses, 1);
+  let raw;
+  assert.equal(web.writeAdjustmentState((key, value) => { raw = value; }, result.state).ok, true);
+  const restored = step(source, web.readAdjustmentState(() => raw).state);
+  assert.equal(restored.strategy.unclassifiedUses, 1);
+  const confirmed = step(source, restored.state, { type: 'confirm_training' });
+  assert.equal(confirmed.strategy.trainingDone, 1);
+  assert.equal(confirmed.strategy.uncertainTraining, false);
+  assert.equal(confirmed.baseline.recommended.regular.length, 0);
+  const repeated = step(source, confirmed.state, { type: 'confirm_training' });
+  assert.equal(repeated.strategy.trainingDone, 1);
+});
+
+test('review: contradictory log time overrides recent sampling after the planned due time', () => {
+  const input = fixture();
+  const selected = selectMixed(input);
+  const before = at('2026-11-25T06:59:00');
+  const source = { ...input, now: before,
+    snapshot: { ...input.snapshot, at: before, cooldown: 0 } };
+  const prior = step(source, selected.state);
+  source.now = at('2026-11-25T07:00:30');
+  source.snapshot = { ...source.snapshot, at: source.now, cooldown: 25200, xanax: 101 };
+  source.observedHistory = { status: 'partial', doses: [{ kind: 'use', at: at('2026-11-25T06:59:30') }] };
+  const result = step(source, prior.state);
+  assert.equal(result.strategy.trainingDone, 0);
+  assert.equal(result.strategy.uncertainTraining, true);
+  const noLog = step({ ...source, observedHistory: { status: 'unknown', doses: [] } }, prior.state);
+  assert.equal(noLog.strategy.trainingDone, 0, 'a sampling interval spanning the due time is ambiguous');
+  assert.equal(noLog.strategy.uncertainTraining, true);
+});
+
+test('review: selected feasibility is false and recovery projection does not authorize a next action', () => {
+  const input = fixture();
+  const selected = selectMixed(input);
+  const now = at('2026-11-25T18:00:00');
+  const source = { ...input, now,
+    snapshot: { ...input.snapshot, at: now, energy: 0, cooldown: 0 } };
+  const strategy = { ...selected.strategy, trainingDone: 1, firstStackConsumed: true };
+  const plan = web.selectedStrategyPlan(source, strategy);
+  assert.ok(plan.recommended, 'keep the shorter-cooldown recovery projection visible');
+  assert.equal(plan.strategyFeasible, false);
+  assert.equal(plan.next, null, 'a projection is not permission to replace the selected strategy');
+  const view = web.adaptivePresentation({ baseline: plan, strategy }, source.snapshot, null, now, false);
+  assert.ok(view.warnings.some(w => /no longer be ready on time with the planned cooldowns/.test(w)));
+  assert.match(view.action, /Review/);
+  const tooLate = { ...source, now: at('2026-11-26T21:00:00') };
+  tooLate.snapshot = { ...source.snapshot, at: tooLate.now };
+  const impossible = web.selectedStrategyPlan(tooLate, strategy);
+  assert.equal(impossible.strategyFeasible, false);
+  assert.equal(impossible.recommended, null);
+  assert.equal(impossible.next, null);
+});
+
+test('review: a newly returned log predating the prior sample cannot be ignored', () => {
+  const input = fixture();
+  const selected = selectMixed(input);
+  const before = at('2026-11-25T07:00:00');
+  const source = { ...input, now: before,
+    snapshot: { ...input.snapshot, at: before, cooldown: 0 },
+    observedHistory: { status: 'partial', doses: [] } };
+  const prior = step(source, selected.state);
+  source.now = before + minute;
+  source.snapshot = { ...source.snapshot, at: source.now, cooldown: 25200, xanax: 101 };
+  source.observedHistory.doses = [{ kind: 'use', at: before - 30000 }];
+  const result = step(source, prior.state);
+  assert.equal(result.strategy.trainingDone, 0);
+  assert.equal(result.strategy.uncertainTraining, true);
+});
+
+test('review: old known logs do not override a wholly eligible recent observation interval', () => {
+  const input = fixture();
+  const selected = selectMixed(input);
+  const before = at('2026-11-25T07:00:00');
+  const source = { ...input, now: before,
+    snapshot: { ...input.snapshot, at: before, cooldown: 0 },
+    observedHistory: { status: 'partial', doses: [{ kind: 'use', at: before - 12 * HOUR }] } };
+  const prior = step(source, selected.state);
+  source.now = before + minute;
+  source.snapshot = { ...source.snapshot, at: source.now, cooldown: 25200, xanax: 101 };
+  assert.equal(step(source, prior.state).strategy.trainingDone, 1);
+});
+
+test('review: long-gap uncertainty, overdose and regressed counters never fabricate completed training', () => {
+  const input = fixture();
+  const selected = selectMixed(input);
+  const before = at('2026-11-25T07:00:00');
+  const source = { ...input, now: before,
+    snapshot: { ...input.snapshot, at: before, cooldown: 0 } };
+  const prior = step(source, selected.state);
+  for (const [gap, xanax, overdoses] of [[6 * minute, 101, 0], [minute, 101, 1], [minute, 99, 0]]) {
+    const current = { ...source, now: before + gap,
+      snapshot: { ...source.snapshot, at: before + gap, xanax, overdoses, cooldown: 25200 } };
+    const result = step(current, prior.state);
+    assert.equal(result.strategy.trainingDone, 0);
+    assert.equal(result.strategy.firstStackConsumed, false);
+    if (gap > 5 * minute) assert.equal(result.strategy.uncertainTraining, true);
+    else assert.equal(result.strategy.unclassifiedUses ?? 0, 0);
+  }
+});

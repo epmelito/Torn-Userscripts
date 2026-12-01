@@ -196,6 +196,565 @@
       feasible: windowFeasible && ready <= deadline
     };
   }
+
+  // Pure replacement planner. Every invocation starts from an observed snapshot;
+  // projected doses are never fed back as evidence of use or preparation.
+  function adaptivePlan(input) {
+    const { now, snapshot, warAt, settings, stackState = 'pre',
+      observedDoses = null, observedHistory = null,
+      effectiveConstraints = {} } = input;
+    if (!Number.isFinite(now) || !validSnapshot(snapshot) ||
+        snapshot.at > now || now - snapshot.at > FRESH_MS ||
+        !Number.isFinite(warAt) ||
+        !validSettings(settings) || !['pre', 'active'].includes(stackState) ||
+        !Array.isArray(observedDoses) && observedDoses !== null) {
+      throw new TypeError('Invalid adaptive planner input');
+    }
+    const deadline = effectiveConstraints.deadline ??
+      warAt + settings.offsetHours * HOUR;
+    if (!Number.isFinite(deadline)) throw new TypeError('Invalid deadline');
+    // sleepDays is keyed by the local date on which a normal sleep interval
+    // starts. bedtimeAt and wakeAt are independent, minute-aligned epoch-ms
+    // instants. An omitted boundary keeps that night's normal clock time;
+    // wake must follow bed. Disabled/equal normal sleep creates no intervals.
+    const days = effectiveConstraints.sleepDays ?? {};
+    if (days === null || typeof days !== 'object' || Array.isArray(days) ||
+        Object.entries(days).some(([key, value]) =>
+          !/^\d{4}-\d\d-\d\d$/.test(key) || !value ||
+          value.bedtimeAt !== undefined &&
+            (!Number.isFinite(value.bedtimeAt) || value.bedtimeAt % MINUTE !== 0) ||
+          value.wakeAt !== undefined &&
+            (!Number.isFinite(value.wakeAt) || value.wakeAt % MINUTE !== 0))) {
+      throw new TypeError('Invalid sleep overrides');
+    }
+    const history = observedHistory ?? { status: observedDoses === null
+      ? 'unknown' : 'partial', doses: observedDoses ?? [] };
+    if (!history || !['complete', 'partial', 'unknown'].includes(history.status) ||
+        !Array.isArray(history.doses) || history.doses.some(dose =>
+          !Number.isFinite(typeof dose === 'number' ? dose : dose?.at) ||
+          (typeof dose === 'number' ? dose : dose.at) > now) ||
+        history.status === 'unknown' && history.doses.length !== 0) {
+      throw new TypeError('Invalid observed history');
+    }
+    const horizon = now + 21 * 24 * HOUR;
+    const intendedCombatStart = Math.max(warAt, deadline);
+    if (deadline > horizon) return {
+      now, warAt, deadline, intendedCombatStart,
+      classification: 'outside_horizon', recommended: null, next: null,
+      scenarios: null, reasons: ['beyond_21_day_horizon']
+    };
+    const currentClear = now + Math.max(0,
+      snapshot.cooldown * 1000 - (now - snapshot.at));
+    const remaining = stackState === 'active'
+      ? Math.ceil(Math.max(0, settings.targetEnergy - snapshot.energy) / 250)
+      : Math.ceil(settings.targetEnergy / 250);
+    const preparation = stackState === 'pre'
+      ? 'zero_energy_required_before_stack'
+      : 'active_stack_observed';
+
+    function dayKey(ms) {
+      const d = new Date(ms);
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    }
+    const intervals = [];
+    if (settings.sleepEnabled && settings.sleepStart !== settings.sleepEnd) {
+      // Local Date construction uses the earlier repeated clock occurrence;
+      // a nonexistent spring clock advances to its normalized local time.
+      const day = new Date(now);
+      day.setHours(0, 0, 0, 0);
+      day.setDate(day.getDate() - 2);
+      const last = Math.max(deadline, intendedCombatStart) + 2 * 24 * HOUR;
+      while (day.getTime() <= last) {
+        const anchor = day.getTime();
+        const override = days[dayKey(anchor)] ?? {};
+        const start = override.bedtimeAt ??
+          localClock(anchor, parseClock(settings.sleepStart));
+        const end = override.wakeAt ?? localClock(anchor,
+          parseClock(settings.sleepEnd),
+          parseClock(settings.sleepStart) > parseClock(settings.sleepEnd) ? 1 : 0);
+        if (start >= end) {
+          const normalizedBed = override.bedtimeAt === undefined &&
+            minuteOfDay(start) !== parseClock(settings.sleepStart);
+          const normalizedWake = override.wakeAt === undefined &&
+            minuteOfDay(end) !== parseClock(settings.sleepEnd);
+          // A nonexistent local boundary can collapse a normal spring night.
+          // Explicit reversed boundaries remain invalid.
+          if (override.bedtimeAt !== undefined || override.wakeAt !== undefined ||
+              !normalizedBed && !normalizedWake) {
+            throw new TypeError('Sleep wake must follow bedtime');
+          }
+        } else {
+          intervals.push({ start, end });
+        }
+        day.setDate(day.getDate() + 1);
+      }
+      intervals.sort((a, b) => a.start - b.start);
+    }
+    function nextAwake(ms, exact = false) {
+      let t = exact ? ms : Math.ceil(ms / MINUTE) * MINUTE;
+      for (const interval of intervals) {
+        if (interval.start <= t && t < interval.end) t = interval.end;
+      }
+      return exact ? t : Math.ceil(t / MINUTE) * MINUTE;
+    }
+    function previousAwake(ms) {
+      let t = ms;
+      for (let i = intervals.length - 1; i >= 0; i--) {
+        const interval = intervals[i];
+        if (interval.start <= t && t < interval.end) {
+          t = Math.floor((interval.start - 1) / MINUTE) * MINUTE;
+        }
+      }
+      return t;
+    }
+    function forward(first, count, cooldown) {
+      const doses = [];
+      for (let i = 0, t = first; i < count; i++, t = doses[i - 1] + cooldown) {
+        doses.push(nextAwake(t, true));
+      }
+      return doses;
+    }
+    function backward(count, cooldown, lastDoseLimit = Infinity) {
+      const doses = Array(count);
+      let bound = settings.requireFinalCooldown
+        ? deadline - cooldown : Math.ceil(deadline / MINUTE) * MINUTE - MINUTE;
+      bound = Math.min(bound, lastDoseLimit);
+      for (let i = count - 1; i >= 0; i--) {
+        doses[i] = previousAwake(bound);
+        bound = doses[i] - cooldown;
+      }
+      return doses;
+    }
+    function scenario(hours) {
+      const cooldown = hours * HOUR;
+      const firstAvailable = nextAwake(Math.max(now, currentClear), true);
+      const limits = [Infinity, intendedCombatStart - cooldown,
+        localClock(warAt, 23 * 60 + 59)];
+      const observedStackWarDay = history.doses.filter(dose =>
+        typeof dose === 'object' && dose.kind === 'stack' &&
+        dayKey(dose.at) === dayKey(warAt)).length;
+
+      function candidate(limit) {
+        const latest = backward(remaining, cooldown, limit);
+        const regular = [];
+        let eligible = firstAvailable;
+        if (stackState === 'pre' && remaining && latest[0] >= eligible) {
+          // Moving an eligible regular dose earlier cannot make later doses
+          // less feasible. The next dose remains subject to observed cooldown.
+          while (regular.length < 100) {
+            const afterRegular = nextAwake(eligible + cooldown, true);
+            if (afterRegular > latest[0]) break;
+            regular.push(eligible);
+            eligible = afterRegular;
+          }
+        }
+        // Keep every viable backward timestamp, including later doses after
+        // a sleep gap. Only an already missed first slot needs rebuilding.
+        const stack = remaining && latest[0] < eligible
+          ? forward(eligible, remaining, cooldown) : latest;
+        const energyReady = remaining ? stack.at(-1) : now;
+        const cooldownClear = remaining ? energyReady + cooldown : currentClear;
+        const ready = settings.requireFinalCooldown
+          ? Math.max(energyReady, cooldownClear) : energyReady;
+        const deadlineMet = settings.requireFinalCooldown
+          ? ready <= deadline : ready < deadline;
+        const feasible = snapshot.energy <= 1000 && deadlineMet &&
+          stack.every((t, i) => t >= now && t >= currentClear &&
+            (i === 0 || t - stack[i - 1] >= cooldown)) &&
+          (regular.length === 0 || !remaining ||
+            stack[0] - regular.at(-1) >= cooldown);
+        const projected = [...regular.map(at => ({ at, kind: 'regular' })),
+          ...stack.map(at => ({ at, kind: 'stack' }))];
+        const daily = {};
+        for (const dose of projected) {
+          const day = dayKey(dose.at);
+          (daily[day] ??= { projectedRegular: 0, projectedStack: 0,
+            observed: history.status === 'unknown' ? null : 0,
+            observedStatus: history.status })[
+            dose.kind === 'regular' ? 'projectedRegular' : 'projectedStack']++;
+        }
+        for (const dose of history.doses) {
+          const t = typeof dose === 'number' ? dose : dose.at;
+          const day = dayKey(t);
+          const entry = daily[day] ??= { projectedRegular: 0,
+            projectedStack: 0, observed: history.status === 'unknown' ? null : 0,
+            observedStatus: history.status };
+          if (entry.observed !== null) entry.observed++;
+        }
+        const warDayDoses = stack.filter(t => dayKey(t) === dayKey(warAt)).length;
+        const totalWarDayStack = warDayDoses + observedStackWarDay;
+        const dailyPenalty = Object.values(daily).reduce((sum, entry) => {
+          const count = entry.projectedRegular + entry.projectedStack +
+            (entry.observed ?? 0);
+          return sum + Math.abs(3 - count);
+        }, 0);
+        const projectedEnergy = stackState === 'active'
+          ? Math.min(1000, snapshot.energy + remaining * 250)
+          : Math.min(1000, remaining * 250);
+        const reasons = [];
+        if (snapshot.energy > 1000) reasons.push('energy_above_capacity');
+        if (!deadlineMet) reasons.push('deadline_missed');
+        if (!feasible && reasons.length === 0) reasons.push('dose_window_missed');
+        return { futureCooldownHours: hours, feasible, reasons, regular, stack,
+          lastRegular: regular.at(-1) ?? null, stackStart: stack[0] ?? null,
+          energyReady, cooldownClear, ready, projectedEnergy,
+          combatOpportunity: cooldownClear <= intendedCombatStart,
+          warDayDoses, totalWarDayStack, daily,
+          comparison: { regularCount: regular.length,
+            projectedTotal: projected.length, dailyPenalty,
+            twoWarDayDoses: totalWarDayStack >= 2,
+            stackStart: stack[0] ?? null,
+            targetHoldDuration: Math.max(0, intendedCombatStart - energyReady),
+            capDuration: projectedEnergy === 1000
+              ? Math.max(0, intendedCombatStart - energyReady) : 0,
+            cooldownIdle: projected.reduce((sum, dose, i) => i
+              ? sum + Math.max(0, dose.at - projected[i - 1].at - cooldown)
+              : sum, 0),
+            deadlineMargin: deadline - ready }
+        };
+      }
+      const candidates = limits.map(candidate);
+      candidates.sort((a, b) => {
+        const x = a.comparison;
+        const y = b.comparison;
+        for (const [left, right] of [
+          [Number(b.feasible), Number(a.feasible)],
+          [Number(b.combatOpportunity), Number(a.combatOpportunity)],
+          [y.regularCount, x.regularCount],
+          [y.projectedTotal, x.projectedTotal],
+          [x.dailyPenalty, y.dailyPenalty],
+          [Number(y.twoWarDayDoses), Number(x.twoWarDayDoses)],
+          [y.stackStart ?? -Infinity, x.stackStart ?? -Infinity],
+          [x.capDuration, y.capDuration],
+          [x.cooldownIdle, y.cooldownIdle]
+        ]) {
+          if (left !== right) return left - right;
+        }
+        const aTimes = [...a.regular, ...a.stack];
+        const bTimes = [...b.regular, ...b.stack];
+        for (let i = 0; i < Math.min(aTimes.length, bTimes.length); i++) {
+          if (aTimes[i] !== bTimes[i]) return aTimes[i] - bTimes[i];
+        }
+        return 0;
+      });
+      return { ...candidates[0], candidateComparisons: candidates.map(item => ({
+        feasible: item.feasible, combatOpportunity: item.combatOpportunity,
+        ...item.comparison
+      })) };
+    }
+    const conservative = scenario(8);
+    const midpoint = scenario(7);
+    const favourable = scenario(6);
+    const classification = conservative.feasible ? 'feasible_8h'
+      : midpoint.feasible || favourable.feasible ? 'shorter_cooldown_only'
+        : 'infeasible_6h';
+    const recommended = conservative.feasible ? conservative : null;
+    const next = recommended?.regular[0] !== undefined
+      ? { kind: 'regular', at: recommended.regular[0],
+        condition: 'energy_space_for_training_dose_required' }
+      : recommended?.stack[0] !== undefined
+        ? { kind: 'stack', at: recommended.stack[0],
+          condition: stackState === 'pre' ? preparation : null }
+        : null;
+    return { now, warAt, deadline, intendedCombatStart,
+      currentCooldownClear: currentClear,
+      firstAvailable: nextAwake(Math.max(now, currentClear), true),
+      sleepIntervals: intervals, observedHistoryStatus: history.status,
+      stackState, observedEnergy: snapshot.energy,
+      zeroEnergyObservedNow: snapshot.energy === 0,
+      preparation, remainingStackDoses: remaining,
+      projectionAssumptions: ['each_scheduled_xanax_succeeds',
+        'each_dose_is_taken_on_time',
+        'regular_training_energy_is_spent_before_the_next_dose',
+        'zero_energy_is_confirmed_before_first_stack_dose'],
+      classification, next, recommended,
+      scenarios: { conservative, midpoint, favourable },
+      // Daily count uses |3 - known/projected doses| as a soft proxy.
+      // Unknown observed doses contribute no invented count.
+      objectiveOrder: ['feasible', 'combatOpportunity', 'regularCount',
+        'projectedTotal', 'dailyPenalty', 'twoWarDayDoses',
+        'stackStart', 'capDuration',
+        'cooldownIdle', 'earliestTimestamp'] };
+  }
+
+  // Pure advisory search. Every candidate goes through adaptivePlan; nothing
+  // here changes the authorized baseline or persists a proposed constraint.
+  function evaluateAlternatives(input) {
+    const baseline = adaptivePlan(input);
+    const preferences = {
+      sleepSuggestionsEnabled: true, maxLaterBedtimeMinutes: 30,
+      maxEarlierWakeMinutes: 60, readinessSuggestionsEnabled: true,
+      maxReadinessDelayMinutes: 120,
+      ...input.optimizationPreferences
+    };
+    const limits = ['maxLaterBedtimeMinutes', 'maxEarlierWakeMinutes',
+      'maxReadinessDelayMinutes'];
+    if (typeof preferences.sleepSuggestionsEnabled !== 'boolean' ||
+        typeof preferences.readinessSuggestionsEnabled !== 'boolean' ||
+        limits.some(key => !Number.isInteger(preferences[key]) ||
+          preferences[key] < 0 || preferences[key] > 10080)) {
+      throw new TypeError('Invalid alternative preferences');
+    }
+    const diagnostics = { maxEvaluations: 240, evaluated: 0,
+      duplicatesAvoided: 0, relevantNights: 0, nightSelectionTruncated: false,
+      combinationLimit: 3, truncated: false, refinementCalls: 0 };
+    if (baseline.classification === 'outside_horizon') return {
+      baseline, primary: null, others: [], diagnostics: {
+        ...diagnostics, coverage: 'outside_horizon' }
+    };
+    const { now, warAt, settings } = input;
+    const originalDeadline = warAt + settings.offsetHours * HOUR;
+    const accepted = input.effectiveConstraints ?? {};
+    const acceptedDays = accepted.sleepDays ?? {};
+    const atoms = [];
+    const minute = MINUTE;
+    const sleepEnabled = preferences.sleepSuggestionsEnabled &&
+      settings.sleepEnabled && settings.sleepStart !== settings.sleepEnd;
+    const latestDeadline = originalDeadline +
+      preferences.maxReadinessDelayMinutes * minute;
+    if (sleepEnabled) {
+      const nights = [];
+      const day = new Date(now);
+      day.setHours(0, 0, 0, 0);
+      day.setDate(day.getDate() - 1);
+      const last = Math.min(latestDeadline, now + 21 * 24 * HOUR);
+      while (day.getTime() <= last) {
+        const anchor = day.getTime();
+        const key = `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, '0')}-${String(day.getDate()).padStart(2, '0')}`;
+        const normalBed = localClock(anchor, parseClock(settings.sleepStart));
+        const normalWake = localClock(anchor, parseClock(settings.sleepEnd),
+          parseClock(settings.sleepStart) > parseClock(settings.sleepEnd) ? 1 : 0);
+        const currentBed = acceptedDays[key]?.bedtimeAt ?? normalBed;
+        const currentWake = acceptedDays[key]?.wakeAt ?? normalWake;
+        if (normalBed < normalWake && currentBed < currentWake &&
+            currentWake > now && currentBed < last) {
+          nights.push({ key, normalBed, normalWake, currentBed, currentWake });
+        }
+        day.setDate(day.getDate() + 1);
+      }
+      diagnostics.relevantNights = nights.length;
+      diagnostics.nightSelectionTruncated = nights.length > 4;
+      const selected = nights.length > 4
+        ? [...nights.slice(0, 2), ...nights.slice(-2)] : nights;
+      for (const night of selected) {
+        const laterLimit = Math.min(night.normalBed +
+          preferences.maxLaterBedtimeMinutes * minute, night.currentWake - minute);
+        if (night.normalBed >= now && night.currentBed >= now &&
+            laterLimit > night.currentBed) {
+          atoms.push({ kind: 'bedtime', key: night.key,
+            field: 'bedtimeAt', originalAt: night.normalBed,
+            fromAt: night.currentBed, maxAt: laterLimit,
+            direction: 1 });
+        }
+        const earlierLimit = Math.max(night.normalWake -
+          preferences.maxEarlierWakeMinutes * minute, night.currentBed + minute,
+          Math.ceil(now / minute) * minute);
+        if (night.normalWake >= now && night.currentWake >= now &&
+            earlierLimit < night.currentWake) {
+          atoms.push({ kind: 'wake', key: night.key,
+            field: 'wakeAt', originalAt: night.normalWake,
+            fromAt: night.currentWake, maxAt: earlierLimit,
+            direction: -1 });
+        }
+      }
+    }
+    if (preferences.readinessSuggestionsEnabled &&
+        latestDeadline > baseline.deadline) {
+      atoms.push({ kind: 'readiness', originalAt: originalDeadline,
+        fromAt: baseline.deadline, maxAt: latestDeadline,
+        direction: 1 });
+    }
+    const seen = new Map();
+    const found = [];
+    function changeAt(atom, value) {
+      return { kind: atom.kind, key: atom.key ?? null,
+        field: atom.field ?? 'deadline', originalAt: atom.originalAt,
+        fromAt: atom.fromAt, toAt: value,
+        minutesFromOriginal: Math.round(Math.abs(value - atom.originalAt) / minute),
+        additionalMinutes: Math.round(Math.abs(value - atom.fromAt) / minute) };
+    }
+    function evaluate(changes) {
+      const ordered = [...changes].sort((a, b) =>
+        `${a.kind}:${a.key ?? ''}`.localeCompare(`${b.kind}:${b.key ?? ''}`));
+      const key = ordered.map(c => `${c.kind}:${c.key ?? ''}:${c.toAt}`).join('|');
+      if (seen.has(key)) {
+        diagnostics.duplicatesAvoided++;
+        return seen.get(key);
+      }
+      if (diagnostics.evaluated >= diagnostics.maxEvaluations) {
+        diagnostics.truncated = true;
+        return null;
+      }
+      const sleepDays = { ...acceptedDays };
+      let deadline = accepted.deadline;
+      for (const change of ordered) {
+        if (change.kind === 'readiness') deadline = change.toAt;
+        else sleepDays[change.key] = { ...sleepDays[change.key],
+          [change.field]: change.toAt };
+      }
+      // A combination can reverse a night even when each boundary alone did
+      // not. Leave that candidate out rather than relaxing the sleep rule.
+      let plan;
+      try {
+        plan = adaptivePlan({ ...input, effectiveConstraints: {
+          ...accepted, sleepDays, ...(deadline === undefined ? {} : { deadline })
+        } });
+      } catch (error) {
+        if (!(error instanceof TypeError) ||
+            error.message !== 'Sleep wake must follow bedtime') throw error;
+        seen.set(key, null);
+        return null;
+      }
+      diagnostics.evaluated++;
+      const base = baseline.recommended;
+      const next = plan.recommended;
+      const feasibleGain = !!next && !base;
+      const regularGain = next ? next.regular.length - (base?.regular.length ?? 0) : 0;
+      const combatGain = !!next?.combatOpportunity && !base?.combatOpportunity;
+      const sameCombat = plan.intendedCombatStart === baseline.intendedCombatStart;
+      function usefulIdle(schedule) {
+        let idle = 0;
+        for (const doses of [schedule.regular, schedule.stack]) {
+          for (let i = 1; i < doses.length; i++) {
+            idle += Math.max(0, doses[i] - doses[i - 1] - 8 * HOUR);
+          }
+        }
+        return idle;
+      }
+      const cooldownSaved = base && next && sameCombat
+        ? usefulIdle(base) - usefulIdle(next) : 0;
+      const capSaved = base && next && sameCombat
+        ? base.comparison.capDuration - next.comparison.capDuration : 0;
+      const higherPriorityLost = !!base &&
+        (!next || base.combatOpportunity && !next.combatOpportunity ||
+          next.regular.length < base.regular.length);
+      const reasons = [];
+      if (feasibleGain) reasons.push('eight_hour_feasibility_restored');
+      if (combatGain) reasons.push('combat_xanax_opportunity_gained');
+      if (regularGain > 0) reasons.push('regular_xanax_added');
+      if (!ordered.some(c => c.kind === 'readiness') ||
+          feasibleGain || combatGain || regularGain > 0) {
+        if (cooldownSaved >= HOUR) reasons.push('cooldown_idle_reduced');
+        if (capSaved >= HOUR) reasons.push('cap_hold_reduced');
+      }
+      const material = !!next && !higherPriorityLost && reasons.length > 0;
+      const sleepMinutes = ordered.filter(c => c.kind !== 'readiness')
+        .reduce((sum, c) => sum + c.additionalMinutes, 0);
+      const readinessMinutes = ordered.find(c => c.kind === 'readiness')
+        ?.minutesFromOriginal ?? Math.round((baseline.deadline - originalDeadline) / minute);
+      const result = { changes: ordered, effectiveConstraints: {
+        ...accepted, sleepDays, ...(deadline === undefined ? {} : { deadline })
+      }, plan, material, reasons,
+      differences: { feasibleGain, regularGain, combatGain,
+        cooldownSaved, capSaved },
+      disruption: { sleepMinutes,
+        changedSleepBoundaries: ordered.filter(c => c.kind !== 'readiness').length,
+        readinessMinutes } };
+      seen.set(key, result);
+      if (material) found.push(result);
+      return result;
+    }
+    function atMaximum(group) {
+      return group.map(atom => changeAt(atom, atom.maxAt));
+    }
+    // Probe interior sizes as well as maxima; a larger adjustment is not
+    // assumed to improve every outcome monotonically.
+    for (const atom of atoms) {
+      const max = Math.round(Math.abs(atom.maxAt - atom.fromAt) / minute);
+      for (const amount of new Set([1, Math.ceil(max / 4),
+        Math.ceil(max / 2), Math.ceil(3 * max / 4), max])) {
+        evaluate([changeAt(atom, atom.fromAt + atom.direction * amount * minute)]);
+        if (diagnostics.truncated) break;
+      }
+      if (diagnostics.truncated) break;
+    }
+    // Search maximum permitted pairs/triples, including
+    // combinations whose components do nothing useful on their own.
+    for (let size = 2; size <= 3 && !diagnostics.truncated; size++) {
+      function walk(group, next) {
+        if (diagnostics.truncated) return;
+        if (group.length === size) {
+          evaluate(atMaximum(group));
+          return;
+        }
+        for (let i = next; i < atoms.length; i++) {
+          walk([...group, atoms[i]], i + 1);
+          if (diagnostics.truncated) return;
+        }
+      }
+      walk([], 0);
+    }
+    // Refine each promising component on whole-minute boundaries. Binary
+    // refinement is bounded; nonmonotone benefits can be missed between probes.
+    const seeds = found.filter(item => !found.some(other =>
+      other !== item && dominates(other, item)));
+    for (const seed of seeds) {
+      if (diagnostics.truncated) break;
+      let changes = [...seed.changes];
+      for (let i = 0; i < changes.length; i++) {
+        const current = changes[i];
+        const atom = atoms.find(a => a.kind === current.kind &&
+          (a.key ?? null) === current.key);
+        if (!atom) continue;
+        let low = 1;
+        let high = current.additionalMinutes;
+        while (low < high && !diagnostics.truncated) {
+          const middle = Math.floor((low + high) / 2);
+          const probe = [...changes];
+          probe[i] = changeAt(atom, atom.fromAt + atom.direction * middle * minute);
+          const checked = evaluate(probe);
+          diagnostics.refinementCalls++;
+          if (checked?.material &&
+              checked.reasons.some(reason => seed.reasons.includes(reason))) high = middle;
+          else low = middle + 1;
+        }
+        changes[i] = changeAt(atom, atom.fromAt + atom.direction * high * minute);
+      }
+      evaluate(changes);
+    }
+    function dominates(a, b) {
+      const x = a.differences;
+      const y = b.differences;
+      const ax = a.disruption;
+      const by = b.disruption;
+      const equalOrBetter = Number(x.feasibleGain) >= Number(y.feasibleGain) &&
+        Number(x.combatGain) >= Number(y.combatGain) &&
+        x.regularGain >= y.regularGain &&
+        Math.floor(x.cooldownSaved / HOUR) >= Math.floor(y.cooldownSaved / HOUR) &&
+        Math.floor(x.capSaved / HOUR) >= Math.floor(y.capSaved / HOUR) &&
+        ax.sleepMinutes <= by.sleepMinutes &&
+        ax.changedSleepBoundaries <= by.changedSleepBoundaries &&
+        ax.readinessMinutes <= by.readinessMinutes;
+      return equalOrBetter && (
+        x.regularGain > y.regularGain || x.feasibleGain && !y.feasibleGain ||
+        x.combatGain && !y.combatGain ||
+        Math.floor(x.cooldownSaved / HOUR) > Math.floor(y.cooldownSaved / HOUR) ||
+        Math.floor(x.capSaved / HOUR) > Math.floor(y.capSaved / HOUR) ||
+        ax.sleepMinutes < by.sleepMinutes ||
+        ax.changedSleepBoundaries < by.changedSleepBoundaries ||
+        ax.readinessMinutes < by.readinessMinutes);
+    }
+    const useful = found.filter(item => !found.some(other =>
+      other !== item && dominates(other, item)));
+    useful.sort((a, b) => {
+      for (const difference of [
+        Number(b.differences.feasibleGain) - Number(a.differences.feasibleGain),
+        Number(b.differences.combatGain) - Number(a.differences.combatGain),
+        b.differences.regularGain - a.differences.regularGain,
+        a.disruption.readinessMinutes - b.disruption.readinessMinutes,
+        a.disruption.sleepMinutes - b.disruption.sleepMinutes,
+        a.disruption.changedSleepBoundaries - b.disruption.changedSleepBoundaries,
+        b.differences.cooldownSaved - a.differences.cooldownSaved,
+        b.differences.capSaved - a.differences.capSaved
+      ]) {
+        if (difference) return difference;
+      }
+      return JSON.stringify(a.changes).localeCompare(JSON.stringify(b.changes));
+    });
+    return { baseline, primary: useful[0] ?? null, others: useful.slice(1, 4),
+      diagnostics: { ...diagnostics, coverage: diagnostics.truncated ||
+        diagnostics.nightSelectionTruncated ? 'limited' : 'bounded' } };
+  }
  
   function windowCrossesSleep(start, end, sleep) {
     if (sleep.start === sleep.end || end <= start) return false;
@@ -496,7 +1055,8 @@
   // Pure calculations are executable in Node without a browser.
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
-      preStackPlan, activePlan, parseClock, asleep, awakeAfter, awakeBefore,
+      preStackPlan, activePlan, adaptivePlan, evaluateAlternatives,
+      parseClock, asleep, awakeAfter, awakeBefore,
       validSettings, migrateSettings, manualWarAt, stackingDeadlinePassed,
       doseAvailableNow, armedNextAction, timelineEvents,
       nearSleep, windowCrossesSleep, beginTracker, reconcile, inferStack, validSnapshot, validTracker,
