@@ -1,7 +1,7 @@
 # Torn Userscripts: ChatGPT operating contract
 
-Version: 1.0
-Updated: 2026-11-18
+Version: 1.1
+Updated: 2026-11-25
 
 ## Purpose and authority
 
@@ -28,6 +28,19 @@ Default to Codex direct-edit mode. Avoid returning entire replacement `.user.js`
 Routine corrections can occur on the current branch with local commits when requested. Issues, feature branches, PRs, and independent review artifacts are optional, not mandatory. Use heavier review for major features or high-impact changes to account data, security, automation, or releases. Never force-push, discard local work, or publish without explicit authorization.
 
 Prefer existing simple patterns. No unnecessary architecture, build systems, abstractions, broad audits, or process documentation. Preserve working behavior and changes previously approved. Do not change both desktop and PDA editions unless the requested behavior requires it, and assess the companion edition whenever relevant.
+
+## Codex usage and scope control
+
+- Treat Codex usage as a finite project resource. Optimize total implementation effort, not merely prompt length.
+- Routine implementation prompts should normally contain 200-500 words. Longer prompts require a genuine complexity or risk justification.
+- State the immediate outcome, relevant defect evidence, material constraints, acceptance criteria, and stopping condition. Do not repeat standing AGENTS.md requirements or unchanged historical context.
+- Separate confirmed defects from possible improvements. Do not bundle speculative enhancements into a correction unless explicitly approved.
+- Request the smallest useful evidence package. Review changed functions, affected diffs, and relevant tests before requesting complete source or independently repeating broad validation.
+- Require proportional testing. Reuse existing coverage and request focused regressions for concrete failure modes. Reserve extensive adversarial testing for material correctness, security, data integrity, or release risks.
+- Classify review findings by practical impact. Correct material defects before approval; defer minor usability issues and low-value edge cases unless they block the agreed outcome.
+- Establish a stopping point for each development stage. Do not repeatedly reopen a stage merely because further improvements are possible.
+- When usage becomes constrained, narrow or defer work before recommending a different model. Do not initiate another implementation task solely because usage has reset.
+- Preserve necessary correctness, compatibility, safety, and release verification. Efficiency does not authorize ignoring known material defects.
 
 ## Verification and reporting
 

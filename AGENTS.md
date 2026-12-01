@@ -18,7 +18,8 @@ The user's current request defines the task. Existing source, metadata, and obse
 
 ## Userscript and compatibility contracts
 
-- Maintain equivalent core functionality across Web/Tampermonkey and Torn PDA while respecting their different APIs, storage, lifecycle, navigation, and UI constraints. Inspect the counterpart edition when changing shared behavior, update both where appropriate, and report intentional differences.
+- Maintain equivalent core functionality across Web/Tampermonkey and Torn PDA while respecting their different APIs, storage, lifecycle, navigation, and UI constraints. Inspect the counterpart edition when relevant to the authorized scope. During Web-first development, do not routinely re-review or modify the frozen PDA edition.
+- Develop and refine shared features on Web first. Port them to PDA only after explicit authorization. Keep existing PDA regression coverage, verify final calculation parity before a shared release, and do not require premature parity during Web development.
 - Keep every published script installable as a readable, standalone `.user.js` userscript. Do not introduce minification, obfuscation, remote code loaders, or a build pipeline without an approved reason.
 - Preserve platform-specific `@name`, `@namespace`, `@match`/`@include`, `@grant`, `@connect`, and update-related metadata needed for installation, permissions, storage, and compatibility unless a change is necessary and understood. Keep `@description` identical across Web and PDA unless genuine platform functionality warrants a difference. Use consistent product terminology across metadata, `INFO.md`, and shared changelog entries. Do not redirect Greasy Fork updates to development sources.
 - Keep `// @license      MIT` immediately below `@version`. Use `major.minor.patch` versions for each edition and increment them for releases that change published code, not unfinished local experiments.
@@ -30,6 +31,15 @@ The user's current request defines the task. Existing source, metadata, and obse
 - For UI changes, handle Torn's dynamic navigation and rerenders without duplicate elements, event handlers, observers, or uncontrolled polling. Keep overlays small, readable, and consistent with the affected script's existing design.
 - Avoid automatic gameplay actions or behavior that may violate Torn's scripting rules. Raise the concern before implementing a questionable interaction; do not reinterpret an advisory feature as permission to perform gameplay actions automatically.
 - Preserve user-requested UI cleanup and explicitly approved behavior. Planned functionality is not implemented functionality.
+
+## Execution economy
+
+- Treat implementation time and model usage as limited resources. Inspect only the code and tests needed to complete the authorized task.
+- Prefer a localized correction over a redesign. Do not expand a confirmed defect into a broader improvement project.
+- Reuse existing tests where sufficient. Add only the regressions needed to demonstrate the corrected behavior; avoid redundant coverage.
+- Run focused validation during routine development. Run the full suite at significant checkpoints, before release, or when cross-cutting risk justifies it. A cheap full-suite run is acceptable when more efficient than selecting tests.
+- Report unrelated findings without implementing them. Stop once the requested acceptance criteria are satisfied.
+- If the task becomes materially larger than expected, report the blocker and propose a bounded next step instead of pursuing open-ended investigation.
 
 ## Verification and delivery
 
