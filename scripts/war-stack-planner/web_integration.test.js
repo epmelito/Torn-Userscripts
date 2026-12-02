@@ -237,7 +237,7 @@ test('Web runtime restores, accepts, persists and reuses an authorized plan', as
   restored.failStorage(true);
   restored.click('undo');
   assert.match(restored.content(), /Accepted adjustments/);
-  assert.match(restored.content(), /could not be saved/);
+  assert.match(restored.content(), /Couldn&#39;t save your changes/);
   restored.failStorage(false);
   restored.setWar(99, at('2026-11-26T00:00:00+01:00'));
   await restored.refresh();
@@ -374,7 +374,7 @@ test('advancing clock never treats a projected training dose as observed', async
   assert.match(browser.content(), /Training Xanax available now/);
   assert.doesNotMatch(browser.content(), /Start stack tracking \(0 E\)/);
   browser.click('start');
-  assert.match(browser.alerts.at(-1), /training or waiting/);
+  assert.match(browser.alerts.at(-1), /not time to start stacking yet/);
   assert.equal(browser.store.has('likidy-warstack-web-tracker-v1'), false);
   const initialCalculations = browser.calculationCalls();
   browser.nodes.get('#lws-overview').emit('click');
@@ -521,7 +521,7 @@ test('stale observations suppress a cached actionable dose', async () => {
   await browser.flush();
   browser.setNow(now + 5 * 60000 + 1000);
   browser.nodes.get('#lws-overview').emit('click');
-  assert.match(browser.content(), /API readings are stale/);
+  assert.match(browser.content(), /Your API data is outdated or incomplete/);
   assert.doesNotMatch(browser.content(), /Training Xanax available now/);
 });
 
@@ -861,6 +861,10 @@ test('reloading an armed mixed stack and observing the first dose consumes its a
   reloaded.setApi({ energy: 250, cooldown: 7.5 * 3600, xanax: 1 });
   await reloaded.refresh();
   assert.match(reloaded.content(), /STACKING/);
+  assert.doesNotMatch(reloaded.content(), /Train to 0 E before your first stacking Xanax/);
+  reloaded.nodes.get('#lws-schedule').emit('click');
+  assert.doesNotMatch(reloaded.content(), /Train to 0 E before taking this Xanax/);
+  reloaded.nodes.get('#lws-overview').emit('click');
   assert.match(reloaded.content(), /With 8-hour cooldowns:.*Check the plan after your next Xanax/);
   assert.doesNotMatch(reloaded.content(), /first stacking cooldown/);
 });
@@ -1026,6 +1030,7 @@ test('fixture A runtime uses the selected plan across tabs, reload and temporary
   assert.match(browser.content(), /Training Xanax at Wed 25 Nov, 07:00/);
   assert.match(browser.content(), /<details data-alternatives><summary>Alternative strategies \(\d+\)<\/summary>/);
   assert.match(browser.content(), /Selected strategy: Assumes a 7-hour first stacking cooldown/);
+  assert.equal((browser.content().match(/Train to 0 E before your first stacking Xanax\./g) ?? []).length, 1);
   assert.match(browser.content(), /<div class="lws-accepted"><span>[^<]+ alarm/);
   assert.match(browser.content(), /Assumes a 7-hour first stacking cooldown[^<]*<br>With 8-hour cooldowns:/);
   browser.nodes.get('details[data-alternatives]').open = true;
@@ -1038,6 +1043,7 @@ test('fixture A runtime uses the selected plan across tabs, reload and temporary
   browser.nodes.get('#lws-schedule').emit('click');
   assert.match(browser.content(), /Training Xanax[\s\S]*07:00/);
   assert.match(browser.content(), /Stacking Xanax #1[\s\S]*15:00/);
+  assert.match(browser.content(), /Train to 0 E before taking this Xanax\./);
   assert.match(browser.content(), /Drug cooldown clear/);
   assert.doesNotMatch(browser.content(), /Later readiness requires approval/);
   assert.doesNotMatch(browser.content(), /Stacking Xanax \(shorter cooldown only\)/);
@@ -1069,7 +1075,7 @@ test('mixed strategy Undo previews the lost objective; X preserves strategy and 
   browser.sandbox.window.confirm = message => { prompts.push(message); return false; };
   browser.click('undo', 0);
   assert.equal(browser.store.get('likidy-warstack-web-adjustments-v1'), saved);
-  assert.match(prompts[0], /selected training objective no longer fits/);
+  assert.match(prompts[0], /selected plan at risk/);
   browser.sandbox.window.confirm = () => true;
   browser.click('undo', 0);
   const state = JSON.parse(browser.store.get('likidy-warstack-web-adjustments-v1'));
@@ -1108,10 +1114,10 @@ test('successful feedback expires while storage errors remain actionable', async
   browser.nodes.get('#lws-overview').emit('click');
   browser.failStorage(true);
   browser.click('undo', 0);
-  assert.match(browser.content(), /Adjustment could not be saved/);
+  assert.match(browser.content(), /Couldn&#39;t save your changes/);
   browser.setNow(at('2026-11-25T02:43:20+01:00'));
   browser.nodes.get('#lws-schedule').emit('click');
-  assert.match(browser.content(), /Adjustment could not be saved/);
+  assert.match(browser.content(), /Couldn&#39;t save your changes/);
 });
 
 test('changing the API account key clears selected intent with the existing account data boundary', async () => {
@@ -1196,21 +1202,21 @@ test('review runtime: unexpected use retains classification through reload and c
   browser.setNow(now);
   browser.setApi({ energy: 10, cooldown: 25200, xanax: 1, logs });
   await browser.refresh();
-  assert.match(browser.content(), /Confirm observed doses were training/);
+  assert.match(browser.content(), /Confirm training Xanax/);
   assert.equal(browser.store.has('likidy-warstack-web-tracker-v1'), false);
   const key = 'likidy-warstack-web-adjustments-v1';
   assert.equal(JSON.parse(browser.store.get(key)).strategy.trainingDone, 0);
   const reload = browserFixture({ now, energy: 10, cooldown: 25200, xanax: 1, logs,
     warAt: at('2026-11-26T21:00:00+01:00'), store: Object.fromEntries(browser.store) });
   await reload.flush();
-  assert.match(reload.content(), /Confirm observed doses were training/);
+  assert.match(reload.content(), /Confirm training Xanax/);
   reload.sandbox.window.confirm = () => false;
   reload.click('confirm-training');
   assert.equal(JSON.parse(reload.store.get(key)).strategy.trainingDone, 0);
   reload.sandbox.window.confirm = () => true;
   reload.click('confirm-training');
   assert.equal(JSON.parse(reload.store.get(key)).strategy.trainingDone, 1);
-  assert.doesNotMatch(reload.content(), /Confirm observed doses were training/);
+  assert.doesNotMatch(reload.content(), /Confirm training Xanax/);
   await reload.refresh();
   assert.equal(JSON.parse(reload.store.get(key)).strategy.trainingDone, 1);
   assert.match(reload.content(), /Training doses remaining: 0/);
@@ -1226,11 +1232,11 @@ test('review runtime: recovery projection is visible but cannot authorize tracki
   browser.setApi({ energy: 0, cooldown: 0 });
   await browser.refresh();
   assert.match(browser.content(), /planned training no longer fits/);
-  assert.match(browser.content(), /Review recovery options/);
-  assert.match(browser.content(), /Recovery projection \(not selected\)/);
+  assert.match(browser.content(), /Review your options before taking another Xanax/);
+  assert.match(browser.content(), /Possible recovery plan \(not selected\)/);
   assert.doesNotMatch(browser.content(), /data-act="start"/);
   browser.click('start');
-  assert.match(browser.alerts.at(-1), /authorized plan/);
+  assert.match(browser.alerts.at(-1), /not time to start stacking yet/);
   assert.equal(browser.store.has('likidy-warstack-web-tracker-v1'), false);
   browser.nodes.get('#lws-schedule').emit('click');
   assert.match(browser.content(), /Stacking Xanax/);
@@ -1256,7 +1262,7 @@ test('review runtime: actual log time prevents incorrect recent training classif
     logs: [{ id: 'early-use', details: { id: 2290 },
       timestamp: at('2026-11-25T06:59:30+01:00') / 1000 }] });
   await browser.refresh();
-  assert.match(browser.content(), /Confirm observed doses were training/);
+  assert.match(browser.content(), /Confirm training Xanax/);
   assert.equal(JSON.parse(browser.store.get('likidy-warstack-web-adjustments-v1')).strategy.trainingDone, 0);
 });
 

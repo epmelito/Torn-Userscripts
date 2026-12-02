@@ -1991,10 +1991,10 @@
         warnings.push(`If you take ${plan.stackState === 'pre' ? `stacking Xanax #${schedule.stack.length - 1}` : 'your second-to-last stacking Xanax'} at ${short(at)}, your last two cooldowns must total ${Number(budget.toFixed(2))} hours or less to be ready by ${short(plan.deadline)}.`);
     }
     if (!ready && plan.classification === 'infeasible_6h') warnings.push(
-      'Not enough time to stack, even with shorter future cooldowns.');
+      'Not enough time to complete your stack, even with 6-hour cooldowns.');
     if (plan.strategyFeasible === false) warnings.push(
       plan.stackState === 'active'
-        ? 'You can no longer be ready on time with the planned cooldowns. Review your options; later readiness still requires approval.'
+        ? 'Your current stacking plan no longer gets you ready on time. Review your options.'
         : result.strategy?.trainingDone >= result.strategy?.trainingTarget
         ? 'Training is complete, but you can no longer be ready on time with the planned cooldowns. Review your options.'
         : 'Your planned training no longer fits. Review your options before taking another training Xanax.');
@@ -2003,14 +2003,14 @@
         latest - now <= 15 * MINUTE) warnings.push(
       latest <= now
         ? schedule.regular.length && snapshot.energy > 750
-          ? 'Make room for 250 E and take the planned Xanax now.'
+          ? 'Train to make room for 250 E, then take your Xanax now.'
           : !schedule.regular.length && plan.stackState === 'pre' &&
               snapshot.energy !== 0
             ? 'Train to 0 E and take the planned Xanax now.'
             : 'Take the next planned Xanax now to keep this schedule.'
         : `Take the next planned Xanax by ${fmt(latest)}.`);
     if (tracked?.status === 'disrupted') warnings.push(
-      'Possible overdose or unexpected Xanax count. Check your energy and drug cooldown.');
+      'Possible overdose or unexpected Xanax use. Check your energy and drug cooldown.');
     const stage = ready?.status === 'ready_now' ? 'READY FOR WAR'
       : ready?.status === 'cooldown_pending' ? 'FINAL COOLDOWN'
         : plan.stackState === 'active' ? 'STACKING' : 'PREPARING';
@@ -2019,7 +2019,7 @@
     else if (ready?.status === 'ready_now') action = 'Ready for war';
     else if (ready?.status === 'cooldown_pending') action =
       `Drug cooldown clear at ${fmt(ready.cooldownClearAt)}`;
-    else if (plan.strategyFeasible === false) action = 'Review recovery options before following a different cooldown strategy';
+    else if (plan.strategyFeasible === false) action = 'Review your options before taking another Xanax.';
     else if (!schedule) action = 'Not enough time to stack';
     else {
       // A projected dose is still pending until an actual snapshot or log
@@ -2053,7 +2053,7 @@
         `${kind === 'regular' ? 'Training Xanax' : 'Start stacking'} at ` +
         fmt(available);
       else if (kind === 'regular' && snapshot.energy > 750)
-        action = condition + 'Train to make room for 250 E before Training Xanax';
+        action = condition + 'Train to make room for 250 E before taking your Xanax.';
       else if (kind === 'stack' && plan.stackState === 'pre' &&
           snapshot.energy !== 0) action = condition +
             'Train to 0 E before starting your stack';
@@ -2073,6 +2073,8 @@
         events.push({ at: Math.max(at, now, plan.currentCooldownClear ?? now),
           title: plan.stackState === 'pre'
             ? `Stacking Xanax #${index + 1}` : 'Stacking Xanax',
+          detail: plan.stackState === 'pre' && index === 0
+            ? 'Train to 0 E before taking this Xanax.' : '',
           projected: true });
       }
       if (schedule.energyReady >= now) events.push({
@@ -2545,13 +2547,13 @@
       <div id="lws-scroll" tabindex="0" aria-label="Planner content and settings"><div id="lws-content"></div>
       <details id="lws-settings"><summary>Settings</summary>
         <form id="lws-form">
-          <label>Energy target (E)<input name="targetEnergy" type="number" min="1" max="1000" step="1"></label>
+          <label>Energy target<input name="targetEnergy" type="number" min="1" max="1000" step="1"></label>
           <label>Readiness offset (hours)<input name="offsetHours" type="number" min="-168" max="168" step="0.5"></label>
-          <small>Deadline = war start + signed offset. Reach the energy target and, if required, clear the final cooldown by then.</small>
-          <label class="lws-check"><input name="requireFinalCooldown" type="checkbox">Require final drug cooldown to clear</label>
+          <small>0 = ready at war start. Negative values mean earlier readiness. Positive values mean later readiness.</small>
+          <label class="lws-check"><input name="requireFinalCooldown" type="checkbox">Clear drug cooldown by readiness time</label>
           <label class="lws-check"><input name="sleepEnabled" type="checkbox">Respect sleep schedule</label>
-          <div class="lws-sleep-row"><label>Sleep starts<input name="sleepStart" type="time"></label>
-            <label>Wake at<input name="sleepEnd" type="time"></label></div>
+          <div class="lws-sleep-row"><label>Bedtime<input name="sleepStart" type="time"></label>
+            <label>Wake-up time<input name="sleepEnd" type="time"></label></div>
           <label>Manual war start (local)<input name="manualWar" type="datetime-local"></label>
           <small>Leave war start blank to use your faction's API.</small>
           <button type="submit">Save settings</button>
@@ -2559,10 +2561,12 @@
         </form>
         <details id="lws-optimization"><summary>Optimization settings</summary>
           <form id="lws-optimization-form">
-            <label class="lws-check"><input name="sleepSuggestionsEnabled" type="checkbox">Suggest sleep changes</label>
-            <label>Maximum later bedtime (minutes)<input name="maxLaterBedtimeMinutes" type="number" min="0" max="10080" step="1"></label>
-            <label>Maximum earlier wake-up (minutes)<input name="maxEarlierWakeMinutes" type="number" min="0" max="10080" step="1"></label>
+            <small>Set how much flexibility the planner may suggest. Changes are optional.</small>
+            <label class="lws-check"><input name="sleepSuggestionsEnabled" type="checkbox">Suggest sleep adjustments</label>
+            <label>Maximum bedtime delay (minutes)<input name="maxLaterBedtimeMinutes" type="number" min="0" max="10080" step="1"></label>
+            <label>Maximum earlier alarm (minutes)<input name="maxEarlierWakeMinutes" type="number" min="0" max="10080" step="1"></label>
             <label class="lws-check"><input name="readinessSuggestionsEnabled" type="checkbox">Suggest later readiness</label>
+            <small>Maximum suggested delay beyond your normal readiness target.</small>
             <label>Maximum readiness delay (minutes)<input name="maxReadinessDelayMinutes" type="number" min="0" max="10080" step="1"></label>
             <button type="submit">Save optimization settings</button>
             <span id="lws-optimization-error" role="status"></span>
@@ -2609,6 +2613,7 @@
     #lws-content{display:grid;gap:10px;min-width:0;width:100%}
     #lws-content>*{min-width:0;max-width:100%}
     .lws-priority{border:1px solid #9052ce;background:#261637;padding:12px;border-radius:8px;display:grid;gap:5px;min-width:0}
+    .lws-zero-reminder{display:block;color:#d4b8f5;border-left:2px solid #9052ce;padding-left:8px}
     .lws-priority strong{font-size:16px;overflow-wrap:anywhere}
     .lws-muted,.lws-field span,#lws-stamp{color:#b8a7c9;font-size:11px}
     .lws-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;min-width:0}
@@ -2891,14 +2896,14 @@
         adjustmentStorageError = false;
       } else {
         adjustmentStorageError = true;
-        state.actionMessage = 'Adjustment could not be saved. The previous plan remains active.';
+        state.actionMessage = 'Couldn\'t save your changes. Your previous plan is still active.';
         result = adjustmentLifecycle({ input, war, state: adjustmentState });
       }
     }
     if (action && !state.actionMessage) state.actionMessage = result.reasons?.length
       ? result.reasons.includes('incompatible_adjustment')
         ? 'The agreed combat time is outside the current limits. Restore the previous settings or discard it.'
-        : 'The requested change is no longer available. Review the current plan.'
+        : 'This adjustment is no longer available. Check your updated plan.'
       : changed ? 'Plan updated.' : '';
     if (action && state.actionMessage === 'Plan updated.') state.successUntil = now + 5000;
     state.planningMs = typeof performance !== 'undefined'
@@ -2933,12 +2938,12 @@
   }
   function acceptedRow(change, index, warAt, removable, use) {
     return `<div class="lws-accepted"><span>${esc(change.kind === 'wake' ? `${fmt(change.toAt)} alarm` : adjustmentDescription(change, warAt))}` +
-      `${use === 'contingency' ? '<small>Recovery contingency only; no dose is scheduled at this alarm. Reassess after the next Xanax, before bedtime.</small>' : ''}` +
+      `${use === 'contingency' ? '<small>You may not need this alarm. Check the plan after your next Xanax and before bed.</small>' : ''}` +
       `${removable ? `<small>${change.kind === 'readiness'
-        ? 'The original deadline now fits. Agreed combat time stays until Undo.'
-        : 'No longer needed for the selected plan. ' +
-          (change.kind === 'wake'
-            ? `Normal wake is ${esc(fmt(change.originalAt))}.` : '')}</small>`
+        ? 'You can now be ready by your original target time. Select Undo to restore it.'
+        : change.kind === 'wake'
+          ? `You can sleep until ${esc(fmt(change.originalAt))} without affecting your current plan.`
+          : 'You can return to your normal bedtime.'}</small>`
         : ''}</span>` +
       `<button type="button" data-act="undo" data-index="${index}">Undo</button>` +
       `<button type="button" data-act="hide-adjustment" data-index="${index}" aria-label="Hide adjustment" title="Hide adjustment">X</button></div>`;
@@ -3012,8 +3017,8 @@
     let html = '';
     if (!validApiKey(apiKey)) html += caution('Enter your Torn API key in Settings.');
     if (storageError || adjustmentStorageError) html += caution(
-      'Saved planner data could not be read or written. Check storage before relying on changes.');
-    if (stale) html += caution('API readings are stale or incomplete. Refresh before acting.');
+      'Your planner data could not be loaded or saved. Check your Tampermonkey storage.');
+    if (stale) html += caution('Your API data is outdated or incomplete. Refresh before following the plan.');
     if (state.errors.length) html += caution('API request error: ' + state.errors.join('; '));
     if (state.logError) html += `<p class="lws-muted">${esc(state.logError)}</p>`;
     if (state.actionMessage === 'Plan updated.' && now >= (state.successUntil ?? 0)) state.actionMessage = '';
@@ -3096,7 +3101,7 @@
         view.events.sort((a, b) => a.at - b.at);
       }
       if (!tracked && s.energy > s.max) view.warnings.push(
-        'Energy above the normal maximum may be an existing stack. Adopt it only if appropriate.');
+        'Your energy is above its normal maximum. Already stacking? Select Adopt existing stack.');
       if (!stopped && !stale && result.currentReadiness?.status === 'ready_now')
         launcher.classList.add('lws-ready');
       else if (!stopped && (stale ||
@@ -3112,10 +3117,10 @@
         if (view.schedule?.stackStart != null && view.schedule.stackStart >= now &&
             !view.action.includes('Start stacking at '))
           html += field('Start stacking', fmt(view.schedule.stackStart));
-        if (view.schedule?.stackStart > now &&
-            view.schedule.regular.length === 0 &&
-            result.baseline.stackState === 'pre' && s.energy !== 0)
-          html += '<small class="lws-muted">Train to 0 E before stacking.</small>';
+        if (view.schedule?.stackStart >= now && result.baseline.stackState === 'pre' &&
+            !view.action.includes('Train to 0 E') &&
+            !view.warnings.some(w => w.includes('Train to 0 E')))
+          html += '<small class="lws-zero-reminder">Train to 0 E before your first stacking Xanax.</small>';
         if (view.schedule && view.schedule.energyReady >= now)
           html += field('Energy target ready', fmt(view.schedule.energyReady));
         if (view.schedule && settings.requireFinalCooldown &&
@@ -3124,10 +3129,10 @@
         for (const warning of view.warnings) html += warning.startsWith('Assumes ')
           ? `<div class="lws-warning">${warning.split(/(?<=\.)\s+/).map(esc).join('<br>')}</div>`
           : caution(warning);
-        if (result.strategy?.uncertainTraining) html += caution('Observed Xanax use could not be classified. Confirm training intent or adopt an existing stack if appropriate.') +
-          '<button type="button" data-act="confirm-training">Confirm observed doses were training</button>';
+        if (result.strategy?.uncertainTraining) html += caution('Were your recent Xanax doses for training or stacking?') +
+          '<button type="button" data-act="confirm-training">Confirm training Xanax</button>';
         if (result.strategy) html += (result.baseline.strategyFeasible === false
-          ? '<small>Recovery projection (not selected): ' : '<small>Selected strategy: ') +
+          ? '<small>Possible recovery plan (not selected): ' : '<small>Selected strategy: ') +
           (view.schedule?.firstStackCooldownHours ? 'Assumes a 7-hour first stacking cooldown and 8-hour cooldowns otherwise'
             : view.schedule?.futureCooldownHours < 8 ? `Assumes ${view.schedule.futureCooldownHours}-hour cooldowns` : 'Fits with 8-hour cooldowns') +
           (result.baseline.stackState === 'active' || result.strategy.firstStackConsumed
@@ -3144,7 +3149,7 @@
               ? `Fits with a seven-hour first stacking cooldown and eight hours after later doses. Check actual cooldown before the training Xanax at ${fmt(view.opportunity.at)}.`
               : `Fits with ${view.opportunity.hours}-hour future cooldowns. Check the actual cooldown before taking it at ${fmt(view.opportunity.at)}.`}</small></div>`;
         if (tracked?.uncertain && !observedLogs.some(r => r.kind === 'use'))
-          html += caution('Earlier stack doses are inferred. Current bars and cooldown drive this plan.');
+          html += caution('Earlier Xanax times could not be confirmed. Your plan uses your current energy and drug cooldown.');
         if (!stopped && result.accepted?.length) {
           const visible = [];
           const hidden = [];
@@ -3304,7 +3309,7 @@
               input: currentPlannerInput(Date.now(), war, sameWar(tracker, war) ? tracker : null),
               war, state: adjustmentState, action: { type: 'undo', kind: change.kind, key: change.key } });
             if (preview.baseline?.strategyFeasible === false && !window.confirm(
-              'Removing this adjustment means the selected training objective no longer fits its acknowledged cooldown assumptions. Other accepted adjustments remain. Remove it?')) return;
+              'Removing this adjustment puts your selected plan at risk. Your other adjustments will remain. Continue?')) return;
           }
           if (change.kind === 'readiness') {
             const war = chooseWar(Date.now());
@@ -3330,18 +3335,18 @@
           runPlanner({ type: 'undo', kind: change.kind, key: change.key });
         }
       } else if (action === 'confirm-training') {
-        if (window.confirm('Confirm the observed unclassified Xanax uses were regular training doses for this strategy?'))
+        if (window.confirm('Were these Xanax taken for training?'))
           runPlanner({ type: 'confirm_training' });
       } else if (action === 'review-keep') {
         runPlanner({ type: 'resolve_review', decision: 'keep' });
-      } else if (window.confirm('Discard the previously agreed combat time and adjustments?')) {
+      } else if (window.confirm('Discard your saved combat time and adjustments?')) {
         runPlanner({ type: 'resolve_review', decision: 'discard' });
       }
       render();
       return;
     }
     if (action === 'end' && window.confirm(
-      'Stop this war stack session? Your historical Torn drug logs will be preserved. Future untracked stacks may be inferred from sufficiently elevated energy near the stacking window.'
+      'Stop tracking this war stack? Your Xanax history will be kept.'
     )) {
       const war = chooseWar(Date.now());
       const marker = war ? { warAt: war.at, warId: war.id } : null;
@@ -3364,7 +3369,7 @@
       return;
     }
     if (action === 'start' && (s.energy !== 0 || s.cooldown !== 0)) {
-      window.alert('Start tracking requires 0 energy and no drug cooldown.');
+      window.alert('Reach 0 E and clear your drug cooldown before starting your stack.');
       return;
     }
     if (action === 'start') {
@@ -3376,7 +3381,7 @@
         result?.mixed?.next?.kind === 'stack' &&
         result.mixed.next.at <= now;
       if (!safe && !mixed) {
-        window.alert('The authorized plan still calls for training or waiting before stacking.');
+        window.alert('It\'s not time to start stacking yet. Check your next action.');
         return;
       }
       if (mixed && !window.confirm(
@@ -3388,7 +3393,7 @@
       return;
     }
     if (action === 'adopt' && !window.confirm(
-      'Adopt current energy as an unverified stack? Earlier doses and the first zero-energy condition cannot be proven.'
+      'Continue stacking from your current energy? Earlier Xanax times and starting energy could not be confirmed.'
     )) return;
     try {
       const next = beginTracker(s, war, action === 'adopt');
@@ -3439,7 +3444,7 @@
       manualWar: form.elements.namedItem('manualWar').value
     };
     if (!validSettings(candidate)) {
-      root.querySelector('#lws-form-error').textContent = 'Invalid settings';
+      root.querySelector('#lws-form-error').textContent = 'Check your settings and try again.';
       return;
     }
     const combat = adjustmentState.accepted.find(c => c.kind === 'readiness');
@@ -3556,12 +3561,12 @@
       return;
     }
     if (apiKey && apiKey !== candidate &&
-        !window.confirm("Changing accounts clears this browser's saved stack and drug log history. Continue?")) {
+        !window.confirm("Replacing your API key clears locally saved stack data, plans, adjustments and Xanax history. Continue?")) {
       return;
     }
     try {
       if (apiKey !== candidate && !clearAccountData()) {
-        keyStatus.textContent = 'Could not clear previous account data. Key unchanged.';
+        keyStatus.textContent = 'Could not clear saved planner data. Key unchanged.';
         return;
       }
       GM_setValue(API_KEY_KEY, candidate);
@@ -3578,7 +3583,7 @@
       keyStatus.textContent = 'API refresh in progress. Try again when complete.';
       return;
     }
-    if (!window.confirm('Clear your API key and locally saved stack history?')) return;
+    if (!window.confirm('Remove your API key and clear locally saved stack data, plans, adjustments and Xanax history?')) return;
     if (!clearAccountData()) {
       keyStatus.textContent = 'Could not clear tracking data. Key retained.';
       return;
