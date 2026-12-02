@@ -44,6 +44,58 @@ test('fixture A retains the selected mixed training objective and exact schedule
   assert.ok(options(selected).every(o => o.differences.regularGain <= 0 || o.plan.recommended.regular.length > 1));
 });
 
+test('next dose risk reflects the eight-hour path rather than strategy labels', () => {
+  const input = fixture();
+  input.warAt = input.now + 51 * HOUR;
+  input.settings.offsetHours = 0;
+  const strategy = { v: 1, trainingTarget: 2, trainingDone: 0,
+    assumption: 'seven', firstStackConsumed: false };
+  const plan = web.selectedStrategyPlan(input, strategy);
+  assert.equal(plan.scenarios.conservative.regular.length, 1);
+  assert.equal(plan.recommended.regular.length, 2);
+  const view = web.adaptivePresentation({ baseline: plan, strategy }, input.snapshot, null, input.now, false);
+  assert.match(view.action, /^Training Xanax at/);
+  assert.ok(view.events.filter(e => e.title === 'Training Xanax').length === 2);
+  assert.ok(!view.warnings.some(w => w.startsWith('Taking this training Xanax')));
+  assert.ok(view.warnings.some(w => w.startsWith('Assumes 7-hour cooldowns')));
+  const shifted = { ...plan, recommended: { ...plan.recommended,
+    regular: [plan.recommended.regular[0] + minute, plan.recommended.regular[1]] } };
+  const shiftedView = web.adaptivePresentation({ baseline: shifted, strategy }, input.snapshot, null, input.now, false);
+  assert.match(shiftedView.action, /^Training Xanax at/);
+  assert.ok(!shiftedView.warnings.some(w => w.startsWith('Taking this training Xanax')));
+
+  const now = plan.recommended.regular[0] + 7 * HOUR;
+  const next = { ...input, now, snapshot: { ...input.snapshot, at: now, cooldown: 0 } };
+  const after = { ...strategy, trainingDone: 1 };
+  const nextPlan = web.selectedStrategyPlan(next, after);
+  const nextView = web.adaptivePresentation({ baseline: nextPlan, strategy: after }, next.snapshot, null, now, false);
+  assert.match(nextView.action, /If future cooldowns are shorter/);
+  assert.ok(nextView.warnings.some(w => /Taking this training Xanax means you need shorter future cooldowns/.test(w)));
+
+  const stackInput = { ...input, now: input.warAt - 14 * HOUR, stackState: 'active' };
+  stackInput.snapshot = { ...input.snapshot, at: stackInput.now, energy: 500, cooldown: 0 };
+  const stackPlan = web.reliabilityPlan(stackInput);
+  const stackView = web.adaptivePresentation({ baseline: stackPlan }, stackInput.snapshot, null, stackInput.now, false);
+  assert.match(stackView.action, /If future cooldowns are shorter/);
+  assert.ok(stackView.warnings.some(w => /Taking this stacking Xanax.*shorter future cooldowns/.test(w)));
+});
+
+test('an overdue training dose becomes risky after the conservative cutoff', () => {
+  const input = fixture();
+  const selected = selectMixed(input);
+  const plan = { ...selected.baseline, deadline: input.now + 40 * HOUR,
+    sleepIntervals: [], currentCooldownClear: input.now - minute,
+    recommended: { ...selected.baseline.recommended, regular: [input.now - minute] } };
+  const atCutoff = web.adaptivePresentation({ baseline: plan, strategy: selected.strategy },
+    input.snapshot, null, input.now, false);
+  assert.doesNotMatch(atCutoff.action, /If the first stacking cooldown/);
+  const overdue = web.adaptivePresentation({ baseline: plan, strategy: selected.strategy },
+    input.snapshot, null, input.now + minute, false);
+  assert.match(overdue.action, /If the first stacking cooldown/);
+  assert.ok(overdue.warnings.some(w => /Taking this training Xanax means you need shorter future cooldowns/.test(w)));
+  assert.equal(overdue.schedule.regular[0], input.now - minute);
+});
+
 test('selected strategy survives storage, missing war and legacy records grant no strategy', () => {
   const input = fixture();
   const selected = selectMixed(input);

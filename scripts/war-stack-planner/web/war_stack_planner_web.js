@@ -1980,7 +1980,7 @@
         warning += ` With 8-hour cooldowns: ${fmt(fallback.ready)}.`;
         if (Number.isFinite(readinessLimit) && fallback.ready > readinessLimit)
           warning += ` Exceeds your readiness limit by ${duration(fallback.ready - readinessLimit)}.`;
-        warning += ' Check the plan after your next Xanax. Later readiness requires approval.';
+        warning += ' Check the plan after your next Xanax.';
       }
       warnings.push(warning);
     }
@@ -2032,10 +2032,22 @@
         plan.currentCooldownClear ?? now);
       const asleepNow = plan.sleepIntervals?.some(i =>
         i.start <= now && now < i.end);
-      const condition = conditional
+      // Test the next dose itself against an eight-hour path, regardless of
+      // which times the reference schedule chose for its training doses.
+      const conservative = plan.scenarios.conservative;
+      const reference = { ...conservative,
+        regular: kind === 'regular' ? [available] : [],
+        stack: conservative.stack };
+      const latestConservative = latestFirstDose(plan, reference);
+      const doseRisk = conditional && available != null &&
+        latestConservative != null && Math.max(now, available) > latestConservative;
+      const condition = doseRisk
         ? schedule.firstStackCooldownHours
           ? 'If the first stacking cooldown is seven hours: '
           : 'If future cooldowns are shorter: ' : '';
+      if (doseRisk) warnings.push(kind === 'regular'
+        ? 'Taking this training Xanax means you need shorter future cooldowns to be ready on time. Check your cooldown after taking it.'
+        : 'Taking this stacking Xanax at the planned time means you need shorter future cooldowns to be ready on time. Check your cooldown after taking it.');
       if (available == null) action = 'On track';
       else if (now < available || asleepNow) action = condition +
         `${kind === 'regular' ? 'Training Xanax' : 'Start stacking'} at ` +
@@ -2056,8 +2068,7 @@
     if (schedule) {
       for (const at of schedule.regular) events.push({
         at: Math.max(at, now, plan.currentCooldownClear ?? now),
-        title: conditional ? 'Training Xanax (shorter cooldown only)'
-          : 'Training Xanax', projected: true });
+        title: 'Training Xanax', projected: true });
       for (const [index, at] of schedule.stack.entries()) {
         events.push({ at: Math.max(at, now, plan.currentCooldownClear ?? now),
           title: plan.stackState === 'pre'
@@ -2215,7 +2226,7 @@
     const m = Math.ceil(ms / MINUTE);
     return [Math.floor(m / 1440) ? `${Math.floor(m / 1440)}d` : '',
       Math.floor((m % 1440) / 60) ? `${Math.floor((m % 1440) / 60)}h` : '',
-      `${m % 60}m`].filter(Boolean).join(' ');
+      m % 60 ? `${m % 60}m` : ''].filter(Boolean).join(' ');
   }
   function row(label, value) {
     return `<div class="lws-row"><span>${esc(label)}</span><strong>${esc(value)}</strong></div>`;
@@ -2921,7 +2932,7 @@
     return `${change.kind}:${change.key ?? ''}:${change.toAt}`;
   }
   function acceptedRow(change, index, warAt, removable, use) {
-    return `<div class="lws-accepted"><span>${esc(adjustmentDescription(change, warAt))}` +
+    return `<div class="lws-accepted"><span>${esc(change.kind === 'wake' ? `${fmt(change.toAt)} alarm` : adjustmentDescription(change, warAt))}` +
       `${use === 'contingency' ? '<small>Recovery contingency only; no dose is scheduled at this alarm. Reassess after the next Xanax, before bedtime.</small>' : ''}` +
       `${removable ? `<small>${change.kind === 'readiness'
         ? 'The original deadline now fits. Agreed combat time stays until Undo.'
@@ -2954,7 +2965,7 @@
               ? 'Less waiting between Xanax' : 'Less time at energy cap';
     const tradeoff = `${benefitTitle} · ${ready > warAt ? 'Delayed readiness' : 'Ready by war start'} · ` +
       (bedtime ? alarms.length ? `${sleep} and later bedtime` : 'Later bedtime' : sleep);
-    const benefit = option.switching && gain <= 0 ? 'Keep your planned training Xanax' : gain > 0 ? `Fit ${gain === 1 ? 'one' : gain} extra training Xanax`
+    const benefit = option.switching && gain <= 0 ? 'Training Xanax: Unchanged' : gain > 0 ? `Fit ${gain === 1 ? 'one' : gain} extra training Xanax`
       : option.differences.feasibleGain ? 'Complete your stack'
         : option.differences.combatGain ? 'Fit another combat Xanax'
           : option.reasons.includes('cooldown_idle_reduced')
@@ -3022,6 +3033,7 @@
       html += '<button type="button" data-act="review-discard">Discard old adjustments</button></div>';
     }
     if (war) html += `<div class="lws-grid">${field('War starts', fmt(war.at))}` +
+      field('War countdown', now >= war.at ? 'War underway' : duration(war.at - now)) +
       (result?.baseline?.deadline !== undefined && result.baseline.deadline !== war.at
         ? field('Ready for war by', fmt(result.baseline.deadline)) : '') + '</div>';
     if (s && cd !== null) html += `<div class="lws-grid">` +
@@ -3109,7 +3121,9 @@
         if (view.schedule && settings.requireFinalCooldown &&
             view.schedule.cooldownClear >= now)
           html += field('Projected drug cooldown clear', fmt(view.schedule.cooldownClear));
-        for (const warning of view.warnings) html += caution(warning);
+        for (const warning of view.warnings) html += warning.startsWith('Assumes ')
+          ? `<div class="lws-warning">${warning.split(/(?<=\.)\s+/).map(esc).join('<br>')}</div>`
+          : caution(warning);
         if (result.strategy?.uncertainTraining) html += caution('Observed Xanax use could not be classified. Confirm training intent or adopt an existing stack if appropriate.') +
           '<button type="button" data-act="confirm-training">Confirm observed doses were training</button>';
         if (result.strategy) html += (result.baseline.strategyFeasible === false
