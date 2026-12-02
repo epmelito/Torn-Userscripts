@@ -56,28 +56,28 @@ test('next dose risk reflects the eight-hour path rather than strategy labels', 
   const view = web.adaptivePresentation({ baseline: plan, strategy }, input.snapshot, null, input.now, false);
   assert.match(view.action, /^Training Xanax at/);
   assert.ok(view.events.filter(e => e.title === 'Training Xanax').length === 2);
-  assert.ok(!view.warnings.some(w => w.startsWith('Taking this training Xanax')));
+  assert.ok(!view.warnings.some(w => w.includes('Taking this training Xanax')));
   assert.ok(view.warnings.some(w => w.startsWith('Assumes 7-hour cooldowns')));
   const shifted = { ...plan, recommended: { ...plan.recommended,
     regular: [plan.recommended.regular[0] + minute, plan.recommended.regular[1]] } };
   const shiftedView = web.adaptivePresentation({ baseline: shifted, strategy }, input.snapshot, null, input.now, false);
   assert.match(shiftedView.action, /^Training Xanax at/);
-  assert.ok(!shiftedView.warnings.some(w => w.startsWith('Taking this training Xanax')));
+  assert.ok(!shiftedView.warnings.some(w => w.includes('Taking this training Xanax')));
 
   const now = plan.recommended.regular[0] + 7 * HOUR;
   const next = { ...input, now, snapshot: { ...input.snapshot, at: now, cooldown: 0 } };
   const after = { ...strategy, trainingDone: 1 };
   const nextPlan = web.selectedStrategyPlan(next, after);
   const nextView = web.adaptivePresentation({ baseline: nextPlan, strategy: after }, next.snapshot, null, now, false);
-  assert.match(nextView.action, /If future cooldowns are shorter/);
-  assert.ok(nextView.warnings.some(w => /Taking this training Xanax means you need shorter future cooldowns/.test(w)));
+  assert.doesNotMatch(nextView.action, /If future cooldowns/);
+  assert.ok(nextView.warnings.some(w => w.startsWith('Assumes ') && w.includes('Taking this training Xanax') && w.includes('Check your cooldown')));
 
   const stackInput = { ...input, now: input.warAt - 14 * HOUR, stackState: 'active' };
   stackInput.snapshot = { ...input.snapshot, at: stackInput.now, energy: 500, cooldown: 0 };
   const stackPlan = web.reliabilityPlan(stackInput);
   const stackView = web.adaptivePresentation({ baseline: stackPlan }, stackInput.snapshot, null, stackInput.now, false);
-  assert.match(stackView.action, /If future cooldowns are shorter/);
-  assert.ok(stackView.warnings.some(w => /Taking this stacking Xanax.*shorter future cooldowns/.test(w)));
+  assert.doesNotMatch(stackView.action, /If future cooldowns/);
+  assert.ok(stackView.warnings.some(w => w.startsWith('Assumes ') && w.includes('Taking this stacking Xanax') && w.includes('Check your cooldown')));
 });
 
 test('an overdue training dose becomes risky after the conservative cutoff', () => {
@@ -89,10 +89,11 @@ test('an overdue training dose becomes risky after the conservative cutoff', () 
   const atCutoff = web.adaptivePresentation({ baseline: plan, strategy: selected.strategy },
     input.snapshot, null, input.now, false);
   assert.doesNotMatch(atCutoff.action, /If the first stacking cooldown/);
+  assert.ok(!atCutoff.warnings.some(w => w.includes('Taking this training Xanax')));
   const overdue = web.adaptivePresentation({ baseline: plan, strategy: selected.strategy },
     input.snapshot, null, input.now + minute, false);
-  assert.match(overdue.action, /If the first stacking cooldown/);
-  assert.ok(overdue.warnings.some(w => /Taking this training Xanax means you need shorter future cooldowns/.test(w)));
+  assert.doesNotMatch(overdue.action, /If the first stacking cooldown/);
+  assert.ok(overdue.warnings.some(w => w.startsWith('Assumes ') && w.includes('Taking this training Xanax') && w.includes('Check your cooldown')));
   assert.equal(overdue.schedule.regular[0], input.now - minute);
 });
 
@@ -124,7 +125,7 @@ test('fixture B offers a shared training action without authorizing later readin
   assert.equal(selected.baseline.deadline, at('2026-11-26T22:00:00'));
   assert.equal(selected.baseline.conditional, true);
   assert.match(web.adaptivePresentation(selected, input.snapshot, null, input.now, false).action,
-    /If future cooldowns are shorter: Training Xanax at Wed 25 Nov, 08:00/);
+    /Training Xanax at Wed 25 Nov, 08:00/);
 });
 
 test('conditional later fallback is unavailable with disabled flexibility or a hard combat time', () => {
@@ -230,8 +231,8 @@ test('fixture C starts at exact cooldown clearance and avoids a mandatory unused
   assert.equal(view.schedule.cooldownClear, at('2026-11-26T22:00:00'));
   assert.equal(result.baseline.scenarios.conservative.ready, at('2026-11-27T00:00:00'));
   assert.equal(result.adjustmentUse[0].status, 'contingency');
-  assert.ok(view.warnings.some(w => /last two cooldowns must total 14 hours or less/.test(w)));
-  assert.match(view.action, /If future cooldowns are shorter/);
+  assert.ok(view.supporting.some(w => /last two cooldowns must total 14 hours or less/.test(w)));
+  assert.doesNotMatch(view.action, /If future cooldowns/);
   // Delaying until 18:00 puts an eight-hour eligibility at sleep start (02:00).
   assert.equal(at('2026-11-25T18:00:00') + 8 * HOUR, at('2026-11-26T02:00:00'));
   assert.ok(clear + 8 * HOUR < at('2026-11-26T02:00:00'));

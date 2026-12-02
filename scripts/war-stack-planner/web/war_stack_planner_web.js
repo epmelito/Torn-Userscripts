@@ -2043,6 +2043,7 @@
       ? mixed ?? (plan.scenarios.midpoint.feasible ? plan.scenarios.midpoint
         : plan.scenarios.favourable) : null);
     const warnings = [];
+    const supporting = [];
     const fallback = plan.fallback ?? plan.scenarios.conservative;
     if (conditional) {
       let warning = schedule?.firstStackCooldownHours
@@ -2060,11 +2061,12 @@
       const at = schedule.stack.at(-2);
       const budget = (plan.deadline - at) / HOUR;
       if (budget < 16 && budget >= 12 && snapshot && schedule.ready !== schedule.energyReady)
-        warnings.push(`If you take ${plan.stackState === 'pre' ? `stacking Xanax #${schedule.stack.length - 1}` : 'your second-to-last stacking Xanax'} at ${short(at)}, your last two cooldowns must total ${Number(budget.toFixed(2))} hours or less to be ready by ${short(plan.deadline)}.`);
+        (schedule.regular.length === 0 && schedule.stack.length === 2 ? warnings : supporting).push(`If you take ${plan.stackState === 'pre' ? `stacking Xanax #${schedule.stack.length - 1}` : 'your second-to-last stacking Xanax'} at ${short(at)}, your last two cooldowns must total ${Number(budget.toFixed(2))} hours or less to be ready by ${short(plan.deadline)}.`);
     }
     if (!ready && plan.classification === 'infeasible_6h') warnings.push(
       'Not enough time to complete your stack, even with 6-hour cooldowns.');
-    if (plan.strategyFeasible === false) warnings.push(
+    if (plan.strategyFeasible === false && (plan.stackState === 'active' ||
+        result.strategy?.recovering || result.strategy?.trainingDone >= result.strategy?.trainingTarget)) warnings.push(
       plan.stackState === 'active' || result.strategy?.recovering
         ? 'Your current stacking plan no longer gets you ready on time. Review your options.'
         : result.strategy?.trainingDone >= result.strategy?.trainingTarget
@@ -2083,7 +2085,7 @@
         : `Take the next planned Xanax by ${fmt(latest)}.`);
     if (result.strategy?.overdose) {
       const { at, cooldownClearAt } = result.strategy.overdose;
-      warnings.push(`Xanax overdose confirmed at ${fmt(at)}.` +
+      (result.strategy.recovering ? supporting : warnings).push(`Xanax overdose confirmed at ${fmt(at)}.` +
         (cooldownClearAt === null ? '' : ` Observed drug cooldown clearance: ${fmt(cooldownClearAt)}.`));
     } else if (tracked?.status === 'disrupted') warnings.push(
       'Possible overdose or unexpected Xanax use. Check your energy and drug cooldown.');
@@ -2095,7 +2097,11 @@
     else if (ready?.status === 'ready_now') action = 'Ready for war';
     else if (ready?.status === 'cooldown_pending') action =
       `Drug cooldown clear at ${fmt(ready.cooldownClearAt)}`;
-    else if (plan.strategyFeasible === false) action = 'Review your options before taking another Xanax.';
+    else if (plan.strategyFeasible === false) action =
+      plan.stackState === 'pre' && !result.strategy?.recovering &&
+          result.strategy?.trainingDone < result.strategy?.trainingTarget
+        ? 'Planned training no longer fits. Review your options before taking another Xanax.'
+        : 'Review your options before taking another Xanax.';
     else if (!schedule) action = 'Not enough time to stack';
     else {
       // A projected dose is still pending until an actual snapshot or log
@@ -2117,23 +2123,20 @@
       const latestConservative = latestFirstDose(plan, reference);
       const doseRisk = conditional && available != null &&
         latestConservative != null && Math.max(now, available) > latestConservative;
-      const condition = doseRisk
-        ? schedule.firstStackCooldownHours
-          ? 'If the first stacking cooldown is seven hours: '
-          : 'If future cooldowns are shorter: ' : '';
-      if (doseRisk) warnings.push(kind === 'regular'
-        ? 'Taking this training Xanax means you need shorter future cooldowns to be ready on time. Check your cooldown after taking it.'
-        : 'Taking this stacking Xanax at the planned time means you need shorter future cooldowns to be ready on time. Check your cooldown after taking it.');
+      if (doseRisk) {
+        warnings[0] +=
+          ` Taking this ${kind === 'regular' ? 'training' : 'stacking'} Xanax at the planned time requires shorter future cooldowns to be ready on time. Check your cooldown after taking it.`;
+      }
       if (available == null) action = 'On track';
-      else if (now < available || asleepNow) action = condition +
+      else if (now < available || asleepNow) action =
         `${kind === 'regular' ? 'Training Xanax' : 'Start stacking'} at ` +
         fmt(available);
       else if (kind === 'regular' && snapshot.energy > 750)
-        action = condition + 'Train to make room for 250 E before taking your Xanax.';
+        action = 'Train to make room for 250 E before taking your Xanax.';
       else if (kind === 'stack' && plan.stackState === 'pre' &&
-          snapshot.energy !== 0) action = condition +
+          snapshot.energy !== 0) action =
             'Train to 0 E before starting your stack';
-      else action = condition + (kind === 'regular'
+      else action = (kind === 'regular'
         ? 'Training Xanax available now' : 'Take Xanax, then refresh API');
     }
     const events = [];
@@ -2197,7 +2200,7 @@
           (plan.currentCooldownClear ?? now) <= now && snapshot.energy <= 750,
         deadline: plan.deadline
       } : null;
-    return { stage, action, warnings, events: merged, schedule,
+    return { stage, action, warnings, supporting, events: merged, schedule,
       conditional, opportunity };
   }
  
@@ -3094,12 +3097,15 @@
     const projection = path => `With ${path.futureCooldownHours}-hour cooldowns: ` +
       `${path.projectedEnergy} E at ${fmt(path.energyReady)}, cooldown clear at ${fmt(path.cooldownClear)}.`;
     return '<div class="lws-suggestion"><strong>Full-stack recovery</strong>' +
-      '<small>Skip remaining training Xanax and start stacking when the plan allows.</small>' +
+      '<small>Complete your stack by skipping remaining training Xanax and starting when the plan allows.</small>' +
+      `<small>Projected readiness: ${esc(fmt(schedule.ready))}.</small>` +
+      (option.changes.length ? '<small><b>Required changes</b></small>' : '') +
+      option.changes.map(c => `<div>${esc(adjustmentDescription(c, warAt))}</div>`).join('') +
+      '<small><b>Reliability</b></small>' +
       `<small>${esc(projection(schedule))}</small>` +
       (plan.conditional ? `<small>${esc(projection(fallback))}</small>` : '') +
       (fallback.ready > limit
         ? `<small>Exceeds your readiness limit by ${esc(duration(fallback.ready - limit))}.</small>` : '') +
-      option.changes.map(c => `<div>${esc(adjustmentDescription(c, warAt))}</div>`).join('') +
       `<div><button type="button" data-act="accept" data-index="${index}">Select recovery strategy</button></div></div>`;
   }
 
@@ -3189,6 +3195,7 @@
         view.action = 'Stack tracking stopped. Train normally.';
         view.schedule = null;
         view.warnings = [];
+        view.supporting = [];
         view.events = view.events.filter(e => !e.projected && !e.sleep);
       }
       if (tracked && !observedLogs.some(r => r.kind === 'use')) {
@@ -3231,7 +3238,10 @@
         for (const warning of view.warnings) html += warning.startsWith('Assumes ')
           ? `<div class="lws-warning">${warning.split(/(?<=\.)\s+/).map(esc).join('<br>')}</div>`
           : caution(warning);
-        if (result.strategy?.uncertainTraining) html += caution(result.strategy.overdose
+        for (const note of view.supporting ?? []) html += `<small class="lws-muted">${esc(note)}</small>`;
+        if (!stopped && result.overdoseRecovery) html +=
+          '<!-- recovery-card -->';
+        if (result.strategy?.uncertainTraining && !result.strategy.recovering) html += caution(result.strategy.overdose
           ? 'Were the earlier successful Xanax doses for training?'
           : 'Were your recent Xanax doses for training or stacking?') +
           '<button type="button" data-act="confirm-training">Confirm training Xanax</button>';
@@ -3307,7 +3317,8 @@
           }
         }
         if (!stopped && result.overdoseRecovery) {
-          html += overdoseRecoveryHtml(result.overdoseRecovery, state.shownSuggestions.length, war.at);
+          html = html.replace('<!-- recovery-card -->',
+            overdoseRecoveryHtml(result.overdoseRecovery, state.shownSuggestions.length, war.at));
           state.shownSuggestions.push(result.overdoseRecovery);
         }
         html += '<div id="lws-actions">';
@@ -3324,6 +3335,8 @@
         html += '</div>';
       } else {
         html += '<strong>Upcoming schedule</strong>';
+        if (!stopped && result.overdoseRecovery) html +=
+          '<small class="lws-muted">Select a recovery strategy in Overview to restore your schedule.</small>';
         if (view.schedule) html += `<small class="lws-muted">Future Xanax times assume ` +
           (view.schedule.firstStackCooldownHours
             ? 'seven hours after the first stacking dose and eight hours after other doses.'

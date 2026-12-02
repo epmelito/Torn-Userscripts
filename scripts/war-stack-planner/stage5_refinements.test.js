@@ -294,9 +294,9 @@ test('conditional warnings combine risks and keep actionable final cooldown timi
   assert.match(view.warnings[0], /Assumes 7-hour cooldowns\. With 8-hour cooldowns: Fri 27 Nov, 01:00\. Exceeds your readiness limit by 3h\./);
   assert.match(view.warnings[0], /Check the plan after your next Xanax\./);
   assert.doesNotMatch(view.warnings[0], /Later readiness requires approval/);
-  assert.ok(view.warnings.includes('If you take stacking Xanax #3 at Thu 07:00, your last two cooldowns must total 14 hours or less to be ready by Thu 21:00.'), view.warnings.join(' | '));
+  assert.ok(view.supporting.includes('If you take stacking Xanax #3 at Thu 07:00, your last two cooldowns must total 14 hours or less to be ready by Thu 21:00.'), view.warnings.join(' | '));
   assert.doesNotMatch(view.warnings.join(' '), /useful recovery|acknowledged assumptions|unavailable periods|saved .*minutes/i);
   result.baseline.stackState = 'active';
   const active = web.adaptivePresentation(result, args.snapshot, null, now, false);
-  assert.ok(active.warnings.some(w => w.startsWith('If you take your second-to-last stacking Xanax')));
+  assert.ok(active.supporting.some(w => w.startsWith('If you take your second-to-last stacking Xanax')));
 });

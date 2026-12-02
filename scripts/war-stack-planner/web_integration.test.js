@@ -174,7 +174,8 @@ test('authorized presentation separates preparation, conditional doses and readi
   const conditional = web.adaptivePresentation(shorterResult,
     shorter.snapshot, null, shorter.now, false);
   assert.equal(conditional.conditional, true);
-  assert.match(conditional.action, /shorter|Train to 0 E/i);
+  assert.ok(conditional.warnings.some(w => w.startsWith('Assumes ')));
+  assert.doesNotMatch(conditional.action, /^If /);
   assert.equal(conditional.events.some(e => /Stacking Xanax.*shorter cooldown only/.test(e.title)), false);
   assert.ok(conditional.events.some(e => /Drug cooldown clear/.test(e.title) && e.projected));
   const impossible = make(at('2026-11-25T04:00:00+01:00'),
@@ -837,7 +838,7 @@ test('mixed readiness suggestion needs acceptance and survives reload', async ()
   await reloaded.flush();
   assert.match(reloaded.content(), /Ready for war by/);
   assert.match(reloaded.content(),
-    /If the first stacking cooldown is seven hours: Training Xanax available now/);
+    /Training Xanax available now/);
 });
 
 test('reloading an armed mixed stack and observing the first dose consumes its allowance', async () => {
@@ -1070,6 +1071,12 @@ test('December overdose offers a full-stack recovery and saves it only with cons
   assert.doesNotMatch(browser.content(), /Sun 6 Dec, 08:00/);
   assert.equal(saved().accepted.some(c => c.kind === 'readiness'), false);
 
+  assert.doesNotMatch(browser.content(), /Select a recovery strategy in Overview to restore your schedule/);
+  assert.match(browser.content(), /Full-stack recovery[\s\S]*Projected readiness:[\s\S]*Reliability/);
+  assert.ok(browser.content().indexOf('Full-stack recovery') < browser.content().indexOf('Accepted adjustments'));
+  browser.nodes.get('#lws-schedule').emit('click');
+  assert.match(browser.content(), /Select a recovery strategy in Overview to restore your schedule/);
+  browser.nodes.get('#lws-overview').emit('click');
   const before = browser.store.get(key);
   browser.sandbox.window.confirm = message => {
     assert.match(message, /remaining training Xanax/);
@@ -1080,6 +1087,9 @@ test('December overdose offers a full-stack recovery and saves it only with cons
   browser.sandbox.window.confirm = () => true;
   chooseRendered(browser, 'Full-stack recovery');
   assert.match(browser.content(), /Selected strategy: Full-stack recovery/);
+  assert.doesNotMatch(browser.content(), /Confirm training Xanax|Were the earlier successful/);
+  assert.match(browser.content(), /<small class="lws-muted">Xanax overdose confirmed/);
+  assert.equal(saved().strategy.unclassifiedUses, 1);
   assert.match(browser.content(), /Start stacking at Thu 3 Dec, 14:55:06/);
   assert.doesNotMatch(browser.content(), /without affecting your current plan/);
   assert.deepEqual(saved().accepted, JSON.parse(before).accepted);
@@ -1196,7 +1206,7 @@ test('mixed strategy Undo previews the lost objective; X preserves strategy and 
   const state = JSON.parse(browser.store.get('likidy-warstack-web-adjustments-v1'));
   assert.equal(state.accepted.length, 1);
   assert.equal(state.accepted[0].key, '2026-11-26');
-  assert.match(browser.content(), /planned training no longer fits/);
+  assert.match(browser.content(), /Planned training no longer fits/);
 });
 
 test('conditional strategy selection discloses fallback, adds no combat commitment, and switches atomically', async () => {
@@ -1212,7 +1222,7 @@ test('conditional strategy selection discloses fallback, adds no combat commitme
   const state = JSON.parse(browser.store.get('likidy-warstack-web-adjustments-v1'));
   assert.equal(state.accepted.length, 0);
   assert.equal(state.strategy.assumption, 'seven');
-  assert.match(browser.content(), /If future cooldowns are shorter: Training Xanax at Wed 25 Nov, 08:00/);
+  assert.match(browser.content(), /Training Xanax at Wed 25 Nov, 08:00/);
   assert.match(browser.content(), /Thu 26 Nov, 22:00/);
   assert.match(browser.content(), /Check the plan after your next Xanax/);
   assert.doesNotMatch(browser.content(), /Later readiness requires approval/);
@@ -1346,7 +1356,7 @@ test('review runtime: recovery projection is visible but cannot authorize tracki
   browser.setNow(now);
   browser.setApi({ energy: 0, cooldown: 0 });
   await browser.refresh();
-  assert.match(browser.content(), /planned training no longer fits/);
+  assert.match(browser.content(), /Planned training no longer fits/);
   assert.match(browser.content(), /Review your options before taking another Xanax/);
   assert.match(browser.content(), /Possible recovery plan \(not selected\)/);
   assert.doesNotMatch(browser.content(), /data-act="start"/);
