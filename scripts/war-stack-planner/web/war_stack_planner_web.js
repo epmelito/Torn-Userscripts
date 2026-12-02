@@ -1069,6 +1069,10 @@
         value.strategy.trainingDone > value.strategy.trainingTarget ||
         !Number.isFinite(value.strategy.selectedAt) ||
         typeof value.strategy.firstStackConsumed !== 'boolean' ||
+         value.strategy.recovering !== undefined && typeof value.strategy.recovering !== 'boolean' ||
+         value.strategy.overdose && (!Number.isFinite(value.strategy.overdose.at) ||
+           value.strategy.overdose.cooldownClearAt !== null &&
+             !Number.isFinite(value.strategy.overdose.cooldownClearAt)) ||
         value.strategy.unclassifiedUses !== undefined &&
           (!Number.isInteger(value.strategy.unclassifiedUses) || value.strategy.unclassifiedUses < 0 ||
             value.strategy.unclassifiedUses > value.strategy.trainingTarget - value.strategy.trainingDone) ||
@@ -1139,7 +1143,8 @@
 
   // Intent is persisted; future timestamps are always recalculated from observations.
   function selectedStrategyPlan(input, strategy) {
-    const trainingClosed = input.stackState === 'active' || strategy.firstStackConsumed;
+    const trainingClosed = input.stackState === 'active' || strategy.firstStackConsumed ||
+      strategy.recovering;
     const pending = trainingClosed ? 0 :
       Math.max(0, strategy.trainingTarget - strategy.trainingDone);
     const source = { ...input, regularLimit: pending };
@@ -1157,7 +1162,8 @@
         : reference.scenarios.favourable?.feasible ? reference.scenarios.favourable : null);
     const conditional = !!schedule && (schedule.futureCooldownHours < 8 ||
       !!schedule.firstStackCooldownHours);
-    const fallback = reliabilityPlan({ ...source, minimumRegular: pending }).scenarios.conservative;
+    const fallback = pending ? reliabilityPlan({ ...source, minimumRegular: pending }).scenarios.conservative
+      : reference.scenarios.conservative;
     return { ...reference, reference, fallback, recommended: schedule,
       strategyFeasible: fulfilled, conditional,
       classification: fulfilled ? conditional ? 'selected_conditional' : 'feasible_8h'
@@ -1171,7 +1177,17 @@
     const prior = strategy.observation;
     const fresh = input.snapshot;
     if (!validSnapshot(fresh)) return next;
-    const logged = prior && input.observedHistory?.doses?.filter(d =>
+    const history = input.observedHistory?.doses ?? [];
+    const overdose = input.stackState === 'pre'
+      ? input.observedOverdoses?.reduce((latest, log) =>
+        log.at > strategy.selectedAt && log.at <= fresh.at &&
+        log.at > (latest?.at ?? strategy.overdose?.at ?? -Infinity) ? log : latest, null)
+      : null;
+    if (overdose) next.overdose = { at: overdose.at,
+      cooldownClearAt: fresh.cooldown > 0 && !history.some(d =>
+        d.at > overdose.at && d.at <= fresh.at)
+        ? fresh.at + fresh.cooldown * 1000 : null };
+    const logged = prior && history.filter(d =>
       typeof d === 'object' && ['use', 'regular'].includes(d.kind) &&
       d.at > (prior.latestUseAt ?? -Infinity) && d.at <= fresh.at) || [];
     const verifiedTrainingLog = logged.length === 1 && prior.kind === 'regular' &&
@@ -1180,9 +1196,14 @@
     // training window. A later sample alone cannot establish the use time.
     const recentTrainingWindow = logged.length === 0 && prior?.kind === 'regular' &&
       fresh.at - prior.at <= FRESH_MS && prior.at >= prior.due && fresh.at < prior.stackAt;
-    const newUses = prior && fresh.at > prior.at && fresh.overdoses === prior.overdoses &&
-      fresh.xanax > prior.xanax ? fresh.xanax - prior.xanax : 0;
-    if (newUses && input.stackState !== 'active' && !strategy.firstStackConsumed &&
+    const increase = prior && fresh.at > prior.at ? Math.max(0, fresh.xanax - prior.xanax) : 0;
+    // A counter interval with an overdose can also contain successful doses.
+    // Only the success logs identify those doses independently of the overdose.
+    const overdoseInInterval = next.overdose?.at > prior?.at;
+    const newUses = overdoseInInterval || fresh.overdoses > prior?.overdoses
+      ? Math.min(increase, logged.filter(d => d.at > prior.at).length)
+      : fresh.overdoses === prior?.overdoses ? increase : 0;
+    if (newUses && input.stackState !== 'active' && !strategy.firstStackConsumed && !strategy.recovering &&
         next.trainingDone < next.trainingTarget) {
       if (newUses === 1 && !strategy.uncertainTraining &&
           (verifiedTrainingLog || recentTrainingWindow)) {
@@ -1198,6 +1219,32 @@
     }
     if (input.stackState === 'active') next.firstStackConsumed = true;
     return next;
+  }
+
+  function overdoseRecoveryOption(input, strategy, selected) {
+    if (!strategy?.overdose || strategy.recovering || input.stackState !== 'pre') return null;
+    selected ??= selectedStrategyPlan(input, strategy);
+    if (selected.strategyFeasible || !selected.scenarios) return null;
+    const recovery = { ...strategy, recovering: true, assumption: 'seven' };
+    let plan = selectedStrategyPlan(input, recovery);
+    const changes = [];
+    if (!plan.strategyFeasible) {
+      const { readinessSuggestionsEnabled = true, maxReadinessDelayMinutes = 120 } =
+        input.optimizationPreferences ?? {};
+      const originalAt = input.warAt + input.settings.offsetHours * HOUR;
+      const requiredAt = plan.scenarios.midpoint.ready + (input.settings.requireFinalCooldown ? 0 : 1);
+      const toAt = originalAt + Math.ceil((requiredAt - originalAt) / MINUTE) * MINUTE;
+      if (!readinessSuggestionsEnabled || toAt <= plan.deadline || toAt <= input.now ||
+          toAt > originalAt + maxReadinessDelayMinutes * MINUTE) return null;
+      changes.push({ kind: 'readiness', key: null, field: 'deadline', originalAt, fromAt: plan.deadline,
+        toAt, minutesFromOriginal: (toAt - originalAt) / MINUTE,
+        additionalMinutes: (toAt - plan.deadline) / MINUTE });
+      plan = selectedStrategyPlan({ ...input, effectiveConstraints: {
+        ...input.effectiveConstraints, deadline: toAt } }, recovery);
+      if (!plan.strategyFeasible) return null;
+    }
+    return { recoveryFor: strategy.overdose.at, changes, plan,
+      assumption: plan.conditional ? 'seven' : 'eight' };
   }
 
   function adjustmentLifecycle({ input, war, state = emptyAdjustmentState(),
@@ -1366,18 +1413,34 @@
       d.at <= now && now - d.at <= 21 * 24 * HOUR).slice(-20);
     if (current.strategy) current.strategy = reconcileStrategy(current.strategy, input);
     const original = { ...input, effectiveConstraints: effective(current.accepted) };
-    const searchInput = current.strategy ? { ...input, effectiveConstraints: {
-      ...(original.effectiveConstraints.deadline !== undefined
-        ? { deadline: original.effectiveConstraints.deadline } : {}) } } : original;
+    const recovering = !!current.strategy?.recovering;
+    const search = constraints => current.strategy ? { ...input,
+      ...(current.strategy.recovering ? { regularLimit: 0 } : {}),
+      effectiveConstraints: constraints.deadline === undefined ? {} : { deadline: constraints.deadline }
+    } : { ...input, effectiveConstraints: constraints };
     let evaluated;
-    try { evaluated = evaluateAlternatives(searchInput); }
+    try { evaluated = evaluateAlternatives(search(original.effectiveConstraints)); }
     catch (error) {
       return { state: current, effectiveConstraints: original.effectiveConstraints,
         accepted: current.accepted, suggestions: { primary: null, others: [] },
         baseline: null, events, reasons: ['invalid_observation'] };
     }
     const wanted = action?.suggestion;
-    if (action?.type === 'accept') {
+    if (action?.type === 'accept' && wanted?.recoveryFor !== undefined) {
+      const fresh = overdoseRecoveryOption(original, current.strategy);
+      if (!fresh || wanted.scopeKey !== JSON.stringify(scope) ||
+          wanted.recoveryFor !== fresh.recoveryFor || wanted.assumption !== fresh.assumption ||
+          JSON.stringify(wanted.changes) !== JSON.stringify(fresh.changes)) {
+        reasons.push('stale_suggestion');
+      } else {
+        for (const change of fresh.changes) {
+          current.accepted = current.accepted.filter(c => c.kind !== 'readiness');
+          current.accepted.push({ ...change, acceptedAt: now });
+        }
+        current.strategy = { ...current.strategy, recovering: true, assumption: fresh.assumption };
+        events.push({ kind: 'accepted', changes: fresh.changes });
+      }
+    } else if (action?.type === 'accept') {
       const already = wanted?.changes?.every(c => current.accepted.some(a =>
         a.kind === c.kind && a.key === c.key && a.toAt === c.toAt));
       if (already && wanted.changes.length && current.strategy?.assumption === (wanted.assumption ?? 'eight')) reasons.push('already_accepted');
@@ -1407,11 +1470,13 @@
           current.accepted = accepted.slice(-32);
           current.strategy = { v: 1, assumption: fresh.assumption ?? 'eight',
             selectedAt: now, trainingTarget: current.strategy &&
-              (input.stackState === 'active' || current.strategy.firstStackConsumed)
+              (input.stackState === 'active' || current.strategy.firstStackConsumed || current.strategy.recovering)
               ? current.strategy.trainingTarget
               : (current.strategy?.trainingDone ?? 0) + fresh.plan.recommended.regular.length,
             trainingDone: current.strategy?.trainingDone ?? 0,
-            firstStackConsumed: current.strategy?.firstStackConsumed || input.stackState === 'active' };
+            firstStackConsumed: current.strategy?.firstStackConsumed || input.stackState === 'active',
+            ...(current.strategy?.overdose ? { overdose: current.strategy.overdose } : {}),
+            ...(current.strategy?.recovering ? { recovering: true } : {}) };
           current.scope = scope;
           events.push({ kind: 'accepted', changes: fresh.changes });
         }
@@ -1451,15 +1516,15 @@
     const finalInput = { ...input, effectiveConstraints: authorized };
     let finalEvaluation;
     try {
-      finalEvaluation = JSON.stringify(authorized) ===
+      finalEvaluation = recovering === !!current.strategy?.recovering && JSON.stringify(authorized) ===
         JSON.stringify(original.effectiveConstraints)
-        ? evaluated : evaluateAlternatives(current.strategy ? { ...input,
-          effectiveConstraints: authorized.deadline === undefined ? {} : { deadline: authorized.deadline } } : finalInput);
+        ? evaluated : evaluateAlternatives(search(authorized));
     }
     catch (_) { reasons.push('invalid_authorized_constraints'); }
     const reference = finalEvaluation ? reliabilityPlan(finalInput) : null;
     const selected = current.strategy && reference
       ? selectedStrategyPlan(finalInput, current.strategy) : reference;
+    const overdoseRecovery = selected && overdoseRecoveryOption(finalInput, current.strategy, selected);
     // Clock-only replanning must not rewrite the intent attached to an API
     // observation immediately before its next observed counter increase.
     if (current.strategy && selected && (!current.strategy.observation ||
@@ -1488,7 +1553,9 @@
     });
     const removable = [];
     if (selected?.recommended) {
-      const reference = reliabilityPlan({ ...input, effectiveConstraints: {} });
+      const reference = current.strategy?.recovering
+        ? selectedStrategyPlan({ ...input, effectiveConstraints: {} }, current.strategy)
+        : reliabilityPlan({ ...input, effectiveConstraints: {} });
       const full = selected;
       const baseRegular = reference.recommended?.regular.length ?? 0;
       const fullGain = full.recommended.regular.length - baseRegular;
@@ -1589,7 +1656,7 @@
       if (!current.strategy || !selected?.recommended) return true;
       const next = option.plan.recommended;
       const full = selected.recommended;
-      const pending = input.stackState === 'active' || current.strategy.firstStackConsumed
+      const pending = input.stackState === 'active' || current.strategy.firstStackConsumed || current.strategy.recovering
         ? 0 : Math.max(0, current.strategy.trainingTarget - current.strategy.trainingDone);
       if (!next || next.regular.length < pending) return false;
       const sleepCount = current.accepted.filter(c => c.kind !== 'readiness').length;
@@ -1625,6 +1692,8 @@
       mixedSuggestions: { primary: shownMixed[0] ?? null,
         others: shownMixed.slice(1, 4) },
       baseline: selected, reference, strategy: current.strategy ?? null,
+      overdoseRecovery: overdoseRecovery ? { ...overdoseRecovery,
+        scopeKey: JSON.stringify(scope) } : null,
       mixed: current.strategy ? null : finalEvaluation?.mixed ?? null,
       currentReadiness: finalEvaluation?.currentReadiness ?? null,
       observations, removable, adjustmentUse, recovery, events, reasons };
@@ -1965,9 +2034,12 @@
       schedule: null, conditional: false
     };
     const mixed = result.mixed?.recommended ?? null;
-    const conditional = !ready && (plan.conditional || !plan.recommended &&
+    const failedAfterOverdose = plan.stackState === 'pre' &&
+      result.strategy?.overdose && !result.strategy.recovering &&
+      plan.strategyFeasible === false;
+    const conditional = !failedAfterOverdose && !ready && (plan.conditional || !plan.recommended &&
       (!!mixed || plan.classification === 'shorter_cooldown_only'));
-    const schedule = ready ? null : plan.recommended ?? (conditional
+    const schedule = ready || failedAfterOverdose ? null : plan.recommended ?? (conditional
       ? mixed ?? (plan.scenarios.midpoint.feasible ? plan.scenarios.midpoint
         : plan.scenarios.favourable) : null);
     const warnings = [];
@@ -1993,7 +2065,7 @@
     if (!ready && plan.classification === 'infeasible_6h') warnings.push(
       'Not enough time to complete your stack, even with 6-hour cooldowns.');
     if (plan.strategyFeasible === false) warnings.push(
-      plan.stackState === 'active'
+      plan.stackState === 'active' || result.strategy?.recovering
         ? 'Your current stacking plan no longer gets you ready on time. Review your options.'
         : result.strategy?.trainingDone >= result.strategy?.trainingTarget
         ? 'Training is complete, but you can no longer be ready on time with the planned cooldowns. Review your options.'
@@ -2009,7 +2081,11 @@
             ? 'Train to 0 E and take the planned Xanax now.'
             : 'Take the next planned Xanax now to keep this schedule.'
         : `Take the next planned Xanax by ${fmt(latest)}.`);
-    if (tracked?.status === 'disrupted') warnings.push(
+    if (result.strategy?.overdose) {
+      const { at, cooldownClearAt } = result.strategy.overdose;
+      warnings.push(`Xanax overdose confirmed at ${fmt(at)}.` +
+        (cooldownClearAt === null ? '' : ` Observed drug cooldown clearance: ${fmt(cooldownClearAt)}.`));
+    } else if (tracked?.status === 'disrupted') warnings.push(
       'Possible overdose or unexpected Xanax use. Check your energy and drug cooldown.');
     const stage = ready?.status === 'ready_now' ? 'READY FOR WAR'
       : ready?.status === 'cooldown_pending' ? 'FINAL COOLDOWN'
@@ -2063,7 +2139,7 @@
     const events = [];
     for (const log of observedLogs) if (log.kind === 'use' || log.kind === 'od') {
       events.push({ at: log.at, title: log.kind === 'use'
-        ? 'Xanax use logged' : 'Overdose logged', observed: true });
+        ? 'Xanax use logged' : 'Overdose logged', observed: true, overdose: log.kind === 'od' });
     }
     if (schedule) {
       for (const at of schedule.regular) events.push({
@@ -2424,8 +2500,6 @@
     }
     const fresh = snapshotFrom(values[0], values[1], values[2], at);
     if (fresh) {
-      state.snapshot = fresh;
-      state.updatedAt = at;
       state.trackerStale = false;
  
       const regressed = !!observation &&
@@ -2473,8 +2547,9 @@
           // even if its actual cooldown will miss the selected deadline.
           const selectedStackIntent = adjustmentState.scope?.at === war?.at &&
             (adjustmentState.scope.id ?? null) === (war?.id == null ? null : String(war.id)) &&
-            adjustmentState.strategy && !adjustmentState.strategy.uncertainTraining &&
-            adjustmentState.strategy.trainingDone >= adjustmentState.strategy.trainingTarget;
+            adjustmentState.strategy && (adjustmentState.strategy.recovering ||
+              !adjustmentState.strategy.uncertainTraining &&
+              adjustmentState.strategy.trainingDone >= adjustmentState.strategy.trainingTarget);
           const stackDoseExpected = priorPlan?.warAt === war?.at &&
             priorPlan.next?.kind === 'stack' && priorPlan.next.at <= fresh.at ||
             selectedStackIntent;
@@ -2527,6 +2602,11 @@
       }
     } catch (_) {
       state.logError = 'Precise log times temporarily unavailable; counter tracking remains active.';
+    }
+    // Reconcile strategy counters against the logs fetched for this snapshot.
+    if (fresh) {
+      state.snapshot = fresh;
+      state.updatedAt = at;
     }
     state.busy = false;
     render();
@@ -2630,6 +2710,8 @@
     .lws-event.sleep{border-left-color:#655573}
     .lws-event.near{border-left-color:#fbbf24}
     .lws-event.observed{border-left-color:#4ade80}
+    .lws-event.overdose{border-left-color:#f87171;color:#fca5a5}
+    .lws-event.overdose .lws-event-when{color:inherit}
     #lws-actions{display:flex;flex-wrap:wrap;gap:8px;min-width:0}
     #lws-actions button{flex:1 1 120px;min-width:0}
     #lws-actions .danger{border-color:#b56c6c}
@@ -2820,11 +2902,12 @@
 
   function currentPlannerInput(now, war, tracked) {
     const logs = validLogCache(drugLogs) ? drugLogs.records.filter(r =>
-      r.kind === 'use' && r.at <= now).map(r => ({ at: r.at, kind: 'use' })) : [];
+      r.at <= now) : [];
     return { now, warAt: war.at, settings, snapshot: state.snapshot,
       stackState: tracked && tracked.status !== 'armed' ? 'active' : 'pre',
+      observedOverdoses: logs.filter(r => r.kind === 'od'),
       observedHistory: { status: validLogCache(drugLogs) ? 'partial' : 'unknown',
-        doses: logs }, optimizationPreferences };
+        doses: logs.filter(r => r.kind === 'use') }, optimizationPreferences };
   }
 
   function runPlanner(action = null) {
@@ -3002,6 +3085,24 @@
       `<button type="button" data-act="dismiss" data-index="${index}">Dismiss</button></div></div>`;
   }
 
+  function overdoseRecoveryHtml(option, index, warAt) {
+    const { plan } = option;
+    const schedule = plan.recommended;
+    const fallback = plan.fallback;
+    const limit = warAt + settings.offsetHours * HOUR +
+      optimizationPreferences.maxReadinessDelayMinutes * MINUTE;
+    const projection = path => `With ${path.futureCooldownHours}-hour cooldowns: ` +
+      `${path.projectedEnergy} E at ${fmt(path.energyReady)}, cooldown clear at ${fmt(path.cooldownClear)}.`;
+    return '<div class="lws-suggestion"><strong>Full-stack recovery</strong>' +
+      '<small>Skip remaining training Xanax and start stacking when the plan allows.</small>' +
+      `<small>${esc(projection(schedule))}</small>` +
+      (plan.conditional ? `<small>${esc(projection(fallback))}</small>` : '') +
+      (fallback.ready > limit
+        ? `<small>Exceeds your readiness limit by ${esc(duration(fallback.ready - limit))}.</small>` : '') +
+      option.changes.map(c => `<div>${esc(adjustmentDescription(c, warAt))}</div>`).join('') +
+      `<div><button type="button" data-act="accept" data-index="${index}">Select recovery strategy</button></div></div>`;
+  }
+
   let alternativesOpen = false;
   function renderAdaptive() {
     const now = Date.now();
@@ -3046,7 +3147,8 @@
       field('Drug cooldown', duration(cd * 1000)) + '</div>';
     const observedLogs = validLogCache(drugLogs)
       ? drugLogs.records.filter(r => r.at <= now &&
-        r.at >= (tracked?.startedAt ?? now - 96 * HOUR)) : [];
+        (r.at >= (tracked?.startedAt ?? now - 96 * HOUR) ||
+          r.kind === 'od' && r.at === result?.strategy?.overdose?.at)) : [];
     const view = result?.baseline && s
       ? adaptivePresentation(result, s, tracked, now, stale, observedLogs,
         war.at + settings.offsetHours * HOUR +
@@ -3129,15 +3231,20 @@
         for (const warning of view.warnings) html += warning.startsWith('Assumes ')
           ? `<div class="lws-warning">${warning.split(/(?<=\.)\s+/).map(esc).join('<br>')}</div>`
           : caution(warning);
-        if (result.strategy?.uncertainTraining) html += caution('Were your recent Xanax doses for training or stacking?') +
+        if (result.strategy?.uncertainTraining) html += caution(result.strategy.overdose
+          ? 'Were the earlier successful Xanax doses for training?'
+          : 'Were your recent Xanax doses for training or stacking?') +
           '<button type="button" data-act="confirm-training">Confirm training Xanax</button>';
-        if (result.strategy) html += (result.baseline.strategyFeasible === false
-          ? '<small>Possible recovery plan (not selected): ' : '<small>Selected strategy: ') +
-          (view.schedule?.firstStackCooldownHours ? 'Assumes a 7-hour first stacking cooldown and 8-hour cooldowns otherwise'
-            : view.schedule?.futureCooldownHours < 8 ? `Assumes ${view.schedule.futureCooldownHours}-hour cooldowns` : 'Fits with 8-hour cooldowns') +
-          (result.baseline.stackState === 'active' || result.strategy.firstStackConsumed
-            ? `. Training doses used: ${result.strategy.trainingDone} / ${result.strategy.trainingTarget}; training ended.`
-            : '. Training doses remaining: ' + Math.max(0, result.strategy.trainingTarget - result.strategy.trainingDone)) + '</small>';
+        if (result.strategy?.recovering) html += '<small>Selected strategy: Full-stack recovery. Training ended.</small>';
+        else if (result.strategy && !(result.baseline.stackState === 'pre' &&
+            result.strategy.overdose && result.baseline.strategyFeasible === false))
+          html += (result.baseline.strategyFeasible === false
+            ? '<small>Possible recovery plan (not selected): ' : '<small>Selected strategy: ') +
+            (view.schedule?.firstStackCooldownHours ? 'Assumes a 7-hour first stacking cooldown and 8-hour cooldowns otherwise'
+              : view.schedule?.futureCooldownHours < 8 ? `Assumes ${view.schedule.futureCooldownHours}-hour cooldowns` : 'Fits with 8-hour cooldowns') +
+            (result.baseline.stackState === 'active' || result.strategy.firstStackConsumed
+              ? `. Training doses used: ${result.strategy.trainingDone} / ${result.strategy.trainingTarget}; training ended.`
+              : '. Training doses remaining: ' + Math.max(0, result.strategy.trainingTarget - result.strategy.trainingDone)) + '</small>';
         if (view.opportunity && !stopped) html +=
           `<div class="lws-suggestion"><strong>${view.opportunity.committed
             ? 'Training Xanax available now' : 'An extra training Xanax may fit'}</strong>` +
@@ -3199,6 +3306,10 @@
               suggestionHtml(o, i + 1, war.at)).join('') + '</details>';
           }
         }
+        if (!stopped && result.overdoseRecovery) {
+          html += overdoseRecoveryHtml(result.overdoseRecovery, state.shownSuggestions.length, war.at);
+          state.shownSuggestions.push(result.overdoseRecovery);
+        }
         html += '<div id="lws-actions">';
         if (tracked) html += '<button type="button" class="danger" data-act="end">Stop tracking</button>';
         else if (!stale && now < war.at && s.energy === 0 && cd === 0 &&
@@ -3232,7 +3343,7 @@
         if (history.length) html += `<details data-history${historyOpen ? ' open' : ''}>` +
           `<summary>Xanax history (${history.length})</summary>` +
           history.map(e => eventHtml(e.title, e.detail ?? '',
-            e.at % MINUTE ? precise(e.at) : fmt(e.at), 'observed')).join('') +
+            e.at % MINUTE ? precise(e.at) : fmt(e.at), e.overdose ? 'observed overdose' : 'observed')).join('') +
           '</details>';
       }
     }
@@ -3269,7 +3380,11 @@
       if (action === 'accept' || action === 'dismiss') {
         const suggestion = state.shownSuggestions?.[index];
         if (suggestion) {
-          if (action === 'accept' && state.planning?.accepted.length) {
+          if (action === 'accept' && suggestion.recoveryFor !== undefined) {
+            const combat = suggestion.changes.find(c => c.kind === 'readiness');
+            if (!window.confirm('Skip remaining training Xanax and select full-stack recovery?' +
+                (combat ? ` Start fighting at ${fmt(combat.toAt)}?` : ''))) return;
+          } else if (action === 'accept' && state.planning?.accepted.length) {
             const old = state.planning.accepted;
             const retained = old.filter(c => {
               const replacement = suggestion.changes.find(n => n.kind === c.kind && n.key === c.key);

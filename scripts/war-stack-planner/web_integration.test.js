@@ -1023,6 +1023,121 @@ test('December multi-day choices render conditional alarms and preserve combat t
   assert.doesNotMatch(browser.content(), /Later readiness requires approval/);
 });
 
+test('December overdose offers a full-stack recovery and saves it only with consent', async () => {
+  const warAt = at('2026-12-04T21:00:00+01:00');
+  const morning = at('2026-12-02T07:13:00+01:00');
+  const now = at('2026-12-02T15:06:00+01:00');
+  const clearance = at('2026-12-03T14:55:06+01:00');
+  const use = { id: 'morning-use', details: { id: 2290 }, timestamp: (morning - 10000) / 1000 };
+  const overdose = { id: 'afternoon-od', details: { id: 2291 }, timestamp: (now - 175000) / 1000 };
+  const key = 'likidy-warstack-web-adjustments-v1';
+  const browser = browserFixture({ now: at('2026-12-01T22:34:00+01:00'), warAt,
+    energy: 30, cooldown: 353 * 60,
+    store: { 'likidy-warstack-web-api-key-v1': '1234567890abcdef',
+      'likidy-warstack-web-settings-v1': JSON.stringify({ targetEnergy: 1000,
+        offsetHours: 0, sleepEnabled: true, requireFinalCooldown: true,
+        sleepStart: '02:00', sleepEnd: '08:00', manualWar: '' }),
+      'likidy-warstack-web-optimization-v1': JSON.stringify({
+        maxLaterBedtimeMinutes: 60, maxEarlierWakeMinutes: 120,
+        maxReadinessDelayMinutes: 60 }) } });
+  const saved = () => JSON.parse(browser.store.get(key));
+  await browser.flush();
+  chooseRendered(browser, 'War-day alarm');
+  assert.equal(saved().strategy.trainingTarget, 4);
+  assert.equal(saved().strategy.assumption, 'seven');
+  assert.equal(saved().strategy.observation.due, at('2026-12-02T08:00:00+01:00'));
+  const initialStore = Object.fromEntries(browser.store);
+  browser.setNow(morning);
+  browser.setApi({ xanax: 1, energy: 280, cooldown: 7 * 3600, logs: [use] });
+  await browser.refresh();
+  assert.match(browser.content(), /Confirm training Xanax/);
+  assert.doesNotMatch(browser.content(), /Xanax overdose confirmed/);
+  assert.equal(saved().strategy.unclassifiedUses, 1);
+  assert.equal(saved().strategy.trainingDone, 0);
+
+  const postOverdose = { now, warAt, energy: 0, cooldown: (clearance - now) / 1000,
+    xanax: 2, overdoses: 1, logs: [use, overdose] };
+  browser.setNow(now);
+  browser.setApi(postOverdose);
+  await browser.refresh();
+  assert.equal(saved().strategy.unclassifiedUses, 1);
+  assert.equal(saved().strategy.recovering, undefined);
+  assert.match(browser.content(), /Xanax overdose confirmed at Wed 2 Dec, 15:03:05/);
+  assert.match(browser.content(), /Thu 3 Dec, 14:55:06/);
+  assert.match(browser.content(), /With 7-hour cooldowns: 1000 E at Fri 4 Dec, 14:00, cooldown clear at Fri 4 Dec, 21:00/);
+  assert.match(browser.content(), /With 8-hour cooldowns: 1000 E at Fri 4 Dec, 15:00, cooldown clear at Fri 4 Dec, 23:00/);
+  assert.match(browser.content(), /Exceeds your readiness limit by 1h/);
+  assert.doesNotMatch(browser.content(), /Sun 6 Dec, 08:00/);
+  assert.equal(saved().accepted.some(c => c.kind === 'readiness'), false);
+
+  const before = browser.store.get(key);
+  browser.sandbox.window.confirm = message => {
+    assert.match(message, /remaining training Xanax/);
+    return false;
+  };
+  chooseRendered(browser, 'Full-stack recovery');
+  assert.equal(browser.store.get(key), before);
+  browser.sandbox.window.confirm = () => true;
+  chooseRendered(browser, 'Full-stack recovery');
+  assert.match(browser.content(), /Selected strategy: Full-stack recovery/);
+  assert.match(browser.content(), /Start stacking at Thu 3 Dec, 14:55:06/);
+  assert.doesNotMatch(browser.content(), /without affecting your current plan/);
+  assert.deepEqual(saved().accepted, JSON.parse(before).accepted);
+
+  const reload = browserFixture({ ...postOverdose, store: Object.fromEntries(browser.store) });
+  await reload.flush();
+  await reload.refresh();
+  assert.equal(reload.store.get(key), browser.store.get(key));
+  assert.equal(reload.writes.filter(written => written === key).length, 0);
+  assert.match(reload.content(), /Selected strategy: Full-stack recovery/);
+  assert.match(reload.content(), /With 8-hour cooldowns: Fri 4 Dec, 23:00/);
+  assert.doesNotMatch(reload.content(), /Select recovery strategy/);
+  reload.nodes.get('#lws-schedule').emit('click');
+  assert.match(reload.content(), /class="lws-event observed overdose"[\s\S]*?Overdose logged/);
+  assert.match(reload.content(), /Stacking Xanax #3<\/strong><\/div>\s*<div class="lws-event-when">07:00/);
+  reload.setNow(clearance);
+  reload.setApi({ cooldown: 0 });
+  await reload.refresh();
+  reload.setNow(clearance + 60000);
+  reload.setApi({ xanax: 3, energy: 250, cooldown: 7 * 3600 - 30 });
+  await reload.refresh();
+  assert.equal(JSON.parse(reload.store.get('likidy-warstack-web-tracker-v1')).status, 'active');
+  const afterFirstStack = JSON.parse(reload.store.get(key));
+  assert.deepEqual(afterFirstStack.strategy.overdose, saved().strategy.overdose);
+  assert.equal(afterFirstStack.strategy.unclassifiedUses, 1);
+  assert.deepEqual(afterFirstStack.accepted, saved().accepted);
+
+  const singleRefresh = browserFixture({ ...postOverdose, store: initialStore });
+  await singleRefresh.flush();
+  const reconciled = JSON.parse(singleRefresh.store.get(key));
+  assert.equal(reconciled.strategy.unclassifiedUses, 1);
+  assert.equal(reconciled.strategy.trainingDone, 0);
+  assert.match(singleRefresh.content(), /Full-stack recovery/);
+
+  singleRefresh.click('undo', 0);
+  assert.match(singleRefresh.content(), /Start fighting at Fri 4 Dec, 22:00/);
+  const withoutAlarm = singleRefresh.store.get(key);
+  singleRefresh.sandbox.window.confirm = message => {
+    assert.match(message, /Start fighting at Fri 4 Dec, 22:00/);
+    return false;
+  };
+  chooseRendered(singleRefresh, 'Full-stack recovery');
+  assert.equal(singleRefresh.store.get(key), withoutAlarm);
+  singleRefresh.sandbox.window.confirm = () => true;
+  chooseRendered(singleRefresh, 'Full-stack recovery');
+  const agreed = JSON.parse(singleRefresh.store.get(key)).accepted[0];
+  assert.equal(agreed.kind, 'readiness');
+  assert.equal(agreed.toAt, warAt + HOUR);
+
+  const withAgreement = JSON.parse(before);
+  withAgreement.accepted.push({ ...agreed, acceptedAt: morning });
+  const existingConsent = browserFixture({ ...postOverdose, store: {
+    ...initialStore, [key]: JSON.stringify(withAgreement) } });
+  await existingConsent.flush();
+  chooseRendered(existingConsent, 'Full-stack recovery');
+  assert.deepEqual(JSON.parse(existingConsent.store.get(key)).accepted, withAgreement.accepted);
+});
+
 test('fixture A runtime uses the selected plan across tabs, reload and temporary API failure', async () => {
   const browser = stage5Browser();
   await browser.flush();
