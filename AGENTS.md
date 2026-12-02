@@ -32,6 +32,18 @@ The user's current request defines the task. Existing source, metadata, and obse
 - Avoid automatic gameplay actions or behavior that may violate Torn's scripting rules. Raise the concern before implementing a questionable interaction; do not reinterpret an advisory feature as permission to perform gameplay actions automatically.
 - Preserve user-requested UI cleanup and explicitly approved behavior. Planned functionality is not implemented functionality.
 
+## User-facing language and presentation
+
+- Write for Torn players, not developers. Use concise, natural language and established Torn terminology.
+- Avoid internal implementation terminology, technical jargon, and unnecessary explanations of planner mechanics.
+- Use consistent wording for equivalent concepts. Reuse established labels and message patterns rather than inventing variations.
+- Communicate what happened, why it matters, and what the player should do next, where applicable.
+- Distinguish confirmed observations, projected outcomes, assumptions, and uncertainty. Never imply guarantees unsupported by the calculations.
+- Avoid repeating information across headings, warnings, action cards, and supporting text. Preserve distinct risks and actionable constraints.
+- Reserve prominent warnings for meaningful risks and time-sensitive decisions. Present routine information and historical events neutrally.
+- Preserve previously approved wording unless the requested change requires revision.
+- Review new or modified user-facing text against these rules before completing the task. Do not audit or rewrite unrelated messages.
+
 ## Execution economy
 
 - Treat implementation time and model usage as limited resources. Inspect only the code and tests needed to complete the authorized task.
