@@ -2512,6 +2512,30 @@
       }
     }
     const fresh = snapshotFrom(values[0], values[1], values[2], at);
+    // Log access is optional. A failed log request cannot erase the last
+    // successful log history or prevent live energy/cooldown scheduling.
+    const previousLogs = drugLogs;
+    let freshLogs = null;
+    try {
+      const logFrom = at - 96 * HOUR;
+      const path = '/user/log?log=2290,2291&from=' +
+        Math.floor(logFrom / 1000) + '&limit=100&comment=LikidyWarStack';
+      const response = await api(path);
+      const parsed = parseDrugLogs(response, logFrom, Date.now());
+      freshLogs = parsed;
+      const merged = mergeDrugLogs(drugLogs, parsed);
+      if (save(LOG_KEY, merged)) {
+        drugLogs = merged;
+        state.logError = parsed.capped
+          ? 'Log response reached 100 entries; history may be incomplete.'
+          : null;
+      } else {
+        storageError = true;
+        state.logError = 'Log timestamps could not be saved.';
+      }
+    } catch (_) {
+      state.logError = 'Precise log times temporarily unavailable; counter tracking remains active.';
+    }
     if (fresh) {
       state.trackerStale = false;
  
@@ -2566,6 +2590,18 @@
           const stackDoseExpected = priorPlan?.warAt === war?.at &&
             priorPlan.next?.kind === 'stack' && priorPlan.next.at <= fresh.at ||
             selectedStackIntent;
+          const intervalLogs = prior && freshLogs && !freshLogs.capped
+            ? freshLogs.records.filter(r => r.at > prior.at && r.at <= fresh.at) : [];
+          const priorIntervalLogs = prior && validLogCache(previousLogs)
+            ? previousLogs.records.filter(r => r.at > prior.at && r.at <= fresh.at) : [];
+          const loggedFirstDose = prior && fresh.at - prior.at <= 10 * MINUTE &&
+            fresh.xanax === prior.xanax + 1 && fresh.overdoses === prior.overdoses &&
+            fresh.energy > fresh.max && fresh.cooldown > 0 &&
+            intervalLogs.length === 1 && intervalLogs[0].kind === 'use' &&
+            priorIntervalLogs.every(r => r.id === intervalLogs[0].id &&
+              r.kind === 'use' && r.at === intervalLogs[0].at) &&
+            stackDoseExpected && priorPlan?.next?.kind !== 'regular' &&
+            (!adjustmentState.strategy || selectedStackIntent);
           if (tracker?.status === 'armed' &&
               priorPlan?.warAt === war?.at &&
               priorPlan.next?.kind === 'regular' &&
@@ -2576,7 +2612,7 @@
           const next = tracker
             ? reconcile(tracker, fresh)
             : !stoppedForWar(state.stoppedWar, war) &&
-              confirmedFirstDose && stackDoseExpected
+              (confirmedFirstDose && stackDoseExpected || loggedFirstDose)
               ? inferStack(observation, fresh, war)
               : null;
           if (next) {
@@ -2594,27 +2630,6 @@
     } else {
       state.trackerStale = true;
       if (!state.errors.length) state.errors.push('Incomplete user API fields');
-    }
-    // Log access is optional. A failed log request cannot erase the last
-    // successful log history or prevent live energy/cooldown scheduling.
-    try {
-      const logFrom = at - 96 * HOUR;
-      const path = '/user/log?log=2290,2291&from=' +
-        Math.floor(logFrom / 1000) + '&limit=100&comment=LikidyWarStack';
-      const response = await api(path);
-      const parsed = parseDrugLogs(response, logFrom, Date.now());
-      const merged = mergeDrugLogs(drugLogs, parsed);
-      if (save(LOG_KEY, merged)) {
-        drugLogs = merged;
-        state.logError = parsed.capped
-          ? 'Log response reached 100 entries; history may be incomplete.'
-          : null;
-      } else {
-        storageError = true;
-        state.logError = 'Log timestamps could not be saved.';
-      }
-    } catch (_) {
-      state.logError = 'Precise log times temporarily unavailable; counter tracking remains active.';
     }
     // Reconcile strategy counters against the logs fetched for this snapshot.
     if (fresh) {

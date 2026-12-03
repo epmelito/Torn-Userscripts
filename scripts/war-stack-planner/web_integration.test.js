@@ -433,11 +433,52 @@ test('confirmed first stacking dose still starts automatic tracking', async () =
       'likidy-warstack-web-settings-v1': JSON.stringify(settings) } });
   await browser.flush();
   assert.match(browser.content(), /Start stack tracking \(0 E\)/);
+  browser.failLogs(true);
   browser.setNow(now + 30000);
   browser.setApi({ energy: 250, cooldown: 8 * 3600, xanax: 1 });
   await browser.refresh();
   assert.match(browser.content(), /Stop tracking/);
   assert.ok(browser.store.has('likidy-warstack-web-tracker-v1'));
+});
+
+test('log-assisted stack recognition rejects insufficient or conflicting evidence', async () => {
+  const now = at('2026-11-25T12:00:00+01:00');
+  const use = (id, seconds, kind = 2290) => ({ id, details: { id: kind },
+    timestamp: now / 1000 + seconds });
+  for (const scenario of [
+    { name: 'missing log', logs: [] },
+    { name: 'log request failed', logs: [use('a', 10)], failLogs: true },
+    { name: 'incomplete log response', logs: Array.from({ length: 100 }, () => use('a', 10)) },
+    { name: 'old log', logs: [use('old', -1)] },
+    { name: 'future log', logs: [use('future', 31)] },
+    { name: 'ambiguous logs', logs: [use('a', 10), use('b', 20)] },
+    { name: 'conflicting overdose', logs: [use('a', 10), use('od', 20, 2291)] },
+    { name: 'multiple counter uses', logs: [use('a', 10)], xanax: 2 },
+    { name: 'overdose counter', logs: [use('a', 10)], overdoses: 1 },
+    { name: 'no active cooldown', logs: [use('a', 10)], cooldown: 0 },
+    { name: 'natural energy', logs: [use('a', 10)], energy: 150 },
+    { name: 'training due', logs: [use('a', 10)], target: 1000, hours: 48 },
+    { name: 'different war', logs: [use('a', 10)], changeWar: true },
+    { name: 'stopped', logs: [use('a', 10)], stopped: true },
+    { name: 'stale baseline', logs: [use('a', 10)], elapsed: 11 * 60 }
+  ]) {
+    const warAt = now + (scenario.hours ?? 8) * HOUR;
+    const settings = { targetEnergy: scenario.target ?? 250, offsetHours: 0,
+      sleepEnabled: false, requireFinalCooldown: true,
+      sleepStart: '02:00', sleepEnd: '08:00', manualWar: '' };
+    const store = { 'likidy-warstack-web-api-key-v1': '1234567890abcdef',
+      'likidy-warstack-web-settings-v1': JSON.stringify(settings) };
+    if (scenario.stopped) store['likidy-warstack-web-stopped-war-v1'] = JSON.stringify({ warAt, warId: '42' });
+    const browser = browserFixture({ now, warAt, energy: 50, store });
+    await browser.flush();
+    if (scenario.failLogs) browser.failLogs(true);
+    if (scenario.changeWar) browser.setWar(99, warAt);
+    browser.setNow(now + (scenario.elapsed ?? 30) * 1000);
+    browser.setApi({ energy: scenario.energy ?? 250, cooldown: scenario.cooldown ?? 25000,
+      xanax: scenario.xanax ?? 1, overdoses: scenario.overdoses ?? 0, logs: scenario.logs });
+    await browser.refresh();
+    assert.equal(browser.store.has('likidy-warstack-web-tracker-v1'), false, scenario.name);
+  }
 });
 
 test('a previously armed regular training dose does not become a stack', async () => {
@@ -1154,6 +1195,21 @@ test('December overdose offers a full-stack recovery and saves it only with cons
   assert.deepEqual(saved().accepted, JSON.parse(before).accepted);
   assert.deepEqual(saved().strategy.overdose, JSON.parse(before).strategy.overdose);
   chooseRendered(browser, 'Full-stack recovery');
+
+  const logAssisted = browserFixture({ ...postOverdose, store: Object.fromEntries(browser.store) });
+  await logAssisted.flush();
+  logAssisted.setNow(clearance);
+  logAssisted.setApi({ energy: 50, cooldown: 0 });
+  await logAssisted.refresh();
+  logAssisted.setNow(clearance + 60000);
+  logAssisted.setApi({ xanax: 3, energy: 250, cooldown: 25000,
+    logs: [use, overdose, { id: 'recovery-stack', details: { id: 2290 },
+      timestamp: (clearance + 30000) / 1000 }] });
+  await logAssisted.refresh();
+  const inferred = JSON.parse(logAssisted.store.get('likidy-warstack-web-tracker-v1'));
+  assert.equal(inferred.status, 'active');
+  assert.equal(inferred.uncertain, true);
+  assert.equal(inferred.firstZeroObserved, false);
 
   const reload = browserFixture({ ...postOverdose, store: Object.fromEntries(browser.store) });
   await reload.flush();
