@@ -1510,7 +1510,7 @@
         const [removed] = current.accepted.splice(i, 1);
         events.push({ kind: 'undone', change: removed });
       }
-    } else if (action && !['reconcile', 'resolve_review'].includes(action.type))
+    } else if (action && !['reconcile', 'resolve_review', 'restore_adjustment'].includes(action.type))
       reasons.push('unknown_action');
     const authorized = effective(current.accepted);
     const finalInput = { ...input, effectiveConstraints: authorized };
@@ -1529,7 +1529,7 @@
     // observation immediately before its next observed counter increase.
     if (current.strategy && selected && (!current.strategy.observation ||
         input.snapshot.at > current.strategy.observation.at ||
-        ['accept', 'undo', 'confirm_training'].includes(action?.type))) current.strategy.observation = {
+        ['accept', 'undo', 'confirm_training', 'restore_adjustment'].includes(action?.type))) current.strategy.observation = {
       at: input.snapshot.at, xanax: input.snapshot.xanax,
       overdoses: input.snapshot.overdoses,
       kind: selected.next?.kind ?? null, due: selected.next?.at ?? null,
@@ -2378,6 +2378,7 @@
     actionMessage: '', stoppedWar
   };
   let strategyUndo = null;
+  let adjustmentUndo = null;
   let tab = 'overview';
   let isOpen = false;
  
@@ -2953,12 +2954,26 @@
         doses: logs.filter(r => r.kind === 'use') }, optimizationPreferences };
   }
 
+  function adjustmentUndoWar() {
+    const war = adjustmentUndo?.kind === 'removal' &&
+      adjustmentUndo.change.kind === 'readiness' ? adjustmentUndo.war : null;
+    if (!war) return null;
+    if (settings.manualWar) return war.id == null &&
+      new Date(settings.manualWar).getTime() === war.at ? war : null;
+    return Array.isArray(state.warList) && state.warList.some(item =>
+      !completedWar(item) && Number(item.start) * 1000 === war.at &&
+      String(item.id ?? item.war_id ?? '') === String(war.id ?? '')) ? war : null;
+  }
+
   function runPlanner(action = null) {
     const now = Date.now();
     const war = chooseWar(now);
     if (strategyUndo && (strategyUndo.apiKey !== apiKey || war &&
         JSON.stringify(adjustmentScope({ warAt: war.at, settings, optimizationPreferences }, war)) !== strategyUndo.scope))
       strategyUndo = null;
+    if (adjustmentUndo && (adjustmentUndo.apiKey !== apiKey || war &&
+        JSON.stringify(adjustmentScope({ warAt: war.at, settings, optimizationPreferences }, war)) !== adjustmentUndo.scope))
+      adjustmentUndo = null;
     if (war && state.stoppedWar && !stoppedForWar(state.stoppedWar, war)) {
       if (remove(STOP_KEY)) state.stoppedWar = null;
       else storageError = true;
@@ -2966,9 +2981,11 @@
     const tracked = sameWar(tracker, war) ? tracker : null;
     const stale = !state.snapshot || now - state.snapshot.at > FRESH_MS ||
       state.trackerStale;
-    const warStatus = settings.manualWar || Array.isArray(state.warList)
+    const undoWar = !war && adjustmentUndoWar();
+    const warStatus = !undoWar && (settings.manualWar || Array.isArray(state.warList))
       ? 'confirmed_absent' : 'unavailable';
     if (strategyUndo && !war && warStatus === 'confirmed_absent') strategyUndo = null;
+    if (adjustmentUndo && !war && warStatus === 'confirmed_absent') adjustmentUndo = null;
     if (!war || stale) {
       if (action?.type === 'accept' || action?.type === 'dismiss' ||
           action?.type === 'undo') state.actionMessage =
@@ -3042,6 +3059,7 @@
     if (action && inferencePlan(result)) state.observedPlan = {
       at: state.snapshot.at, warId: war.id ?? null,
       plan: inferencePlan(result) };
+    else if (action && state.actionMessage === 'Plan updated.') state.observedPlan = null;
     state.planningKey = JSON.stringify([Math.floor(now / MINUTE),
       state.snapshot.at, state.snapshot.energy, state.snapshot.cooldown,
       state.snapshot.xanax, state.snapshot.overdoses,
@@ -3063,6 +3081,11 @@
       ? `Start fighting at ${fmt(change.toAt)}.`
       : `Move readiness to ${fmt(change.toAt)}.`;
   }
+  function adjustmentLabel(change, warAt) {
+    if (change.kind === 'bedtime') return `later bedtime at ${fmt(change.toAt)}`;
+    if (change.kind === 'wake') return `alarm at ${fmt(change.toAt)}`;
+    return `${change.toAt > warAt ? 'combat time' : 'readiness time'} at ${fmt(change.toAt)}`;
+  }
   function adjustmentViewId(change) {
     return `${change.kind}:${change.key ?? ''}:${change.toAt}`;
   }
@@ -3070,12 +3093,12 @@
     return `<div class="lws-accepted"><span>${esc(change.kind === 'wake' ? `${fmt(change.toAt)} alarm` : adjustmentDescription(change, warAt))}` +
       `${use === 'contingency' ? '<small>You may not need this alarm. Check the plan after your next Xanax and before bed.</small>' : ''}` +
       `${removable ? `<small>${change.kind === 'readiness'
-        ? 'You can now be ready by your original target time. Select Undo to restore it.'
+        ? 'You can now be ready by your original target time. Select Remove to restore it.'
         : change.kind === 'wake'
           ? `You can sleep until ${esc(fmt(change.originalAt))} without affecting your current plan.`
           : 'You can return to your normal bedtime.'}</small>`
         : ''}</span>` +
-      `<button type="button" data-act="undo" data-index="${index}">Undo</button>` +
+      `<button type="button" data-act="undo" data-index="${index}">Remove</button>` +
       `<button type="button" data-act="hide-adjustment" data-index="${index}" aria-label="Hide adjustment" title="Hide adjustment">X</button></div>`;
   }
 
@@ -3154,14 +3177,22 @@
   }
 
   let alternativesOpen = false;
+  let otherSuggestionsOpen = false;
   function selectedStrategyHtml(label) {
     return '<div class="lws-accepted"><span>' + esc(label) + '</span>' +
       (strategyUndo ? '<button type="button" data-act="strategy-undo">Undo selection</button>' +
         '<button type="button" data-act="strategy-undo-dismiss" aria-label="Dismiss">X</button>' : '') + '</div>';
   }
+  function adjustmentUndoHtml() {
+    return `<div class="lws-accepted"><span>${esc(adjustmentUndo.description)}` +
+      (adjustmentUndo.message ? `<small role="status">${esc(adjustmentUndo.message)}</small>` : '') +
+      `</span><button type="button" data-act="adjustment-restore">Undo ${adjustmentUndo.kind === 'removal' ? 'removal' : 'dismissal'}</button>` +
+      '<button type="button" data-act="adjustment-undo-dismiss" aria-label="Dismiss undo" title="Dismiss undo">X</button></div>';
+  }
   function renderAdaptive() {
     const now = Date.now();
-    const otherOpen = content.querySelector('details[data-other]')?.open ?? false;
+    const other = content.querySelector('details[data-other]');
+    if (other) otherSuggestionsOpen = other.open;
     const alternatives = content.querySelector('details[data-alternatives]');
     if (alternatives) alternativesOpen = alternatives.open;
     const acceptedOpen = content.querySelector('details[data-accepted]')?.open ?? false;
@@ -3210,6 +3241,7 @@
       : null;
     if (!view && tab === 'overview' && strategyUndo)
       html += selectedStrategyHtml('Selected strategy');
+    if (!view && tab === 'overview' && adjustmentUndo) html += adjustmentUndoHtml();
     if (war && result?.accepted) {
       const scope = JSON.stringify([war.id ?? null, war.at]);
       if (adjustmentView.scope && adjustmentView.scope !== scope) {
@@ -3319,6 +3351,7 @@
               : `Fits with ${view.opportunity.hours}-hour future cooldowns. Check the actual cooldown before taking it at ${fmt(view.opportunity.at)}.`}</small></div>`;
         if (tracked?.uncertain && !observedLogs.some(r => r.kind === 'use'))
           html += caution('Earlier Xanax times could not be confirmed. Your plan uses your current energy and drug cooldown.');
+        if (adjustmentUndo?.kind === 'removal') html += adjustmentUndoHtml();
         if (!stopped && result.accepted?.length) {
           const visible = [];
           const hidden = [];
@@ -3351,21 +3384,25 @@
             (right?.regular.length ?? 0) - (left?.regular.length ?? 0) ||
             JSON.stringify(a.changes).localeCompare(JSON.stringify(b.changes));
         }).slice(0, 4);
-        if (state.shownSuggestions.length) {
+        const dismissal = adjustmentUndo?.kind === 'dismissal' ? adjustmentUndo : null;
+        if (state.shownSuggestions.length || dismissal) {
           if (result.strategy) {
             html += `<details data-alternatives${alternativesOpen ? ' open' : ''}><summary>Alternative strategies (${state.shownSuggestions.length})</summary>` +
-              state.shownSuggestions.map((o, i) => suggestionHtml(o, i, war.at)).join('') + '</details>';
+              state.shownSuggestions.map((o, i) => suggestionHtml(o, i, war.at)).join('') +
+              (dismissal ? adjustmentUndoHtml() : '') + '</details>';
           } else {
-          const sharedGain = state.shownSuggestions.every(o => o.differences.regularGain === state.shownSuggestions[0].differences.regularGain)
+          const sharedGain = state.shownSuggestions.length && state.shownSuggestions.every(o => o.differences.regularGain === state.shownSuggestions[0].differences.regularGain)
             ? state.shownSuggestions[0].differences.regularGain : 0;
           if (sharedGain > 0) html += `<strong>Fit ${sharedGain === 1 ? 'one' : sharedGain} extra training Xanax</strong>`;
           html += (state.shownSuggestions.length === 1
             ? '<strong>Recommended adjustment</strong>' : '<strong>Adjustment options</strong>') +
-            suggestionHtml(state.shownSuggestions[0], 0, war.at);
-          if (state.shownSuggestions.length > 1) html +=
-            `<details data-other${otherOpen ? ' open' : ''}><summary>Other adjustment options</summary>` +
+            (state.shownSuggestions.length ? suggestionHtml(state.shownSuggestions[0], 0, war.at) : '') +
+            (dismissal && dismissal.section !== 'other' ? adjustmentUndoHtml() : '');
+          if (state.shownSuggestions.length > 1 || dismissal?.section === 'other') html +=
+            `<details data-other${otherSuggestionsOpen ? ' open' : ''}><summary>Other adjustment options</summary>` +
             state.shownSuggestions.slice(1).map((o, i) =>
-              suggestionHtml(o, i + 1, war.at)).join('') + '</details>';
+              suggestionHtml(o, i + 1, war.at)).join('') +
+            (dismissal?.section === 'other' ? adjustmentUndoHtml() : '') + '</details>';
           }
         }
         if (!stopped && result.overdoseRecovery) {
@@ -3427,6 +3464,55 @@
     const button = event.target.closest?.('button[data-act]');
     const action = button?.dataset.act;
     const index = Number(button?.dataset.index);
+    if (action === 'adjustment-undo-dismiss' && adjustmentUndo) {
+      adjustmentUndo = null;
+      button.closest?.('.lws-accepted')?.remove();
+      return;
+    }
+    if (action === 'adjustment-restore' && adjustmentUndo) {
+      const now = Date.now();
+      const war = chooseWar(now) ?? adjustmentUndoWar();
+      const tracked = sameWar(tracker, war) ? tracker : null;
+      const input = war && state.snapshot && currentPlannerInput(now, war, tracked);
+      if (!input || state.trackerStale || now - state.snapshot.at > FRESH_MS ||
+          adjustmentUndo.apiKey !== apiKey || JSON.stringify(adjustmentScope(input, war)) !== adjustmentUndo.scope) {
+        adjustmentUndo.message = 'Refresh and verify your war before restoring this change.';
+      } else {
+        const candidate = { ...adjustmentState,
+          accepted: adjustmentState.accepted.map(c => ({ ...c })),
+          dismissed: adjustmentState.dismissed.map(d => ({ ...d })) };
+        const change = adjustmentUndo.change;
+        const conflict = adjustmentUndo.kind === 'removal' && (change.toAt <= now || candidate.accepted.some(c =>
+          c.kind === change.kind && c.key === change.key));
+        const dismissed = adjustmentUndo.kind === 'dismissal' && candidate.dismissed.some(d =>
+          d.signature === adjustmentUndo.signature && d.at === adjustmentUndo.dismissedAt);
+        if (adjustmentUndo.kind === 'removal' && !conflict) candidate.accepted.splice(
+          Math.min(adjustmentUndo.index, candidate.accepted.length), 0, { ...change });
+        if (dismissed) candidate.dismissed = candidate.dismissed.filter(d => d.signature !== adjustmentUndo.signature);
+        const restored = !conflict && (adjustmentUndo.kind === 'removal' || dismissed)
+          ? adjustmentLifecycle({ input, war, state: candidate, action: { type: 'restore_adjustment' } }) : null;
+        if (!restored || restored.review || restored.reasons.length || !restored.baseline ||
+            restored.events.some(e => e.kind === 'expired' || e.kind === 'invalidated') ||
+            JSON.stringify(restored.state.accepted) !== JSON.stringify(candidate.accepted) ||
+            JSON.stringify(restored.state.dismissed) !== JSON.stringify(candidate.dismissed)) {
+          adjustmentUndo.message = 'This change has expired or no longer fits your current plan.';
+        } else if (!writeAdjustmentState(GM_setValue, restored.state).ok) {
+          adjustmentStorageError = true;
+          adjustmentUndo.message = 'Could not restore this change. Try again.';
+        } else {
+          adjustmentState = restored.state;
+          adjustmentStorageError = false;
+          adjustmentUndo = null;
+          strategyUndo = null;
+          state.planningKey = null;
+          state.observedPlan = inferencePlan(restored) ? { at: state.snapshot.at,
+            warId: war.id ?? null, plan: inferencePlan(restored) } : null;
+          state.actionMessage = '';
+        }
+      }
+      render();
+      return;
+    }
     if (action === 'strategy-undo-dismiss') {
       strategyUndo = null;
       state.actionMessage = '';
@@ -3531,8 +3617,23 @@
           const prior = action === 'accept' ? JSON.parse(JSON.stringify(adjustmentState)) : null;
           const beforeSnapshot = state.snapshot && { ...state.snapshot };
           const outcome = runPlanner({ type: action, suggestion });
+          const dismissed = outcome.result?.events.find(e => e.kind === 'dismissed');
+          if (action === 'dismiss' && state.actionMessage === 'Plan updated.' && dismissed) {
+            const record = adjustmentState.dismissed.find(d => d.signature === dismissed.signature);
+            adjustmentUndo = { kind: 'dismissal', signature: dismissed.signature, dismissedAt: record.at,
+              section: state.planning?.strategy ? 'alternatives' : index > 0 ? 'other' : 'primary',
+              description: `Dismissed suggestion: ${suggestion.assumption === 'mixed_first_stack'
+                ? '7-hour first stacking cooldown' : suggestion.assumption === 'seven'
+                  ? '7-hour cooldowns' : '8-hour cooldowns'}` +
+                (suggestion.changes.length ? `; ${suggestion.changes.map(c => adjustmentLabel(c, outcome.war.at)).join(', ')}` : ''),
+              message: '', apiKey,
+              scope: JSON.stringify(adjustmentScope(currentPlannerInput(Date.now(), outcome.war, outcome.tracked), outcome.war)) };
+            strategyUndo = null;
+            state.actionMessage = '';
+          }
           if (action === 'accept' && state.actionMessage === 'Plan updated.' &&
               outcome.result?.events.some(e => e.kind === 'accepted')) {
+            adjustmentUndo = null;
             strategyUndo = { prior, selected: JSON.parse(JSON.stringify(adjustmentState)), snapshot: beforeSnapshot, apiKey,
               scope: JSON.stringify(adjustmentScope(currentPlannerInput(Date.now(), outcome.war, outcome.tracked), outcome.war)) };
             state.actionMessage = '';
@@ -3541,50 +3642,27 @@
       } else if (action === 'undo') {
         const change = state.planning?.accepted?.[index];
         if (change) {
-          if (change.kind !== 'readiness' && state.planning?.strategy &&
-              !state.planning.removable?.some(c => c.kind === change.kind && c.key === change.key)) {
-            const war = chooseWar(Date.now());
-            if (!war || state.trackerStale || Date.now() - state.snapshot.at > FRESH_MS) {
-              runPlanner({ type: 'undo', kind: change.kind, key: change.key });
-              render();
-              return;
-            }
-            const preview = adjustmentLifecycle({
-              input: currentPlannerInput(Date.now(), war, sameWar(tracker, war) ? tracker : null),
-              war, state: adjustmentState, action: { type: 'undo', kind: change.kind, key: change.key } });
-            if (preview.baseline?.strategyFeasible === false && !window.confirm(
-              'Removing this adjustment puts your selected plan at risk. Your other adjustments will remain. Continue?')) return;
+          const outcome = runPlanner({ type: 'undo', kind: change.kind, key: change.key });
+          const removed = outcome.result?.events.find(e => e.kind === 'undone');
+          if (state.actionMessage === 'Plan updated.' && removed) {
+            adjustmentUndo = { kind: 'removal', change: removed.change, index,
+              description: `Removed ${adjustmentLabel(removed.change, outcome.war.at)}.`, message: '',
+              war: outcome.war, apiKey, scope: JSON.stringify(adjustmentScope(currentPlannerInput(Date.now(), outcome.war, outcome.tracked), outcome.war)) };
+            strategyUndo = null;
+            state.actionMessage = '';
           }
-          if (change.kind === 'readiness') {
-            const war = chooseWar(Date.now());
-            const tracked = sameWar(tracker, war) ? tracker : null;
-            let consequence = 'The original readiness deadline may no longer fit.';
-            if (war && state.snapshot && !state.trackerStale) {
-              const remaining = state.planning.accepted.filter(c => c !== change);
-              const sleepDays = {};
-              for (const c of remaining) if (c.kind !== 'readiness')
-                sleepDays[c.key] = { ...sleepDays[c.key],
-                  [c.kind === 'bedtime' ? 'bedtimeAt' : 'wakeAt']: c.toAt };
-              try {
-                const preview = reliabilityPlan({
-                  ...currentPlannerInput(Date.now(), war, tracked),
-                  effectiveConstraints: { sleepDays } });
-                consequence = preview.classification === 'feasible_8h'
-                  ? 'The original readiness deadline still fits.'
-                  : 'The original readiness deadline has no eight-hour plan.';
-              } catch (_) {}
-            }
-            if (!window.confirm(`${consequence} Undo the agreed combat time?`)) return;
-          }
-          runPlanner({ type: 'undo', kind: change.kind, key: change.key });
         }
       } else if (action === 'confirm-training') {
-        if (window.confirm('Were these Xanax taken for training?'))
+        if (window.confirm('Were these Xanax taken for training?')) {
           runPlanner({ type: 'confirm_training' });
+          if (state.actionMessage === 'Plan updated.') { adjustmentUndo = null; strategyUndo = null; }
+        }
       } else if (action === 'review-keep') {
         runPlanner({ type: 'resolve_review', decision: 'keep' });
+        if (state.actionMessage === 'Plan updated.') { adjustmentUndo = null; strategyUndo = null; }
       } else if (window.confirm('Discard your saved combat time and adjustments?')) {
         runPlanner({ type: 'resolve_review', decision: 'discard' });
+        if (state.actionMessage === 'Plan updated.') { adjustmentUndo = null; strategyUndo = null; }
       }
       render();
       return;
@@ -3595,7 +3673,7 @@
       const war = chooseWar(Date.now());
       const marker = war ? { warAt: war.at, warId: war.id } : null;
       if (marker && save(STOP_KEY, marker)) {
-        if (discardTracker()) state.stoppedWar = marker;
+        if (discardTracker()) { state.stoppedWar = marker; adjustmentUndo = null; }
         else if (!remove(STOP_KEY)) storageError = true;
       } else {
         storageError = true;
@@ -3645,6 +3723,7 @@
         if (!state.stoppedWar || remove(STOP_KEY)) {
           tracker = next;
           state.stoppedWar = null;
+          adjustmentUndo = null;
         } else {
           if (!remove(TRACK_KEY)) storageError = true;
           storageError = true;
@@ -3717,6 +3796,7 @@
       root.querySelector('#lws-form-error').textContent = 'Settings could not be saved';
       return;
     }
+    if (JSON.stringify(candidate) !== JSON.stringify(settings)) { adjustmentUndo = null; strategyUndo = null; }
     settings = candidate;
     state.observedPlan = null;
     root.querySelector('#lws-form-error').textContent = '';
@@ -3753,6 +3833,7 @@
       error.textContent = 'Optimization settings could not be saved.';
       return;
     }
+    if (JSON.stringify(candidate) !== JSON.stringify(optimizationPreferences)) { adjustmentUndo = null; strategyUndo = null; }
     optimizationPreferences = candidate;
     state.observedPlan = null;
     error.textContent = '';
@@ -3781,6 +3862,8 @@
     observation = null;
     drugLogs = null;
     adjustmentState = emptyAdjustmentState();
+    adjustmentUndo = null;
+    strategyUndo = null;
     adjustmentView = { v: 1, hidden: [], surfaced: [] };
     state.stoppedWar = null;
     state.snapshot = null;

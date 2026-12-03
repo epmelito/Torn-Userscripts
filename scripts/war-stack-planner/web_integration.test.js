@@ -111,7 +111,9 @@ function browserFixture(options = {}) {
       request.onload({ status: 200, responseText: JSON.stringify(data) });
     }
   };
-  vm.runInNewContext(source, sandbox);
+  const runtimeSource = options.inspectPlan ? source.replace("  let tab = 'overview';",
+    "  window.inspectObservedPlan = () => state.observedPlan;\n  let tab = 'overview';") : source;
+  vm.runInNewContext(runtimeSource, sandbox);
   const flush = async () => { await new Promise(setImmediate);
     await new Promise(setImmediate); };
   const click = (act, index = 0) => element('#lws-content').emit('click', {
@@ -340,6 +342,8 @@ test('dismissal and undo write once per action and survive reload', async () => 
   await browser.flush();
   browser.click('dismiss');
   assert.doesNotMatch(browser.content(), /Recommended adjustment/);
+  assert.match(browser.content(), /<strong>Adjustment options<\/strong><div class="lws-accepted"><span>Dismissed suggestion:/);
+  assert.doesNotMatch(browser.content(), /data-act="accept"/);
   assert.equal(browser.writes.filter(k => k.endsWith('adjustments-v1')).length, 1);
   await browser.refresh();
   assert.equal(browser.writes.filter(k => k.endsWith('adjustments-v1')).length, 1);
@@ -379,10 +383,17 @@ test('manual war retains an accepted combat time past the original deadline', as
   assert.match(browser.content(), /Accepted adjustments/);
   assert.match(browser.content(), /Ready for war by/);
   assert.equal(browser.writes.filter(k => k.endsWith('adjustments-v1')).length, 0);
+  browser.sandbox.window.confirm = () => { throw Error('removal must not ask for confirmation'); };
+  browser.click('undo', 0);
+  assert.match(browser.content(), /Removed combat time at/);
+  assert.match(browser.content(), /Undo removal/);
+  browser.click('adjustment-restore');
+  assert.deepEqual(JSON.parse(browser.store.get('likidy-warstack-web-adjustments-v1')).accepted, state.accepted);
+  const writes = browser.writes.filter(k => k.endsWith('adjustments-v1')).length;
   browser.setNow(warAt + HOUR + 30000);
   await browser.refresh();
   assert.doesNotMatch(browser.content(), /Accepted adjustments/);
-  assert.equal(browser.writes.filter(k => k.endsWith('adjustments-v1')).length, 1);
+  assert.equal(browser.writes.filter(k => k.endsWith('adjustments-v1')).length, writes + 1);
 });
 
 test('accepted current ranked war remains selected when another war is announced', async () => {
@@ -1125,9 +1136,9 @@ test('a mixed training opportunity is not inferred as the first stacking dose', 
   assert.equal(reloaded.store.has('likidy-warstack-web-tracker-v1'), false);
 });
 
-function stage5Browser(store = {}, now = at('2026-11-25T02:43:00+01:00')) {
+function stage5Browser(store = {}, now = at('2026-11-25T02:43:00+01:00'), options = {}) {
   return browserFixture({ now, energy: 50, cooldown: 6540,
-    warAt: at('2026-11-26T21:00:00+01:00'), store: {
+    warAt: at('2026-11-26T21:00:00+01:00'), ...options, store: {
       'likidy-warstack-web-api-key-v1': '1234567890abcdef',
       'likidy-warstack-web-settings-v1': JSON.stringify({ targetEnergy: 1000,
         offsetHours: 1, sleepEnabled: true, requireFinalCooldown: true,
@@ -1339,7 +1350,7 @@ test('fixture A runtime uses the selected plan across tabs, reload and temporary
   assert.match(reload.content(), /Training Xanax at Wed 25 Nov, 07:00/);
 });
 
-test('mixed strategy Undo previews the lost objective; X preserves strategy and has one heading', async () => {
+test('removing a mixed strategy adjustment is reversible; X only hides it', async () => {
   const browser = stage5Browser();
   await browser.flush();
   chooseRendered(browser, 'Assumes a 7-hour first stacking cooldown and 8-hour cooldowns otherwise.');
@@ -1353,14 +1364,215 @@ test('mixed strategy Undo previews the lost objective; X preserves strategy and 
   const prompts = [];
   browser.sandbox.window.confirm = message => { prompts.push(message); return false; };
   browser.click('undo', 0);
-  assert.equal(browser.store.get('likidy-warstack-web-adjustments-v1'), saved);
-  assert.match(prompts[0], /selected plan at risk/);
-  browser.sandbox.window.confirm = () => true;
-  browser.click('undo', 0);
+  assert.equal(prompts.length, 0);
   const state = JSON.parse(browser.store.get('likidy-warstack-web-adjustments-v1'));
   assert.equal(state.accepted.length, 1);
   assert.equal(state.accepted[0].key, '2026-11-26');
   assert.match(browser.content(), /Planned training no longer fits/);
+  assert.match(browser.content(), /Undo removal/);
+  browser.nodes.get('#lws-schedule').emit('click');
+  browser.nodes.get('#lws-overview').emit('click');
+  await browser.refresh();
+  assert.match(browser.content(), /Undo removal/);
+  browser.click('adjustment-restore');
+  assert.deepEqual(JSON.parse(browser.store.get('likidy-warstack-web-adjustments-v1')).accepted,
+    JSON.parse(saved).accepted);
+  assert.doesNotMatch(browser.content(), /Undo removal/);
+});
+
+test('restoring an adjustment updates strategy observation without a new API snapshot', async () => {
+  const loggedAt = at('2026-11-25T01:00:00+01:00');
+  const browser = stage5Browser({}, undefined, { inspectPlan: true,
+    logs: [{ id: 'earlier-use', details: { id: 2290 }, timestamp: loggedAt / 1000 }] });
+  await browser.flush();
+  chooseRendered(browser, 'Assumes a 7-hour first stacking cooldown and 8-hour cooldowns otherwise.');
+  const key = 'likidy-warstack-web-adjustments-v1';
+  const before = JSON.parse(browser.store.get(key));
+  browser.click('undo', 0);
+  const removed = JSON.parse(browser.store.get(key));
+  assert.notDeepEqual(removed.strategy.observation, before.strategy.observation);
+  browser.click('adjustment-restore');
+  const restored = JSON.parse(browser.store.get(key));
+  assert.deepEqual(restored.strategy.observation, before.strategy.observation);
+  assert.equal(restored.strategy.trainingDone, before.strategy.trainingDone);
+  assert.equal(before.strategy.observation.latestUseAt, loggedAt);
+  assert.equal(restored.strategy.observation.latestUseAt, before.strategy.observation.latestUseAt);
+  assert.equal(browser.sandbox.window.inspectObservedPlan().plan.next.kind, before.strategy.observation.kind);
+  assert.equal(browser.sandbox.window.inspectObservedPlan().plan.next.at, before.strategy.observation.due);
+});
+
+test('restoring an adjustment clears an obsolete inference plan when the strategy remains infeasible', async () => {
+  const browser = stage5Browser({}, undefined, { inspectPlan: true });
+  await browser.flush();
+  chooseRendered(browser, 'Assumes a 7-hour first stacking cooldown and 8-hour cooldowns otherwise.');
+  const priorPlan = browser.sandbox.window.inspectObservedPlan();
+  assert.ok(priorPlan);
+  browser.failStorage(true);
+  browser.click('undo', 0);
+  assert.deepEqual(browser.sandbox.window.inspectObservedPlan(), priorPlan);
+  browser.failStorage(false);
+  browser.click('undo', 0);
+  assert.equal(browser.sandbox.window.inspectObservedPlan(), null);
+  browser.click('undo', 0);
+  browser.click('adjustment-restore');
+  assert.equal(browser.sandbox.window.inspectObservedPlan(), null);
+});
+
+test('reversal rows describe past actions and X does not change saved data', async () => {
+  for (const kind of ['removal', 'dismissal']) {
+    const browser = stage5Browser();
+    await browser.flush();
+    if (kind === 'removal') {
+      chooseRendered(browser, 'Assumes a 7-hour first stacking cooldown and 8-hour cooldowns otherwise.');
+      browser.click('undo', 0);
+      assert.match(browser.content(), /Removed alarm at/);
+    } else {
+      browser.click('dismiss', 0);
+      assert.match(browser.content(), /Dismissed suggestion: [^<]+cooldown/);
+    }
+    const row = browser.content().match(/<div class="lws-accepted"><span>(?:Removed |Dismissed suggestion:)[\s\S]*?<\/div>/)?.[0];
+    assert.ok(row);
+    assert.doesNotMatch(row, /Take Xanax at|Stay up until|Start fighting at|Projected readiness|no longer fits/);
+    assert.match(row, /data-act="adjustment-undo-dismiss"[^>]*>X/);
+    const saved = browser.store.get('likidy-warstack-web-adjustments-v1');
+    const writes = browser.writes.length;
+    browser.click('adjustment-undo-dismiss');
+    assert.equal(browser.store.get('likidy-warstack-web-adjustments-v1'), saved);
+    assert.equal(browser.writes.length, writes);
+    browser.nodes.get('#lws-schedule').emit('click');
+    browser.nodes.get('#lws-overview').emit('click');
+    assert.doesNotMatch(browser.content(), /Undo removal|Undo dismissal/);
+  }
+});
+
+test('dismissal can be undone after refresh without restoring a stale suggestion', async () => {
+  const browser = stage5Browser();
+  await browser.flush();
+  const key = 'likidy-warstack-web-adjustments-v1';
+  browser.click('dismiss', 0);
+  const dismissed = JSON.parse(browser.store.get(key));
+  assert.equal(dismissed.dismissed.length, 1);
+  assert.match(browser.content(), /Undo dismissal/);
+  browser.nodes.get('#lws-schedule').emit('click');
+  await browser.refresh();
+  browser.nodes.get('#lws-overview').emit('click');
+  browser.failStorage(true);
+  browser.click('adjustment-restore');
+  assert.equal(browser.store.get(key), JSON.stringify(dismissed));
+  assert.match(browser.content(), /Could not restore this change/);
+  assert.match(browser.content(), /Undo dismissal/);
+  browser.failStorage(false);
+  browser.click('adjustment-restore');
+  assert.equal(JSON.parse(browser.store.get(key)).dismissed.length, 0);
+  assert.doesNotMatch(browser.content(), /Undo dismissal/);
+});
+
+test('expired removal cannot be restored and retains the retry action', async () => {
+  const browser = stage5Browser();
+  await browser.flush();
+  chooseRendered(browser, 'Assumes a 7-hour first stacking cooldown and 8-hour cooldowns otherwise.');
+  const key = 'likidy-warstack-web-adjustments-v1';
+  browser.click('undo', 0);
+  const state = JSON.parse(browser.store.get(key));
+  browser.setNow(at('2026-11-25T09:00:00+01:00'));
+  await browser.refresh();
+  browser.click('adjustment-restore');
+  assert.match(browser.content(), /expired or no longer fits/);
+  assert.match(browser.content(), /Undo removal/);
+  assert.equal(JSON.parse(browser.store.get(key)).accepted.length, state.accepted.length);
+});
+
+test('removal and restoration retain the current plan on storage failure', async () => {
+  const browser = stage5Browser();
+  await browser.flush();
+  chooseRendered(browser, 'Assumes a 7-hour first stacking cooldown and 8-hour cooldowns otherwise.');
+  const key = 'likidy-warstack-web-adjustments-v1';
+  const before = browser.store.get(key);
+  browser.failStorage(true);
+  browser.click('undo', 0);
+  assert.equal(browser.store.get(key), before);
+  assert.doesNotMatch(browser.content(), /Undo removal/);
+  browser.failStorage(false);
+  browser.click('undo', 0);
+  const removed = JSON.parse(browser.store.get(key));
+  browser.failStorage(true);
+  browser.click('adjustment-restore');
+  assert.deepEqual(JSON.parse(browser.store.get(key)), removed);
+  assert.match(browser.content(), /Could not restore this change/);
+  assert.match(browser.content(), /Undo removal/);
+  browser.failStorage(false);
+  browser.click('adjustment-restore');
+  assert.deepEqual(JSON.parse(browser.store.get(key)).accepted, JSON.parse(before).accepted);
+});
+
+test('new decisions invalidate prior strategy and adjustment undo actions', async () => {
+  const browser = stage5Browser();
+  await browser.flush();
+  chooseRendered(browser, 'Assumes a 7-hour first stacking cooldown and 8-hour cooldowns otherwise.');
+  assert.match(browser.content(), /Undo selection/);
+  browser.click('undo', 0);
+  assert.doesNotMatch(browser.content(), /Undo selection/);
+  assert.match(browser.content(), /Undo removal/);
+  browser.click('undo', 0);
+  assert.equal((browser.content().match(/Undo removal/g) ?? []).length, 1);
+  browser.click('adjustment-restore');
+  assert.equal(JSON.parse(browser.store.get('likidy-warstack-web-adjustments-v1')).accepted.length, 1);
+});
+
+test('dismissing a later suggestion invalidates strategy selection undo', async () => {
+  const browser = stage5Browser();
+  await browser.flush();
+  chooseRendered(browser, 'Assumes a 7-hour first stacking cooldown and 8-hour cooldowns otherwise.');
+  assert.match(browser.content(), /Undo selection/);
+  browser.click('dismiss', 0);
+  assert.match(browser.content(), /Undo dismissal/);
+  assert.doesNotMatch(browser.content(), /Undo selection/);
+});
+
+test('alternative strategy dismissal stays in its dropdown through the last suggestion', async () => {
+  const browser = stage5Browser();
+  await browser.flush();
+  chooseRendered(browser, 'Assumes a 7-hour first stacking cooldown and 8-hour cooldowns otherwise.');
+  browser.nodes.get('details[data-alternatives]').open = true;
+  for (let i = 0; i < 20; i++) {
+    const section = browser.content().match(/<details data-alternatives(?: open)?><summary>Alternative strategies \((\d+)\)<\/summary>([\s\S]*?)<\/details>/);
+    assert.ok(section);
+    const count = Number(section[1]);
+    assert.equal((section[2].match(/data-act="dismiss"/g) ?? []).length, count);
+    if (count === 0) break;
+    browser.click('dismiss', 0);
+    assert.match(browser.content(), /<details data-alternatives open><summary>Alternative strategies \(\d+\)<\/summary>[\s\S]*Undo dismissal[\s\S]*<\/details>/);
+  }
+  assert.match(browser.content(), /<details data-alternatives open><summary>Alternative strategies \(0\)<\/summary>[\s\S]*Undo dismissal[\s\S]*<\/details>/);
+  assert.ok(browser.content().indexOf('Accepted adjustments') < browser.content().indexOf('Undo dismissal'));
+  browser.nodes.get('#lws-schedule').emit('click');
+  browser.nodes.get('#lws-overview').emit('click');
+  assert.match(browser.content(), /<details data-alternatives open><summary>Alternative strategies \(0\)/);
+  browser.click('adjustment-restore');
+  assert.match(browser.content(), /Alternative strategies \([1-9]\d*\)/);
+  assert.doesNotMatch(browser.content(), /Undo dismissal/);
+});
+
+test('other adjustment dismissal remains in its dropdown', async () => {
+  const browser = stage5Browser();
+  await browser.flush();
+  assert.match(browser.content(), /<details data-other/);
+  browser.nodes.get('details[data-other]').open = true;
+  browser.click('dismiss', 1);
+  assert.match(browser.content(), /<details data-other open><summary>Other adjustment options<\/summary>[\s\S]*Undo dismissal[\s\S]*<\/details>/);
+});
+
+test('reversal is local to the session and invalidated by a different war', async () => {
+  const browser = stage5Browser();
+  await browser.flush();
+  chooseRendered(browser, 'Assumes a 7-hour first stacking cooldown and 8-hour cooldowns otherwise.');
+  browser.click('undo', 0);
+  const reload = stage5Browser(Object.fromEntries(browser.store));
+  await reload.flush();
+  assert.doesNotMatch(reload.content(), /Undo removal/);
+  browser.setWar(99, at('2026-11-26T21:00:00+01:00'));
+  await browser.refresh();
+  assert.doesNotMatch(browser.content(), /Undo removal/);
 });
 
 test('conditional strategy selection discloses fallback, adds no combat commitment, and switches atomically', async () => {
