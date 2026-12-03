@@ -2022,6 +2022,15 @@
     return at;
   }
 
+  function fallbackReadiness(ready, deadline, limit) {
+    const consequences = [];
+    if (ready > deadline) consequences.push(`${duration(ready - deadline)} late`);
+    if (Number.isFinite(limit) && ready > limit)
+      consequences.push(`${duration(ready - limit)} beyond your maximum allowed delay`);
+    return `With 8-hour cooldowns: ${fmt(ready)}` +
+      (consequences.length ? ` (${consequences.join('; ')})` : '') + '.';
+  }
+
   function adaptivePresentation(result, snapshot, tracked, now, stale,
     observedLogs = [], readinessLimit = null) {
     const plan = result?.baseline;
@@ -2044,16 +2053,14 @@
         : plan.scenarios.favourable) : null);
     const warnings = [];
     const supporting = [];
+    let doseRisk = false;
     const fallback = plan.fallback ?? plan.scenarios.conservative;
     if (conditional) {
       let warning = schedule?.firstStackCooldownHours
         ? 'Assumes a 7-hour first stacking cooldown and 8-hour cooldowns otherwise.'
         : `Assumes ${schedule.futureCooldownHours}-hour cooldowns.`;
       if (fallback.ready > plan.deadline) {
-        warning += ` With 8-hour cooldowns: ${fmt(fallback.ready)}.`;
-        if (Number.isFinite(readinessLimit) && fallback.ready > readinessLimit)
-          warning += ` Exceeds your readiness limit by ${duration(fallback.ready - readinessLimit)}.`;
-        warning += ' Check the plan after your next Xanax.';
+        warning += ` ${fallbackReadiness(fallback.ready, plan.deadline, readinessLimit)}`;
       }
       warnings.push(warning);
     }
@@ -2121,11 +2128,11 @@
         regular: kind === 'regular' ? [available] : [],
         stack: conservative.stack };
       const latestConservative = latestFirstDose(plan, reference);
-      const doseRisk = conditional && available != null &&
+      doseRisk = conditional && available != null &&
         latestConservative != null && Math.max(now, available) > latestConservative;
       if (doseRisk) {
         warnings[0] +=
-          ` Taking this ${kind === 'regular' ? 'training' : 'stacking'} Xanax at the planned time requires shorter future cooldowns to be ready on time. Check your cooldown after taking it.`;
+          ` Taking this ${kind === 'regular' ? 'training' : 'stacking'} Xanax at the planned time requires shorter future cooldowns to be ready on time.`;
       }
       if (available == null) action = 'On track';
       else if (now < available || asleepNow) action =
@@ -2139,6 +2146,8 @@
       else action = (kind === 'regular'
         ? 'Training Xanax available now' : 'Take Xanax, then refresh API');
     }
+    if (conditional && (fallback.ready > plan.deadline || doseRisk))
+      warnings[0] += ' Check your cooldown and plan after your next Xanax.';
     const events = [];
     for (const log of observedLogs) if (log.kind === 'use' || log.kind === 'od') {
       events.push({ at: log.at, title: log.kind === 'use'
@@ -2635,10 +2644,10 @@
           <label>Readiness offset (hours)<input name="offsetHours" type="number" min="-168" max="168" step="0.5"></label>
           <small>0 = ready at war start. Negative values mean earlier readiness. Positive values mean later readiness.</small>
           <label class="lws-check"><input name="requireFinalCooldown" type="checkbox">Clear drug cooldown by readiness time</label>
-          <label class="lws-check"><input name="sleepEnabled" type="checkbox">Respect sleep schedule</label>
+          <label class="lws-check lws-group-start"><input name="sleepEnabled" type="checkbox">Respect sleep schedule</label>
           <div class="lws-sleep-row"><label>Bedtime<input name="sleepStart" type="time"></label>
             <label>Wake-up time<input name="sleepEnd" type="time"></label></div>
-          <label>Manual war start (local)<input name="manualWar" type="datetime-local"></label>
+          <label class="lws-group-start">Manual war start (local)<input name="manualWar" type="datetime-local"></label>
           <small>Leave war start blank to use your faction's API.</small>
           <button type="submit">Save settings</button>
           <span id="lws-form-error" role="status"></span>
@@ -2646,10 +2655,10 @@
         <details id="lws-optimization"><summary>Optimization settings</summary>
           <form id="lws-optimization-form">
             <small>Set how much flexibility the planner may suggest. Changes are optional.</small>
-            <label class="lws-check"><input name="sleepSuggestionsEnabled" type="checkbox">Suggest sleep adjustments</label>
+            <label class="lws-check lws-group-start"><input name="sleepSuggestionsEnabled" type="checkbox">Suggest sleep adjustments</label>
             <label>Maximum bedtime delay (minutes)<input name="maxLaterBedtimeMinutes" type="number" min="0" max="10080" step="1"></label>
             <label>Maximum earlier alarm (minutes)<input name="maxEarlierWakeMinutes" type="number" min="0" max="10080" step="1"></label>
-            <label class="lws-check"><input name="readinessSuggestionsEnabled" type="checkbox">Suggest later readiness</label>
+            <label class="lws-check lws-group-start"><input name="readinessSuggestionsEnabled" type="checkbox">Suggest later readiness</label>
             <small>Maximum suggested delay beyond your normal readiness target.</small>
             <label>Maximum readiness delay (minutes)<input name="maxReadinessDelayMinutes" type="number" min="0" max="10080" step="1"></label>
             <button type="submit">Save optimization settings</button>
@@ -2710,7 +2719,7 @@
     .lws-event{border-left:2px solid #9c5edd;padding:5px 2px 7px 10px;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;min-width:0}
     .lws-event-main{display:grid;gap:2px;min-width:0;overflow-wrap:anywhere}
     .lws-event-main small{font-size:11px;color:#b8a7c9}
-    .lws-event-when{text-align:right;white-space:nowrap;font-size:11px;color:#c6aedc}
+    .lws-event-when{text-align:right;white-space:nowrap;font-size:13px;font-weight:700;color:#c6aedc}
     .lws-event.sleep{border-left-color:#655573}
     .lws-event.near{border-left-color:#fbbf24}
     .lws-event.observed{border-left-color:#4ade80}
@@ -2720,19 +2729,20 @@
     #lws-actions button{flex:1 1 120px;min-width:0}
     #lws-actions .danger{border-color:#b56c6c}
     #lws-settings{border-top:1px solid #39284a;padding-top:10px;margin-top:14px;min-width:0}
-    #lws-settings summary{cursor:pointer;font-weight:600}
+    #lws-settings summary{cursor:pointer;font-weight:700}
     #lws-form,#lws-form label,#lws-optimization-form,#lws-optimization-form label,#lws-api-controls label{display:grid;grid-template-columns:minmax(0,1fr);width:100%;min-width:0;max-width:100%;gap:8px}
     #lws-form,#lws-optimization-form{margin-top:10px}
-    #lws-form label,#lws-optimization-form label,#lws-api-settings label{gap:3px}
+    #lws-form label,#lws-optimization-form label,#lws-api-settings label{gap:3px;font-weight:600}
+    #lws-form .lws-group-start,#lws-optimization-form .lws-group-start{margin-top:8px}
     #lws-form .lws-check,#lws-optimization-form .lws-check{display:flex;align-items:center;gap:8px}
     #lws-form .lws-check input,#lws-optimization-form .lws-check input{width:auto;flex:none}
     #lws-form .lws-sleep-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;min-width:0}
     #lws-form .lws-sleep-row[hidden]{display:none}
-    #lws-form input,#lws-optimization-form input,#lws-api-key{display:block;width:100%;min-width:0;max-width:100%;margin:0;background:#21152e;color:#fff;border:1px solid #624275;border-radius:5px;padding:7px;font-size:16px}
-    #lws-form small,#lws-api-settings small{color:#b5a8c7}
+    #lws-form input,#lws-optimization-form input,#lws-api-key{display:block;width:100%;min-width:0;max-width:100%;margin:0;background:#21152e;color:#fff;border:1px solid #624275;border-radius:5px;padding:7px;font-size:13px;font-weight:400}
+    #lws-form small,#lws-optimization-form small,#lws-api-settings small{color:#b5a8c7}
     #lws-api-settings{border-top:1px solid #39284a;padding-top:10px;margin-top:14px;min-width:0}
     #lws-optimization{border-top:1px solid #39284a;padding-top:10px;margin-top:14px}
-    #lws-optimization summary{cursor:pointer;font-weight:600}
+    #lws-optimization summary{cursor:pointer;font-weight:700}
     #lws-optimization-error{color:#fda4af}
     .lws-suggestion{border:1px solid #65407f;border-radius:8px;padding:10px;display:grid;gap:6px}
     .lws-suggestion button{margin-right:6px}
@@ -2741,7 +2751,7 @@
     .lws-accepted small{display:block;color:#b8a7c9}
     .lws-accepted button{flex:none;width:auto;padding:4px 7px;font-size:11px}
     .lws-day{margin:5px 0 0;color:#d3b6ed}
-    #lws-api-settings summary{cursor:pointer;font-weight:600}
+    #lws-api-settings summary{cursor:pointer;font-weight:700}
     #lws-key-summary{float:right;color:#b8a7c9;font-size:11px;font-weight:400}
     #lws-api-controls{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;padding-top:12px;min-width:0}
     #lws-api-settings:not([open]) #lws-api-controls{display:none}
@@ -3081,10 +3091,9 @@
         : option.assumption === 'seven'
           ? 'Assumes 7-hour cooldowns.'
           : 'Fits with 8-hour cooldowns.'}</small>` +
-      (option.assumption === 'seven' && Number.isFinite(option.fallback?.ready)
-        ? `<small>With 8-hour cooldowns: ${esc(fmt(option.fallback.ready))}.</small>` : '') +
-      (Number.isFinite(eightHourReady) && eightHourReady > readinessLimit
-        ? `<small>Exceeds your readiness limit by ${esc(duration(eightHourReady - readinessLimit))}.</small>` : '') +
+      (Number.isFinite(eightHourReady) && (option.assumption === 'seven' ||
+          option.assumption === 'mixed_first_stack' || eightHourReady > readinessLimit)
+        ? `<small>${esc(fallbackReadiness(eightHourReady, option.plan.deadline, readinessLimit))}</small>` : '') +
       (Number.isFinite(decisionAt)
         ? `<small>${decisionAt <= Date.now() ? 'Decide now' : 'Decide by ' + esc(fmt(decisionAt))}. Check your drug cooldown first.</small>`
         : '') +
@@ -3101,20 +3110,26 @@
       optimizationPreferences.maxReadinessDelayMinutes * MINUTE;
     const projection = path => `With ${path.futureCooldownHours}-hour cooldowns: ` +
       `${path.projectedEnergy} E at ${fmt(path.energyReady)}, cooldown clear at ${fmt(path.cooldownClear)}.`;
+    const fallbackProjection = path => fallbackReadiness(path.ready, plan.deadline, limit) +
+      ` ${path.projectedEnergy} E ${path.energyReady === path.ready ? 'at readiness' : 'at ' + fmt(path.energyReady)},` +
+      ` cooldown clear ${path.cooldownClear === path.ready ? 'at readiness' : 'at ' + fmt(path.cooldownClear)}.`;
     return '<div class="lws-suggestion"><strong>Full-stack recovery</strong>' +
       '<small>Complete your stack by skipping remaining training Xanax and starting when the plan allows.</small>' +
       `<small>Projected readiness: ${esc(fmt(schedule.ready))}.</small>` +
       (option.changes.length ? '<small><b>Required changes</b></small>' : '') +
       option.changes.map(c => `<div>${esc(adjustmentDescription(c, warAt))}</div>`).join('') +
       '<small><b>Reliability</b></small>' +
-      `<small>${esc(projection(schedule))}</small>` +
-      (plan.conditional ? `<small>${esc(projection(fallback))}</small>` : '') +
-      (fallback.ready > limit
-        ? `<small>Exceeds your readiness limit by ${esc(duration(fallback.ready - limit))}.</small>` : '') +
+      (plan.conditional || fallback.ready <= limit ? `<small>${esc(projection(schedule))}</small>` : '') +
+      (plan.conditional || fallback.ready > limit ? `<small>${esc(fallbackProjection(fallback))}</small>` : '') +
       `<div><button type="button" data-act="accept" data-index="${index}">Select recovery strategy</button></div></div>`;
   }
 
   let alternativesOpen = false;
+  function selectedStrategyHtml(label) {
+    return '<div class="lws-accepted"><span>' + esc(label) + '</span>' +
+      (strategyUndo ? '<button type="button" data-act="strategy-undo">Undo selection</button>' +
+        '<button type="button" data-act="strategy-undo-dismiss" aria-label="Dismiss">X</button>' : '') + '</div>';
+  }
   function renderAdaptive() {
     const now = Date.now();
     const otherOpen = content.querySelector('details[data-other]')?.open ?? false;
@@ -3135,9 +3150,6 @@
     if (state.logError) html += `<p class="lws-muted">${esc(state.logError)}</p>`;
     if (state.actionMessage === 'Plan updated.' && now >= (state.successUntil ?? 0)) state.actionMessage = '';
     if (state.actionMessage) html += `<p role="status">${esc(state.actionMessage)}</p>`;
-    if (strategyUndo) html += '<div role="status">Strategy selected. ' +
-      '<button type="button" data-act="strategy-undo">Undo</button> ' +
-      '<button type="button" data-act="strategy-undo-dismiss" aria-label="Dismiss">X</button></div>';
     if (!war) html += caution(result?.review?.reason === 'war_removed'
       ? 'The previously planned war is no longer in the current war list. Review your agreed combat time.'
       : 'No war is currently verified. Your saved adjustments are retained while the API is unavailable.');
@@ -3168,6 +3180,8 @@
         war.at + settings.offsetHours * HOUR +
           optimizationPreferences.maxReadinessDelayMinutes * MINUTE)
       : null;
+    if (!view && tab === 'overview' && strategyUndo)
+      html += selectedStrategyHtml('Selected strategy');
     if (war && result?.accepted) {
       const scope = JSON.stringify([war.id ?? null, war.at]);
       if (adjustmentView.scope && adjustmentView.scope !== scope) {
@@ -3253,16 +3267,18 @@
           ? 'Were the earlier successful Xanax doses for training?'
           : 'Were your recent Xanax doses for training or stacking?') +
           '<button type="button" data-act="confirm-training">Confirm training Xanax</button>';
-        if (result.strategy?.recovering) html += '<small>Selected strategy: Full-stack recovery. Training ended.</small>';
+        let selectedStrategy = '';
+        if (result.strategy?.recovering) selectedStrategy = 'Selected strategy: Full-stack recovery. Training ended.';
         else if (result.strategy && !(result.baseline.stackState === 'pre' &&
             result.strategy.overdose && result.baseline.strategyFeasible === false))
-          html += (result.baseline.strategyFeasible === false
-            ? '<small>Possible recovery plan (not selected): ' : '<small>Selected strategy: ') +
+          selectedStrategy = (result.baseline.strategyFeasible === false
+            ? 'Possible recovery plan (not selected): ' : 'Selected strategy: ') +
             (view.schedule?.firstStackCooldownHours ? 'Assumes a 7-hour first stacking cooldown and 8-hour cooldowns otherwise'
               : view.schedule?.futureCooldownHours < 8 ? `Assumes ${view.schedule.futureCooldownHours}-hour cooldowns` : 'Fits with 8-hour cooldowns') +
             (result.baseline.stackState === 'active' || result.strategy.firstStackConsumed
               ? `. Training doses used: ${result.strategy.trainingDone} / ${result.strategy.trainingTarget}; training ended.`
-              : '. Training doses remaining: ' + Math.max(0, result.strategy.trainingTarget - result.strategy.trainingDone)) + '</small>';
+              : '. Training doses remaining: ' + Math.max(0, result.strategy.trainingTarget - result.strategy.trainingDone));
+        if (selectedStrategy || strategyUndo) html += selectedStrategyHtml(selectedStrategy || 'Selected strategy');
         if (view.opportunity && !stopped) html +=
           `<div class="lws-suggestion"><strong>${view.opportunity.committed
             ? 'Training Xanax available now' : 'An extra training Xanax may fit'}</strong>` +

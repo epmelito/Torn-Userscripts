@@ -866,7 +866,7 @@ test('reloading an armed mixed stack and observing the first dose consumes its a
   reloaded.nodes.get('#lws-schedule').emit('click');
   assert.doesNotMatch(reloaded.content(), /Train to 0 E before taking this Xanax/);
   reloaded.nodes.get('#lws-overview').emit('click');
-  assert.match(reloaded.content(), /With 8-hour cooldowns:.*Check the plan after your next Xanax/);
+  assert.match(reloaded.content(), /With 8-hour cooldowns:.*Check your cooldown and plan after your next Xanax/);
   assert.doesNotMatch(reloaded.content(), /first stacking cooldown/);
 });
 
@@ -907,7 +907,7 @@ test('mixed first stacking use is recognized automatically across refresh and re
     if (hours <= 7) assert.doesNotMatch(browser.content(),
       /Reassess after the next Xanax/);
     else assert.match(browser.content(),
-      /Check the plan after your next Xanax/);
+      /Check your cooldown and plan after your next Xanax/);
   }
 });
 
@@ -1014,13 +1014,13 @@ test('December multi-day choices render conditional alarms and preserve combat t
   assert.match(browser.content(), /Fri 4 Dec, 07:00 \(alarm\)/);
   assert.match(browser.content(), /Start fighting at Fri 4 Dec, 22:00/);
   assert.match(browser.content(), /With 8-hour cooldowns: Sat 5 Dec, 00:00/);
-  assert.match(browser.content(), /Exceeds your readiness limit by 2h\./);
+  assert.match(browser.content(), /With 8-hour cooldowns: Sat 5 Dec, 00:00 \([^<]*late; 2h beyond your maximum allowed delay\)\./);
   chooseRendered(browser, 'Extra training · Ready by war start · War-day alarm');
   const stored = JSON.parse(browser.store.get('likidy-warstack-web-adjustments-v1'));
   assert.equal(stored.strategy.trainingTarget, 4);
   assert.equal(stored.strategy.assumption, 'seven');
   assert.equal(stored.accepted.some(c => c.kind === 'readiness'), false);
-  assert.match(browser.content(), /Check the plan after your next Xanax/);
+  assert.match(browser.content(), /Check your cooldown and plan after your next Xanax/);
   assert.doesNotMatch(browser.content(), /Later readiness requires approval/);
 });
 
@@ -1066,8 +1066,9 @@ test('December overdose offers a full-stack recovery and saves it only with cons
   assert.match(browser.content(), /Xanax overdose confirmed at Wed 2 Dec, 15:03:05/);
   assert.match(browser.content(), /Thu 3 Dec, 14:55:06/);
   assert.match(browser.content(), /With 7-hour cooldowns: 1000 E at Fri 4 Dec, 14:00, cooldown clear at Fri 4 Dec, 21:00/);
-  assert.match(browser.content(), /With 8-hour cooldowns: 1000 E at Fri 4 Dec, 15:00, cooldown clear at Fri 4 Dec, 23:00/);
-  assert.match(browser.content(), /Exceeds your readiness limit by 1h/);
+  assert.match(browser.content(), /With 8-hour cooldowns: Fri 4 Dec, 23:00 \(2h late; 1h beyond your maximum allowed delay\)\. 1000 E at Fri 4 Dec, 15:00, cooldown clear at readiness\./);
+  const recoveryCard = browser.content().split('<div class="lws-suggestion"><strong>Full-stack recovery</strong>')[1].split('</div>')[0];
+  assert.equal((recoveryCard.match(/With 8-hour cooldowns/g) ?? []).length, 1);
   assert.doesNotMatch(browser.content(), /Sun 6 Dec, 08:00/);
   assert.equal(saved().accepted.some(c => c.kind === 'readiness'), false);
 
@@ -1217,7 +1218,7 @@ test('conditional strategy selection discloses fallback, adds no combat commitme
   assert.equal(state.strategy.assumption, 'seven');
   assert.match(browser.content(), /Training Xanax at Wed 25 Nov, 08:00/);
   assert.match(browser.content(), /Thu 26 Nov, 22:00/);
-  assert.match(browser.content(), /Check the plan after your next Xanax/);
+  assert.match(browser.content(), /Check your cooldown and plan after your next Xanax/);
   assert.doesNotMatch(browser.content(), /Later readiness requires approval/);
 });
 
@@ -1225,11 +1226,12 @@ test('successful feedback expires while storage errors remain actionable', async
   const browser = stage5Browser();
   await browser.flush();
   chooseRendered(browser, 'Assumes a 7-hour first stacking cooldown and 8-hour cooldowns otherwise.');
-  assert.match(browser.content(), /Strategy selected/);
+  assert.match(browser.content(), /Undo selection/);
   browser.setNow(at('2026-11-25T02:43:06+01:00'));
   browser.nodes.get('#lws-schedule').emit('click');
-  assert.match(browser.content(), /Strategy selected/);
+  assert.doesNotMatch(browser.content(), /Undo selection/);
   browser.nodes.get('#lws-overview').emit('click');
+  assert.match(browser.content(), /<div class="lws-accepted"><span>Selected strategy:[^<]*<\/span><button type="button" data-act="strategy-undo">Undo selection/);
   browser.failStorage(true);
   browser.click('undo', 0);
   assert.match(browser.content(), /Couldn&#39;t save your changes/);
@@ -1412,8 +1414,8 @@ test('adjustment cards use consistent headers, content order and reliability wor
     assert.match(card, /Select strategy<\/button><button type="button" data-act="dismiss"/);
     assert.doesNotMatch(card, /Preferred readiness:|Training Xanax at|All changes are needed|\+\d+ E/);
     if (card.includes('Assumes 7-hour cooldowns.')) {
-      assert.doesNotMatch(card, /Exceeds your readiness limit/);
-      assert.match(card, /Assumes 7-hour cooldowns\.<\/small><small>With 8-hour cooldowns: Fri 27 Nov, 00:00\./);
+      assert.doesNotMatch(card, /beyond your maximum allowed delay/);
+      assert.match(card, /Assumes 7-hour cooldowns\.<\/small><small>With 8-hour cooldowns: Fri 27 Nov, 00:00 \(2h late\)\./);
     }
   }
 });
@@ -1428,14 +1430,16 @@ test('strategy undo restores the prior selection in one write and survives refre
   chooseRendered(browser, 'Assumes 7-hour cooldowns.');
   await browser.refresh();
   browser.nodes.get('#lws-schedule').emit('click');
-  assert.match(browser.content(), /Strategy selected/);
+  assert.doesNotMatch(browser.content(), /Undo selection/);
+  browser.nodes.get('#lws-overview').emit('click');
+  assert.match(browser.content(), /Selected strategy:[\s\S]*data-act="strategy-undo">Undo selection/);
   const count = browser.writes.filter(k => k === key).length;
   browser.click('strategy-undo');
   const restored = JSON.parse(browser.store.get(key));
   assert.deepEqual(restored.accepted, before.accepted);
   assert.equal(restored.strategy.assumption, before.strategy.assumption);
   assert.equal(browser.writes.filter(k => k === key).length, count + 1);
-  assert.doesNotMatch(browser.content(), /Strategy selected/);
+  assert.doesNotMatch(browser.content(), /Undo selection/);
 });
 
 test('strategy undo remains available after storage failure and preserves uncertainty', async () => {
@@ -1449,7 +1453,7 @@ test('strategy undo remains available after storage failure and preserves uncert
   browser.click('strategy-undo');
   assert.equal(browser.store.get(key), selected);
   assert.match(browser.content(), /Could not restore the previous strategy/);
-  assert.match(browser.content(), /Strategy selected/);
+  assert.match(browser.content(), /Undo selection/);
   browser.failStorage(false);
   browser.setNow(at('2026-11-25T02:44:00+01:00'));
   browser.setApi({ xanax: 1, energy: 250, cooldown: 25200 });
@@ -1496,7 +1500,7 @@ test('stale selection leaves existing strategy undo intact', async () => {
   browser.setNow(at('2026-11-25T05:30:00+01:00'));
   browser.click('accept', 0);
   assert.equal(browser.store.get(key), prior);
-  assert.match(browser.content(), /Strategy selected/);
+  assert.match(browser.content(), /Undo selection/);
 });
 
 

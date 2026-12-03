@@ -63,7 +63,7 @@ test('selecting the seven-hour opportunity preserves combat consent and exposes 
   assert.ok(selected.baseline.fallback.ready > input.warAt);
   const view = web.adaptivePresentation(selected, input.snapshot, null, input.now, false);
   assert.equal(view.conditional, true);
-  assert.ok(view.warnings.some(w => /Check the plan after your next Xanax\./.test(w)));
+  assert.ok(view.warnings.some(w => /Check your cooldown and plan after your next Xanax\./.test(w)));
   assert.ok(!view.warnings.some(w => /Later readiness requires approval/.test(w)));
   assert.equal(step(input, JSON.parse(JSON.stringify(selected.state))).strategy.trainingTarget, 4);
 });

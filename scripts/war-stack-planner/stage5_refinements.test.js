@@ -291,8 +291,13 @@ test('conditional warnings combine risks and keep actionable final cooldown timi
   const view = web.adaptivePresentation(result, args.snapshot, null, now, false,
     [], deadline + HOUR);
   assert.equal(view.warnings.filter(w => w.startsWith('Assumes')).length, 1);
-  assert.match(view.warnings[0], /Assumes 7-hour cooldowns\. With 8-hour cooldowns: Fri 27 Nov, 01:00\. Exceeds your readiness limit by 3h\./);
-  assert.match(view.warnings[0], /Check the plan after your next Xanax\./);
+  assert.match(view.warnings[0], /Assumes 7-hour cooldowns\. With 8-hour cooldowns: Fri 27 Nov, 01:00 \(4h late; 3h beyond your maximum allowed delay\)\./);
+  const withinLimit = web.adaptivePresentation(result, args.snapshot, null, now, false,
+    [], deadline + 5 * HOUR);
+  assert.match(withinLimit.warnings[0], /With 8-hour cooldowns: Fri 27 Nov, 01:00 \(4h late\)\./);
+  assert.doesNotMatch(withinLimit.warnings[0], /beyond your maximum allowed delay/);
+  assert.match(view.warnings[0], /Check your cooldown and plan after your next Xanax\./);
+  assert.equal((view.warnings[0].match(/Check your cooldown/g) ?? []).length, 1);
   assert.doesNotMatch(view.warnings[0], /Later readiness requires approval/);
   assert.ok(view.supporting.includes('If you take stacking Xanax #3 at Thu 07:00, your last two cooldowns must total 14 hours or less to be ready by Thu 21:00.'), view.warnings.join(' | '));
   assert.doesNotMatch(view.warnings.join(' '), /useful recovery|acknowledged assumptions|unavailable periods|saved .*minutes/i);
