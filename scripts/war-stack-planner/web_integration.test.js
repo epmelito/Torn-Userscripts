@@ -182,6 +182,8 @@ test('authorized presentation separates preparation, conditional doses and readi
   assert.ok(conditional.warnings.some(w => w.startsWith('Assumes ')));
   assert.doesNotMatch(conditional.action, /^If /);
   assert.equal(conditional.events.some(e => /Stacking Xanax.*shorter cooldown only/.test(e.title)), false);
+  assert.ok(conditional.events.some(e => e.title.startsWith('Stacking Xanax #1') &&
+    e.detail === 'Train to 0 E before taking this Xanax.'));
   assert.ok(conditional.events.some(e => /Drug cooldown clear/.test(e.title) && e.projected));
   const impossible = make(at('2026-11-25T04:00:00+01:00'),
     at('2026-11-25T13:00:00+01:00'));
@@ -196,6 +198,13 @@ test('authorized presentation separates preparation, conditional doses and readi
   const activeView = web.adaptivePresentation(web.evaluateAlternatives(active),
     active.snapshot, { status: 'active', events: [] }, active.now, false);
   assert.equal(activeView.stage, 'STACKING');
+  assert.deepEqual(activeView.events.filter(e => e.title.startsWith('Stacking Xanax')).map(e => e.title.match(/^Stacking Xanax #\d+/)?.[0]),
+    ['Stacking Xanax #2', 'Stacking Xanax #3', 'Stacking Xanax #4']);
+  const ambiguous = { ...active, snapshot: { ...active.snapshot, energy: 275 } };
+  const ambiguousView = web.adaptivePresentation(web.evaluateAlternatives(ambiguous),
+    ambiguous.snapshot, { status: 'active', events: [] }, ambiguous.now, false);
+  assert.ok(ambiguousView.events.some(e => e.title === 'Stacking Xanax'));
+  assert.ok(ambiguousView.events.every(e => !/^Stacking Xanax #/.test(e.title)));
   const complete = make(at('2026-11-26T21:10:00+01:00'),
     at('2026-11-26T21:00:00+01:00'), { stackState: 'active',
       snapshot: { energy: 1000 }, settings: { sleepEnabled: false,
@@ -207,6 +216,40 @@ test('authorized presentation separates preparation, conditional doses and readi
   const stale = web.adaptivePresentation(shorterResult, shorter.snapshot,
     null, shorter.now, true);
   assert.match(stale.action, /Refresh API/);
+});
+
+test('active action wording and recovery evidence reflect current stacking', () => {
+  const now = at('2026-11-25T12:00:00+01:00');
+  const settings = { targetEnergy: 1000, offsetHours: 0, sleepEnabled: false,
+    requireFinalCooldown: true, sleepStart: '02:00', sleepEnd: '08:00', manualWar: '' };
+  const input = { now, warAt: now + 48 * HOUR, settings, stackState: 'active',
+    snapshot: { at: now, energy: 250, max: 150, cooldown: 3600, xanax: 1, overdoses: 1 } };
+  const result = web.evaluateAlternatives(input);
+  const view = (value, tracked = null, logs = []) =>
+    web.adaptivePresentation(value, input.snapshot, tracked, now, false, logs);
+  assert.match(view(result).action, /^Next stacking Xanax at /);
+  const available = { ...result, baseline: { ...result.baseline,
+    currentCooldownClear: now, recommended: { ...result.baseline.recommended,
+      stack: [now, ...result.baseline.recommended.stack.slice(1)] } } };
+  assert.match(view(available).action, /^Take your next stacking Xanax/);
+  const overdoseAt = now - 2 * HOUR;
+  const recovery = { ...result, strategy: { recovering: true,
+    overdose: { at: overdoseAt, cooldownClearAt: now - HOUR } } };
+  const historical = v => [...v.warnings, ...v.supporting].some(x => x.includes('Xanax overdose confirmed'));
+  assert.equal(historical(view(recovery)), true);
+  assert.equal(historical(view(recovery, { status: 'active', events: [{ kind: 'adopt', at: now }] })), true);
+  assert.equal(historical(view(recovery, null, [{ kind: 'use', at: overdoseAt - 1000 }])), true);
+  assert.equal(historical(view(recovery, null, [{ kind: 'use', at: now - 1000 }])), false);
+  assert.equal(historical(view({ ...recovery, strategy: { ...recovery.strategy,
+    observation: { latestUseAt: now - 1000 } } })), false);
+  assert.equal(historical(view(recovery, { status: 'active', detection: 'counter-and-bars',
+    events: [{ kind: 'inferred', since: overdoseAt + 1000, at: now - 1000 }] })), false);
+  const disrupted = view(recovery, { status: 'disrupted', events: [] });
+  assert.equal(historical(disrupted), true);
+  assert.ok(disrupted.warnings.some(w => w.includes('Possible overdose or unexpected Xanax use')));
+  const resolvedDisruption = view(recovery, { status: 'disrupted', events: [] }, [{ kind: 'use', at: now - 1000 }]);
+  assert.equal(historical(resolvedDisruption), false);
+  assert.ok(resolvedDisruption.warnings.some(w => w.includes('Possible overdose or unexpected Xanax use')));
 });
 
 test('Web runtime restores, accepts, persists and reuses an authorized plan', async () => {
@@ -847,6 +890,7 @@ test('adopting and stopping a stack preserves rolling logged Xanax history', asy
   browser.click('adopt');
   browser.nodes.get('#lws-schedule').emit('click');
   assert.equal(history(), before);
+  assert.match(browser.content(), /Stacking Xanax #2[\s\S]*Stacking Xanax #3[\s\S]*Stacking Xanax #4/);
   browser.failLogs(true);
   await browser.refresh();
   assert.equal(history(), before);

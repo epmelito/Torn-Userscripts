@@ -2092,9 +2092,16 @@
         : `Take the next planned Xanax by ${fmt(latest)}.`);
     if (result.strategy?.overdose) {
       const { at, cooldownClearAt } = result.strategy.overdose;
-      (result.strategy.recovering ? supporting : warnings).push(`Xanax overdose confirmed at ${fmt(at)}.` +
-        (cooldownClearAt === null ? '' : ` Observed drug cooldown clearance: ${fmt(cooldownClearAt)}.`));
-    } else if (tracked?.status === 'disrupted') warnings.push(
+      const loggedAfter = observedLogs.some(r => r.kind === 'use' && r.at > at && r.at <= now) ||
+        result.strategy.observation?.latestUseAt > at && result.strategy.observation.latestUseAt <= now;
+      const confirmedAfter = tracked?.events?.some(e => e.since >= at && e.at > at && e.at <= now &&
+        (e.kind === 'inferred' && tracked.detection === 'counter-and-bars' ||
+          e.kind === 'use' && e.note === 'Xanax counter increased; energy change supports a successful dose.'));
+      if (!loggedAfter && !confirmedAfter)
+        (result.strategy.recovering ? supporting : warnings).push(`Xanax overdose confirmed at ${fmt(at)}.` +
+          (cooldownClearAt === null ? '' : ` Observed drug cooldown clearance: ${fmt(cooldownClearAt)}.`));
+    }
+    if (tracked?.status === 'disrupted') warnings.push(
       'Possible overdose or unexpected Xanax use. Check your energy and drug cooldown.');
     const stage = ready?.status === 'ready_now' ? 'READY FOR WAR'
       : ready?.status === 'cooldown_pending' ? 'FINAL COOLDOWN'
@@ -2136,7 +2143,8 @@
       }
       if (available == null) action = 'On track';
       else if (now < available || asleepNow) action =
-        `${kind === 'regular' ? 'Training Xanax' : 'Start stacking'} at ` +
+        `${kind === 'regular' ? 'Training Xanax' : plan.stackState === 'active'
+          ? 'Next stacking Xanax' : 'Start stacking'} at ` +
         fmt(available);
       else if (kind === 'regular' && snapshot.energy > 750)
         action = 'Train to make room for 250 E before taking your Xanax.';
@@ -2144,7 +2152,8 @@
           snapshot.energy !== 0) action =
             'Train to 0 E before starting your stack';
       else action = (kind === 'regular'
-        ? 'Training Xanax available now' : 'Take Xanax, then refresh API');
+        ? 'Training Xanax available now' : plan.stackState === 'active'
+          ? 'Take your next stacking Xanax, then refresh API' : 'Take Xanax, then refresh API');
     }
     if (conditional && (fallback.ready > plan.deadline || doseRisk))
       warnings[0] += ' Check your cooldown and plan after your next Xanax.';
@@ -2157,10 +2166,15 @@
       for (const at of schedule.regular) events.push({
         at: Math.max(at, now, plan.currentCooldownClear ?? now),
         title: 'Training Xanax', projected: true });
+      const stackStartNumber = plan.stackState === 'pre' ? 1 :
+        snapshot.energy > 0 && snapshot.energy % 250 === 0 &&
+        schedule.projectedEnergy % 250 === 0 &&
+        schedule.projectedEnergy === snapshot.energy + schedule.stack.length * 250
+          ? schedule.projectedEnergy / 250 - schedule.stack.length + 1 : null;
       for (const [index, at] of schedule.stack.entries()) {
         events.push({ at: Math.max(at, now, plan.currentCooldownClear ?? now),
-          title: plan.stackState === 'pre'
-            ? `Stacking Xanax #${index + 1}` : 'Stacking Xanax',
+          title: stackStartNumber === null ? 'Stacking Xanax'
+            : `Stacking Xanax #${stackStartNumber + index}`,
           detail: plan.stackState === 'pre' && index === 0
             ? 'Train to 0 E before taking this Xanax.' : '',
           projected: true });
@@ -3259,7 +3273,7 @@
       if (tab === 'overview') {
         html += `<div class="lws-priority"><span class="lws-muted">${esc(view.stage)} · NEXT ACTION</span>` +
           `<strong>${esc(view.action)}</strong></div>`;
-        if (view.schedule?.stackStart != null && view.schedule.stackStart >= now &&
+        if (result.baseline.stackState === 'pre' && view.schedule?.stackStart != null && view.schedule.stackStart >= now &&
             !view.action.includes('Start stacking at '))
           html += field('Start stacking', fmt(view.schedule.stackStart));
         if (view.schedule?.stackStart >= now && result.baseline.stackState === 'pre' &&
