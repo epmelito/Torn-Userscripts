@@ -14,6 +14,7 @@ const HOUR = 3600000;
 function browserFixture(options = {}) {
   let now = options.now ?? at('2026-11-25T06:00:00+01:00');
   let failedWar = !!options.failWar;
+  let failedLogs = false;
   let failedStorage = false;
   let warAt = options.warAt ?? at('2026-11-25T23:00:00+01:00');
   let warId = 42;
@@ -93,6 +94,9 @@ function browserFixture(options = {}) {
       if (failedWar && url.includes('/faction/rankedwars')) {
         request.onerror(); return;
       }
+      if (failedLogs && url.includes('/user/log?')) {
+        request.onerror(); return;
+      }
       const data = url.includes('/user/bars')
         ? { bars: { energy: { current: energy,
           maximum: 150 } } }
@@ -128,6 +132,7 @@ function browserFixture(options = {}) {
     },
     setExtraWar: value => { extraWar = value; },
     failWar: value => { failedWar = value; },
+    failLogs: value => { failedLogs = value; },
     failStorage: value => { failedStorage = value; },
     refresh: async () => { element('#lws-refresh').emit('click'); await flush(); },
     tick: async () => { for (const fn of timers) fn(); await flush(); },
@@ -778,6 +783,61 @@ test('schedule leads with upcoming local days and collapses history', async () =
   assert.equal(scroll.scrollTop, 120);
   browser.nodes.get('#lws-overview').emit('click');
   assert.equal(scroll.scrollTop, 0);
+});
+
+test('adopting and stopping a stack preserves rolling logged Xanax history', async () => {
+  const now = at('2026-11-25T12:00:00+01:00');
+  const log = (id, kind, hoursAgo) => ({ id, details: { id: kind },
+    timestamp: (now - hoursAgo * HOUR) / 1000 });
+  const logs = [log('first-stack', 2290, 1), log('overdose', 2291, 12),
+    log('training', 2290, 24), log('first-stack', 2290, 1)];
+  const browser = browserFixture({ now, warAt: now + 48 * HOUR,
+    energy: 250, cooldown: 7 * 3600, xanax: 2, overdoses: 1, logs,
+    store: { 'likidy-warstack-web-api-key-v1': '1234567890abcdef',
+      'likidy-warstack-web-dose-logs-v1': JSON.stringify({ v: 1, fetchedAt: now,
+        capped: false, records: [{ id: 'outside-window', kind: 'od', at: now - 97 * HOUR }] }) } });
+  await browser.flush();
+  const history = () => browser.content().split('<details data-history')[1];
+  browser.nodes.get('#lws-schedule').emit('click');
+  const before = history();
+  assert.match(before, /Xanax history \(3\)/);
+  assert.match(before, /Xanax use logged[\s\S]*Tue 24 Nov, 12:00[\s\S]*class="lws-event observed overdose"[\s\S]*Overdose logged[\s\S]*Wed 25 Nov, 00:00[\s\S]*Xanax use logged[\s\S]*Wed 25 Nov, 11:00/);
+  browser.nodes.get('#lws-overview').emit('click');
+  browser.click('adopt');
+  browser.nodes.get('#lws-schedule').emit('click');
+  assert.equal(history(), before);
+  browser.failLogs(true);
+  await browser.refresh();
+  assert.equal(history(), before);
+  browser.nodes.get('#lws-overview').emit('click');
+  browser.click('end');
+  browser.nodes.get('#lws-schedule').emit('click');
+  assert.equal(history(), before);
+});
+
+test('only successful logs from the tracked period suppress tracker history', async () => {
+  const now = at('2026-11-25T12:00:00+01:00');
+  const warAt = now + 48 * HOUR;
+  const startedAt = now - HOUR;
+  const snapshot = { at: startedAt, energy: 250, max: 150,
+    cooldown: 3600, xanax: 1, overdoses: 0 };
+  const tracker = web.beginTracker(snapshot, { at: warAt, id: 42 }, true);
+  tracker.events.push({ kind: 'use', at: now - 30 * 60000 });
+  const browser = browserFixture({ now, warAt, energy: 250, cooldown: 0, xanax: 1,
+    store: { 'likidy-warstack-web-api-key-v1': '1234567890abcdef',
+      'likidy-warstack-web-tracker-v1': JSON.stringify(tracker),
+      'likidy-warstack-web-dose-logs-v1': JSON.stringify({ v: 1, fetchedAt: now,
+        capped: false, records: [{ id: 'earlier', kind: 'use', at: startedAt - HOUR }] }) } });
+  await browser.flush();
+  browser.failLogs(true);
+  await browser.refresh();
+  browser.nodes.get('#lws-schedule').emit('click');
+  assert.match(browser.content(), /Xanax use logged[\s\S]*Xanax use observed/);
+  browser.failLogs(false);
+  browser.setApi({ logs: [{ id: 'tracked', details: { id: 2290 }, timestamp: startedAt / 1000 }] });
+  await browser.refresh();
+  assert.match(browser.content(), /Xanax history \(2\)/);
+  assert.doesNotMatch(browser.content(), /Xanax use observed/);
 });
 
 test('conditional training dose names its future cooldown dependency', async () => {

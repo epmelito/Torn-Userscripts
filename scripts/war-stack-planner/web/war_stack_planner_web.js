@@ -3173,8 +3173,7 @@
       field('Drug cooldown', duration(cd * 1000)) + '</div>';
     const observedLogs = validLogCache(drugLogs)
       ? drugLogs.records.filter(r => r.at <= now &&
-        (r.at >= (tracked?.startedAt ?? now - 96 * HOUR) ||
-          r.kind === 'od' && r.at === result?.strategy?.overdose?.at)) : [];
+        r.at >= now - 96 * HOUR) : [];
     const view = result?.baseline && s
       ? adaptivePresentation(result, s, tracked, now, stale, observedLogs,
         war.at + settings.offsetHours * HOUR +
@@ -3220,7 +3219,7 @@
         view.supporting = [];
         view.events = view.events.filter(e => !e.projected && !e.sleep);
       }
-      if (tracked && !observedLogs.some(r => r.kind === 'use')) {
+      if (tracked && !observedLogs.some(r => r.kind === 'use' && r.at >= tracked.startedAt)) {
         for (const event of tracked.events) if (event.kind === 'use' ||
             event.kind === 'od' || event.kind === 'inferred') {
           view.events.push({ at: event.at, observed: true,
