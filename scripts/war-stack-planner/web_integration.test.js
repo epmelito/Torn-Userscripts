@@ -1078,13 +1078,7 @@ test('December overdose offers a full-stack recovery and saves it only with cons
   assert.match(browser.content(), /Select a recovery strategy in Overview to restore your schedule/);
   browser.nodes.get('#lws-overview').emit('click');
   const before = browser.store.get(key);
-  browser.sandbox.window.confirm = message => {
-    assert.match(message, /remaining training Xanax/);
-    return false;
-  };
-  chooseRendered(browser, 'Full-stack recovery');
-  assert.equal(browser.store.get(key), before);
-  browser.sandbox.window.confirm = () => true;
+  browser.sandbox.window.confirm = () => { throw Error('unexpected confirmation'); };
   chooseRendered(browser, 'Full-stack recovery');
   assert.match(browser.content(), /Selected strategy: Full-stack recovery/);
   assert.doesNotMatch(browser.content(), /Confirm training Xanax|Were the earlier successful/);
@@ -1093,6 +1087,12 @@ test('December overdose offers a full-stack recovery and saves it only with cons
   assert.match(browser.content(), /Start stacking at Thu 3 Dec, 14:55:06/);
   assert.doesNotMatch(browser.content(), /without affecting your current plan/);
   assert.deepEqual(saved().accepted, JSON.parse(before).accepted);
+  browser.click('strategy-undo');
+  assert.equal(saved().strategy.recovering, undefined);
+  assert.equal(saved().strategy.unclassifiedUses, 1);
+  assert.deepEqual(saved().accepted, JSON.parse(before).accepted);
+  assert.deepEqual(saved().strategy.overdose, JSON.parse(before).strategy.overdose);
+  chooseRendered(browser, 'Full-stack recovery');
 
   const reload = browserFixture({ ...postOverdose, store: Object.fromEntries(browser.store) });
   await reload.flush();
@@ -1126,14 +1126,7 @@ test('December overdose offers a full-stack recovery and saves it only with cons
 
   singleRefresh.click('undo', 0);
   assert.match(singleRefresh.content(), /Start fighting at Fri 4 Dec, 22:00/);
-  const withoutAlarm = singleRefresh.store.get(key);
-  singleRefresh.sandbox.window.confirm = message => {
-    assert.match(message, /Start fighting at Fri 4 Dec, 22:00/);
-    return false;
-  };
-  chooseRendered(singleRefresh, 'Full-stack recovery');
-  assert.equal(singleRefresh.store.get(key), withoutAlarm);
-  singleRefresh.sandbox.window.confirm = () => true;
+  singleRefresh.sandbox.window.confirm = () => { throw Error('unexpected confirmation'); };
   chooseRendered(singleRefresh, 'Full-stack recovery');
   const agreed = JSON.parse(singleRefresh.store.get(key)).accepted[0];
   assert.equal(agreed.kind, 'readiness');
@@ -1218,7 +1211,7 @@ test('conditional strategy selection discloses fallback, adds no combat commitme
   browser.sandbox.window.confirm = message => { prompts.push(message); return true; };
   assert.match(browser.content(), /Training Xanax: Unchanged/);
   chooseRendered(browser, 'Assumes 7-hour cooldowns.');
-  assert.match(prompts[0], /Remove\/replace:/);
+  assert.equal(prompts.length, 0);
   const state = JSON.parse(browser.store.get('likidy-warstack-web-adjustments-v1'));
   assert.equal(state.accepted.length, 0);
   assert.equal(state.strategy.assumption, 'seven');
@@ -1232,10 +1225,10 @@ test('successful feedback expires while storage errors remain actionable', async
   const browser = stage5Browser();
   await browser.flush();
   chooseRendered(browser, 'Assumes a 7-hour first stacking cooldown and 8-hour cooldowns otherwise.');
-  assert.match(browser.content(), /Plan updated\./);
+  assert.match(browser.content(), /Strategy selected/);
   browser.setNow(at('2026-11-25T02:43:06+01:00'));
   browser.nodes.get('#lws-schedule').emit('click');
-  assert.doesNotMatch(browser.content(), /Plan updated\./);
+  assert.match(browser.content(), /Strategy selected/);
   browser.nodes.get('#lws-overview').emit('click');
   browser.failStorage(true);
   browser.click('undo', 0);
@@ -1253,6 +1246,7 @@ test('changing the API account key clears selected intent with the existing acco
   browser.nodes.get('#lws-key-save').emit('click');
   await browser.flush();
   assert.equal(browser.store.has('likidy-warstack-web-adjustments-v1'), false);
+  assert.doesNotMatch(browser.content(), /data-act="strategy-undo"/);
 });
 
 test('selected mixed strategy tracks training then recognizes its first stack automatically', async () => {
@@ -1296,11 +1290,8 @@ test('review runtime: active recovery closes training phase without fabricating 
   assert.equal(prior.strategy.trainingDone, 0);
   assert.equal(prior.strategy.firstStackConsumed, true);
   assert.equal(prior.accepted.some(c => c.kind === 'readiness'), false);
-  browser.sandbox.window.confirm = () => false;
-  chooseRendered(browser, ' · Delayed readiness · ');
-  assert.equal(JSON.parse(browser.store.get(key)).accepted.some(c => c.kind === 'readiness'), false);
-  browser.sandbox.window.confirm = () => true;
-  chooseRendered(browser, ' · Delayed readiness · ');
+  browser.sandbox.window.confirm = () => { throw Error('unexpected confirmation'); };
+  chooseRendered(browser, 'Delayed readiness');
   const accepted = JSON.parse(browser.store.get(key));
   assert.equal(accepted.accepted.find(c => c.kind === 'readiness').toAt,
     at('2026-11-27T00:00:00+01:00'));
@@ -1425,4 +1416,252 @@ test('adjustment cards use consistent headers, content order and reliability wor
       assert.match(card, /Assumes 7-hour cooldowns\.<\/small><small>With 8-hour cooldowns: Fri 27 Nov, 00:00\./);
     }
   }
+});
+
+
+test('strategy undo restores the prior selection in one write and survives refresh and tabs', async () => {
+  const browser = stage5Browser();
+  await browser.flush();
+  const key = 'likidy-warstack-web-adjustments-v1';
+  chooseRendered(browser, 'Assumes a 7-hour first stacking cooldown and 8-hour cooldowns otherwise.');
+  const before = JSON.parse(browser.store.get(key));
+  chooseRendered(browser, 'Assumes 7-hour cooldowns.');
+  await browser.refresh();
+  browser.nodes.get('#lws-schedule').emit('click');
+  assert.match(browser.content(), /Strategy selected/);
+  const count = browser.writes.filter(k => k === key).length;
+  browser.click('strategy-undo');
+  const restored = JSON.parse(browser.store.get(key));
+  assert.deepEqual(restored.accepted, before.accepted);
+  assert.equal(restored.strategy.assumption, before.strategy.assumption);
+  assert.equal(browser.writes.filter(k => k === key).length, count + 1);
+  assert.doesNotMatch(browser.content(), /Strategy selected/);
+});
+
+test('strategy undo remains available after storage failure and preserves uncertainty', async () => {
+  const browser = stage5Browser();
+  await browser.flush();
+  chooseRendered(browser, 'Assumes a 7-hour first stacking cooldown and 8-hour cooldowns otherwise.');
+  chooseRendered(browser, 'Assumes 7-hour cooldowns.');
+  const key = 'likidy-warstack-web-adjustments-v1';
+  const selected = browser.store.get(key);
+  browser.failStorage(true);
+  browser.click('strategy-undo');
+  assert.equal(browser.store.get(key), selected);
+  assert.match(browser.content(), /Could not restore the previous strategy/);
+  assert.match(browser.content(), /Strategy selected/);
+  browser.failStorage(false);
+  browser.setNow(at('2026-11-25T02:44:00+01:00'));
+  browser.setApi({ xanax: 1, energy: 250, cooldown: 25200 });
+  await browser.refresh();
+  const observed = browser.store.get(key);
+  browser.click('strategy-undo');
+  const restored = JSON.parse(browser.store.get(key));
+  assert.equal(restored.strategy.uncertainTraining, true);
+  assert.equal(restored.strategy.unclassifiedUses, 1);
+  assert.notEqual(browser.store.get(key), observed);
+});
+
+test('strategy undo is invalidated on war change', async () => {
+  const browser = stage5Browser();
+  await browser.flush();
+  chooseRendered(browser, 'Assumes a 7-hour first stacking cooldown and 8-hour cooldowns otherwise.');
+  browser.setWar(77, at('2026-11-28T21:00:00+01:00'));
+  await browser.refresh();
+  assert.doesNotMatch(browser.content(), /data-act="strategy-undo"/);
+});
+
+
+test('expired prior adjustments cannot be restored', async () => {
+  const browser = stage5Browser();
+  await browser.flush();
+  chooseRendered(browser, 'Assumes a 7-hour first stacking cooldown and 8-hour cooldowns otherwise.');
+  chooseRendered(browser, 'Assumes 7-hour cooldowns.');
+  browser.setNow(at('2026-11-26T09:00:00+01:00'));
+  browser.setApi({ cooldown: 0 });
+  await browser.refresh();
+  const key = 'likidy-warstack-web-adjustments-v1';
+  const before = browser.store.get(key);
+  browser.click('strategy-undo');
+  assert.match(browser.content(), /cannot be restored/);
+  assert.equal(browser.store.get(key), before);
+});
+
+test('stale selection leaves existing strategy undo intact', async () => {
+  const browser = stage5Browser();
+  await browser.flush();
+  chooseRendered(browser, 'Assumes a 7-hour first stacking cooldown and 8-hour cooldowns otherwise.');
+  const key = 'likidy-warstack-web-adjustments-v1';
+  const prior = browser.store.get(key);
+  browser.setNow(at('2026-11-25T05:30:00+01:00'));
+  browser.click('accept', 0);
+  assert.equal(browser.store.get(key), prior);
+  assert.match(browser.content(), /Strategy selected/);
+});
+
+
+test('dismissing strategy undo does not change the selected plan', async () => {
+  const browser = stage5Browser();
+  await browser.flush();
+  chooseRendered(browser, 'Assumes a 7-hour first stacking cooldown and 8-hour cooldowns otherwise.');
+  const key = 'likidy-warstack-web-adjustments-v1';
+  const selected = browser.store.get(key);
+  browser.click('strategy-undo-dismiss');
+  assert.equal(browser.store.get(key), selected);
+  assert.doesNotMatch(browser.content(), /data-act="strategy-undo"/);
+});
+
+
+test('strategy undo retains confirmed training progress', async () => {
+  const browser = stage5Browser();
+  await browser.flush();
+  chooseRendered(browser, 'Assumes 7-hour cooldowns.');
+  chooseRendered(browser, 'Normal sleep');
+  browser.setNow(at('2026-11-25T08:00:00+01:00'));
+  browser.setApi({ energy: 0, cooldown: 0 });
+  await browser.refresh();
+  browser.setNow(at('2026-11-25T08:00:30+01:00'));
+  browser.setApi({ energy: 250, cooldown: 25200, xanax: 1 });
+  await browser.refresh();
+  const key = 'likidy-warstack-web-adjustments-v1';
+  assert.equal(JSON.parse(browser.store.get(key)).strategy.trainingDone, 1);
+  browser.click('strategy-undo');
+  assert.match(browser.content(), /Previous strategy restored/);
+  assert.equal(JSON.parse(browser.store.get(key)).strategy.trainingDone, 1);
+});
+
+
+test('strategy undo preserves a confirmed overdose after selection', async () => {
+  const browser = stage5Browser();
+  await browser.flush();
+  chooseRendered(browser, 'Assumes 7-hour cooldowns.');
+  chooseRendered(browser, 'Normal sleep');
+  const now = at('2026-11-25T02:44:00+01:00');
+  browser.setNow(now);
+  browser.setApi({ xanax: 1, overdoses: 1, energy: 0, cooldown: 25200,
+    logs: [{ id: 'od-undo', details: { id: 2291 }, timestamp: now / 1000 }] });
+  await browser.refresh();
+  const key = 'likidy-warstack-web-adjustments-v1';
+  const overdose = JSON.parse(browser.store.get(key)).strategy.overdose;
+  assert.ok(overdose);
+  browser.click('strategy-undo');
+  assert.match(browser.content(), /Previous strategy restored/);
+  assert.deepEqual(JSON.parse(browser.store.get(key)).strategy.overdose, overdose);
+});
+
+test('strategy undo retains first-stack consumption and tracker history', async () => {
+  const browser = stage5Browser();
+  await browser.flush();
+  chooseRendered(browser, 'Assumes 7-hour cooldowns.');
+  chooseRendered(browser, 'Normal sleep');
+  browser.setNow(at('2026-11-25T02:44:00+01:00'));
+  browser.setApi({ energy: 250, cooldown: 25200, xanax: 1 });
+  await browser.refresh();
+  browser.click('adopt');
+  const trackerKey = 'likidy-warstack-web-tracker-v1';
+  const tracker = browser.store.get(trackerKey);
+  assert.ok(tracker);
+  browser.click('strategy-undo');
+  assert.match(browser.content(), /Previous strategy restored/);
+  const state = JSON.parse(browser.store.get('likidy-warstack-web-adjustments-v1'));
+  assert.equal(state.strategy.firstStackConsumed, true);
+  assert.equal(browser.store.get(trackerKey), tracker);
+});
+
+test('strategy undo rejects observed uses exceeding the restored objective', async () => {
+  const browser = stage5Browser();
+  await browser.flush();
+  chooseRendered(browser, 'Assumes 7-hour cooldowns.');
+  chooseRendered(browser, 'Normal sleep');
+  browser.setNow(at('2026-11-25T02:44:00+01:00'));
+  browser.setApi({ energy: 250, cooldown: 25200, xanax: 2 });
+  await browser.refresh();
+  const key = 'likidy-warstack-web-adjustments-v1';
+  const before = browser.store.get(key);
+  browser.click('strategy-undo');
+  assert.match(browser.content(), /cannot be safely restored/);
+  assert.equal(browser.store.get(key), before);
+});
+
+
+test('undo of the first strategy immediately restores the unselected plan', async () => {
+  const browser = stage5Browser();
+  await browser.flush();
+  const key = 'likidy-warstack-web-adjustments-v1';
+  chooseRendered(browser, 'Assumes 7-hour cooldowns.');
+  assert.ok(JSON.parse(browser.store.get(key)).strategy);
+  browser.click('strategy-undo');
+  assert.match(browser.content(), /Previous strategy restored/);
+  assert.equal(JSON.parse(browser.store.get(key)).strategy, undefined);
+});
+
+test('undo of the first strategy retains unclassified observed use', async () => {
+  const browser = stage5Browser();
+  await browser.flush();
+  const key = 'likidy-warstack-web-adjustments-v1';
+  chooseRendered(browser, 'Assumes 7-hour cooldowns.');
+  browser.setNow(at('2026-11-25T02:44:00+01:00'));
+  browser.setApi({ xanax: 1, energy: 250, cooldown: 25200 });
+  await browser.refresh();
+  const before = browser.store.get(key);
+  assert.equal(JSON.parse(before).strategy.unclassifiedUses, 1);
+  browser.click('strategy-undo');
+  assert.match(browser.content(), /cannot be safely restored/);
+  assert.equal(browser.store.get(key), before);
+});
+
+test('undo of the first strategy retains confirmed overdose evidence', async () => {
+  const browser = stage5Browser();
+  await browser.flush();
+  const key = 'likidy-warstack-web-adjustments-v1';
+  chooseRendered(browser, 'Assumes 7-hour cooldowns.');
+  const now = at('2026-11-25T02:44:00+01:00');
+  browser.setNow(now);
+  browser.setApi({ xanax: 1, overdoses: 1, energy: 0, cooldown: 25200,
+    logs: [{ id: 'first-od', details: { id: 2291 }, timestamp: now / 1000 }] });
+  await browser.refresh();
+  const before = browser.store.get(key);
+  assert.ok(JSON.parse(before).strategy.overdose);
+  browser.click('strategy-undo');
+  assert.match(browser.content(), /cannot be safely restored/);
+  assert.equal(browser.store.get(key), before);
+});
+
+
+test('undo of the first strategy retains confirmed training progress', async () => {
+  const browser = stage5Browser();
+  await browser.flush();
+  const key = 'likidy-warstack-web-adjustments-v1';
+  chooseRendered(browser, 'Assumes 7-hour cooldowns.');
+  browser.setNow(at('2026-11-25T08:00:00+01:00'));
+  browser.setApi({ energy: 0, cooldown: 0 });
+  await browser.refresh();
+  browser.setNow(at('2026-11-25T08:00:30+01:00'));
+  browser.setApi({ energy: 250, cooldown: 25200, xanax: 1 });
+  await browser.refresh();
+  const before = browser.store.get(key);
+  assert.equal(JSON.parse(before).strategy.trainingDone, 1);
+  browser.click('strategy-undo');
+  assert.match(browser.content(), /cannot be safely restored/);
+  assert.equal(browser.store.get(key), before);
+});
+
+test('undo of the first strategy retains observed stack progress and tracker', async () => {
+  const browser = stage5Browser();
+  await browser.flush();
+  const key = 'likidy-warstack-web-adjustments-v1';
+  const trackerKey = 'likidy-warstack-web-tracker-v1';
+  chooseRendered(browser, 'Assumes 7-hour cooldowns.');
+  browser.setNow(at('2026-11-25T02:44:00+01:00'));
+  browser.setApi({ energy: 250, cooldown: 25200 });
+  await browser.refresh();
+  browser.click('adopt');
+  const before = browser.store.get(key);
+  const tracker = browser.store.get(trackerKey);
+  assert.ok(tracker);
+  assert.equal(JSON.parse(before).strategy.firstStackConsumed, true);
+  browser.click('strategy-undo');
+  assert.match(browser.content(), /cannot be safely restored/);
+  assert.equal(browser.store.get(key), before);
+  assert.equal(browser.store.get(trackerKey), tracker);
 });
