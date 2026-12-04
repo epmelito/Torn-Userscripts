@@ -2379,6 +2379,7 @@
   };
   let strategyUndo = null;
   let adjustmentUndo = null;
+  let pendingConfirmation = null;
   let tab = 'overview';
   let isOpen = false;
  
@@ -2757,6 +2758,7 @@
     .lws-event.overdose .lws-event-when{color:inherit}
     #lws-actions{display:flex;flex-wrap:wrap;gap:8px;min-width:0}
     #lws-actions button{flex:1 1 120px;min-width:0}
+    #lws-actions .lws-resume{flex:0 0 auto}
     #lws-actions .danger{border-color:#b56c6c}
     #lws-settings{border-top:1px solid #39284a;padding-top:10px;margin-top:14px;min-width:0}
     #lws-settings summary{cursor:pointer;font-weight:700}
@@ -2965,7 +2967,7 @@
       String(item.id ?? item.war_id ?? '') === String(war.id ?? '')) ? war : null;
   }
 
-  function runPlanner(action = null) {
+  function runPlanner(action = null, readOnly = false) {
     const now = Date.now();
     const war = chooseWar(now);
     if (strategyUndo && (strategyUndo.apiKey !== apiKey || war &&
@@ -2974,7 +2976,7 @@
     if (adjustmentUndo && (adjustmentUndo.apiKey !== apiKey || war &&
         JSON.stringify(adjustmentScope({ warAt: war.at, settings, optimizationPreferences }, war)) !== adjustmentUndo.scope))
       adjustmentUndo = null;
-    if (war && state.stoppedWar && !stoppedForWar(state.stoppedWar, war)) {
+    if (!readOnly && war && state.stoppedWar && !stoppedForWar(state.stoppedWar, war)) {
       if (remove(STOP_KEY)) state.stoppedWar = null;
       else storageError = true;
     }
@@ -2986,6 +2988,8 @@
       ? 'confirmed_absent' : 'unavailable';
     if (strategyUndo && !war && warStatus === 'confirmed_absent') strategyUndo = null;
     if (adjustmentUndo && !war && warStatus === 'confirmed_absent') adjustmentUndo = null;
+    if (readOnly) return { war, tracked, stale,
+      result: !war && state.planning?.baseline ? null : state.planning };
     if (!war || stale) {
       if (action?.type === 'accept' || action?.type === 'dismiss' ||
           action?.type === 'undo') state.actionMessage =
@@ -3189,7 +3193,24 @@
       `</span><button type="button" data-act="adjustment-restore">Undo ${adjustmentUndo.kind === 'removal' ? 'removal' : 'dismissal'}</button>` +
       '<button type="button" data-act="adjustment-undo-dismiss" aria-label="Dismiss undo" title="Dismiss undo">X</button></div>';
   }
-  function renderAdaptive() {
+  function confirmationContext() {
+    const war = chooseWar(Date.now());
+    return JSON.stringify([apiKey, war, settings, optimizationPreferences,
+      adjustmentState, tracker, state.snapshot, state.warList, state.stoppedWar]);
+  }
+  function confirmationHtml(action) {
+    return pendingConfirmation?.action === action
+      ? `<div class="lws-suggestion" role="status"><span>${esc(pendingConfirmation.message)}</span>` +
+        `<div><button type="button" data-act="confirm-pending">${esc(pendingConfirmation.label)}</button>` +
+        '<button type="button" data-act="cancel-pending">Cancel</button></div></div>' : '';
+  }
+  function requestConfirmation(action, message, label) {
+    pendingConfirmation = { action, message, label, context: confirmationContext(),
+      apiKey, scope: JSON.stringify(chooseWar(Date.now())) };
+    state.actionMessage = '';
+    render(true);
+  }
+  function renderAdaptive(readOnly = false) {
     const now = Date.now();
     const other = content.querySelector('details[data-other]');
     if (other) otherSuggestionsOpen = other.open;
@@ -3197,7 +3218,9 @@
     if (alternatives) alternativesOpen = alternatives.open;
     const acceptedOpen = content.querySelector('details[data-accepted]')?.open ?? false;
     const historyOpen = content.querySelector('details[data-history]')?.open ?? false;
-    const { war, tracked, stale, result } = runPlanner();
+    const { war, tracked, stale, result } = runPlanner(null, readOnly);
+    if (pendingConfirmation && (pendingConfirmation.apiKey !== apiKey ||
+        pendingConfirmation.scope !== JSON.stringify(war))) pendingConfirmation = null;
     const s = state.snapshot;
     const cd = remainingCooldown(now);
     launcher.classList.remove('lws-risk', 'lws-due', 'lws-ready');
@@ -3223,6 +3246,7 @@
       if (war && result.review.reason !== 'war_changed') html +=
         '<button type="button" data-act="review-keep">Keep combat time</button>';
       html += '<button type="button" data-act="review-discard">Discard old adjustments</button></div>';
+      html += confirmationHtml('review-discard');
     }
     if (war) html += `<div class="lws-grid">${field('War starts', fmt(war.at))}` +
       field('War countdown', now >= war.at ? 'War underway' : duration(war.at - now)) +
@@ -3242,7 +3266,7 @@
     if (!view && tab === 'overview' && strategyUndo)
       html += selectedStrategyHtml('Selected strategy');
     if (!view && tab === 'overview' && adjustmentUndo) html += adjustmentUndoHtml();
-    if (war && result?.accepted) {
+    if (!readOnly && war && result?.accepted) {
       const scope = JSON.stringify([war.id ?? null, war.at]);
       if (adjustmentView.scope && adjustmentView.scope !== scope) {
         const next = { v: 1, scope, hidden: [], surfaced: [] };
@@ -3410,18 +3434,22 @@
             overdoseRecoveryHtml(result.overdoseRecovery, state.shownSuggestions.length, war.at));
           state.shownSuggestions.push(result.overdoseRecovery);
         }
-        html += '<div id="lws-actions">';
-        if (tracked) html += '<button type="button" class="danger" data-act="end">Stop tracking</button>';
-        else if (!stale && now < war.at && s.energy === 0 && cd === 0 &&
-            (result.baseline.next?.kind === 'stack' &&
-              result.baseline.next.at <= now ||
-              !result.baseline.recommended &&
-              result.mixed?.next?.kind === 'stack' &&
-              result.mixed.next.at <= now))
-          html += '<button type="button" data-act="start">Start stack tracking (0 E)</button>';
-        else if (!stale && now < war.at && s.energy > s.max)
-          html += '<button type="button" data-act="adopt">Adopt existing stack (unverified)</button>';
-        html += '</div>';
+        if (tracked && pendingConfirmation?.action === 'end') html += confirmationHtml('end');
+        else {
+          html += '<div id="lws-actions">';
+          if (tracked) html += '<button type="button" class="lws-resume" data-act="end">Resume normal training</button>';
+          else if (!stale && now < war.at && s.energy === 0 && cd === 0 &&
+              (result.baseline.next?.kind === 'stack' &&
+                result.baseline.next.at <= now ||
+                !result.baseline.recommended &&
+                result.mixed?.next?.kind === 'stack' &&
+                result.mixed.next.at <= now))
+            html += '<button type="button" data-act="start">Start stack tracking (0 E)</button>';
+          else if (!stale && now < war.at && s.energy > s.max)
+            html += '<button type="button" data-act="adopt">Adopt existing stack (unverified)</button>';
+          html += '</div>';
+          html += confirmationHtml('start') + confirmationHtml('adopt');
+        }
       } else {
         html += '<strong>Upcoming schedule</strong>';
         if (!stopped && result.overdoseRecovery) html +=
@@ -3456,14 +3484,34 @@
       state.updatedAt ? `Read ${short(state.updatedAt)}` : 'Not refreshed');
   }
  
-  function render() {
-    renderAdaptive();
+  function render(readOnly = false) {
+    renderAdaptive(readOnly);
   }
 
   content.addEventListener('click', event => {
     const button = event.target.closest?.('button[data-act]');
-    const action = button?.dataset.act;
+    let action = button?.dataset.act;
     const index = Number(button?.dataset.index);
+    let confirmed = false;
+    if (action === 'cancel-pending') {
+      pendingConfirmation = null;
+      state.actionMessage = '';
+      render(true);
+      return;
+    }
+    if (action === 'confirm-pending') {
+      if (!pendingConfirmation) return;
+      const pending = pendingConfirmation;
+      pendingConfirmation = null;
+      if (pending.context !== confirmationContext() ||
+          state.snapshot && Date.now() - state.snapshot.at > FRESH_MS || state.trackerStale) {
+        state.actionMessage = 'Your plan or API data changed. Review it and try again.';
+        render();
+        return;
+      }
+      action = pending.action;
+      confirmed = true;
+    } else if (action) pendingConfirmation = null;
     if (action === 'adjustment-undo-dismiss' && adjustmentUndo) {
       adjustmentUndo = null;
       button.closest?.('.lws-accepted')?.remove();
@@ -3653,49 +3701,65 @@
           }
         }
       } else if (action === 'confirm-training') {
-        if (window.confirm('Were these Xanax taken for training?')) {
-          runPlanner({ type: 'confirm_training' });
-          if (state.actionMessage === 'Plan updated.') { adjustmentUndo = null; strategyUndo = null; }
-        }
+        runPlanner({ type: 'confirm_training' });
+        if (state.actionMessage === 'Plan updated.') { adjustmentUndo = null; strategyUndo = null; }
       } else if (action === 'review-keep') {
         runPlanner({ type: 'resolve_review', decision: 'keep' });
         if (state.actionMessage === 'Plan updated.') { adjustmentUndo = null; strategyUndo = null; }
-      } else if (window.confirm('Discard your saved combat time and adjustments?')) {
+      } else if (!confirmed) {
+        requestConfirmation('review-discard', 'Discard your saved combat time and adjustments? Your Xanax history will be kept.', 'Discard adjustments');
+        return;
+      } else if (state.planning?.review && state.planning.review.reason !== 'war_unavailable') {
         runPlanner({ type: 'resolve_review', decision: 'discard' });
         if (state.actionMessage === 'Plan updated.') { adjustmentUndo = null; strategyUndo = null; }
+      } else {
+        state.actionMessage = 'Your plan changed. Review it before discarding adjustments.';
       }
       render();
       return;
     }
-    if (action === 'end' && window.confirm(
-      'Stop tracking this war stack? Your Xanax history will be kept.'
-    )) {
+    if (action === 'end') {
+      if (!confirmed) {
+        requestConfirmation('end', 'Tracking will end for this war. Your Xanax history will be kept.', 'Resume normal training');
+        return;
+      }
       const war = chooseWar(Date.now());
+      if (!war || !sameWar(tracker, war)) {
+        state.actionMessage = 'Tracking has changed. Refresh and review your plan.';
+        render();
+        return;
+      }
       const marker = war ? { warAt: war.at, warId: war.id } : null;
       if (marker && save(STOP_KEY, marker)) {
         if (discardTracker()) { state.stoppedWar = marker; adjustmentUndo = null; }
         else if (!remove(STOP_KEY)) storageError = true;
       } else {
         storageError = true;
+        state.actionMessage = 'Tracking could not be updated. Try again.';
       }
       render();
       return;
     }
     if (action !== 'start' && action !== 'adopt') return;
+    state.actionMessage = '';
     const now = Date.now();
     const war = chooseWar(now);
     const s = state.snapshot;
     if (!war || war.at <= now || !s ||
         now - s.at > 90000 || state.trackerStale) {
-      window.alert('Refresh the API and verify a future war before starting tracking.');
+      state.actionMessage = 'Refresh the API and verify a future war before starting tracking.';
+      render();
       return;
     }
     if (action === 'start' && (s.energy !== 0 || s.cooldown !== 0)) {
-      window.alert('Reach 0 E and clear your drug cooldown before starting your stack.');
+      state.actionMessage = 'Reach 0 E and clear your drug cooldown before starting your stack.';
+      render();
       return;
     }
     if (action === 'start') {
-      const result = runPlanner().result;
+      const tracked = sameWar(tracker, war) ? tracker : null;
+      const result = adjustmentLifecycle({ input: currentPlannerInput(now, war, tracked),
+        war, state: adjustmentState });
       const safe = result?.baseline?.strategyFeasible !== false &&
         result?.baseline?.next?.kind === 'stack' &&
         result.baseline.next.at <= now;
@@ -3703,20 +3767,29 @@
         result?.mixed?.next?.kind === 'stack' &&
         result.mixed.next.at <= now;
       if (!safe && !mixed) {
-        window.alert('It\'s not time to start stacking yet. Check your next action.');
+        state.actionMessage = 'It\'s not time to start stacking yet. Check your next action.';
+        render();
         return;
       }
-      if (mixed && !window.confirm(
-        'Starting now depends on a seven-hour first stacking cooldown. Later cooldowns are estimated at eight hours. Start tracking?'
-      )) return;
+      if (mixed && !confirmed) {
+        requestConfirmation('start', 'Starting now depends on a seven-hour first stacking cooldown. Later cooldowns are estimated at eight hours.', 'Start tracking');
+        return;
+      }
+      if (confirmed && !mixed) {
+        state.actionMessage = 'Your plan changed. Review it before starting tracking.';
+        render();
+        return;
+      }
     }
     if (action === 'adopt' && s.energy <= s.max) {
-      window.alert('Existing stack is not established from the energy bar.');
+      state.actionMessage = 'Existing stack is not established from the energy bar.';
+      render();
       return;
     }
-    if (action === 'adopt' && !window.confirm(
-      'Continue stacking from your current energy? Earlier Xanax times and starting energy could not be confirmed.'
-    )) return;
+    if (action === 'adopt' && !confirmed) {
+      requestConfirmation('adopt', 'Continue stacking from your current energy? Earlier Xanax times and starting energy could not be confirmed.', 'Adopt existing stack');
+      return;
+    }
     try {
       const next = beginTracker(s, war, action === 'adopt');
       if (save(TRACK_KEY, next)) {
@@ -3729,9 +3802,9 @@
           storageError = true;
           state.actionMessage = 'Tracking could not be saved. Try again.';
         }
-      } else storageError = true;
+      } else { storageError = true; state.actionMessage = 'Tracking could not be saved. Try again.'; }
     } catch (error) {
-      window.alert(error.message);
+      state.actionMessage = error.message;
     }
     render();
   });
@@ -3862,6 +3935,7 @@
     observation = null;
     drugLogs = null;
     adjustmentState = emptyAdjustmentState();
+    pendingConfirmation = null;
     adjustmentUndo = null;
     strategyUndo = null;
     adjustmentView = { v: 1, hidden: [], surfaced: [] };
@@ -3960,6 +4034,7 @@
     else {
       isOpen = !isOpen;
       panel.hidden = !isOpen;
+      if (!isOpen) pendingConfirmation = null;
       if (isOpen && Date.now() - state.updatedAt > 90000) refresh();
       else render();
     }
@@ -3970,10 +4045,11 @@
   root.querySelector('#lws-close').addEventListener('click', () => {
     isOpen = false;
     panel.hidden = true;
+    pendingConfirmation = null;
   });
   for (const name of ['overview', 'schedule']) {
     root.querySelector('#lws-' + name).addEventListener('click', () => {
-      if (tab !== name) root.querySelector('#lws-scroll').scrollTop = 0;
+      if (tab !== name) { root.querySelector('#lws-scroll').scrollTop = 0; pendingConfirmation = null; }
       tab = name;
       render();
     });
