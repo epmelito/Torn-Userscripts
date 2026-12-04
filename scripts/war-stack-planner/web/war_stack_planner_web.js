@@ -2682,6 +2682,7 @@
           <small>Leave war start blank to use your faction's API.</small>
           <button type="submit">Save settings</button>
           <span id="lws-form-error" role="status"></span>
+          <div id="lws-form-confirmation" hidden></div>
         </form>
         <details id="lws-optimization"><summary>Optimization settings</summary>
           <form id="lws-optimization-form">
@@ -2694,6 +2695,7 @@
             <label>Maximum readiness delay (minutes)<input name="maxReadinessDelayMinutes" type="number" min="0" max="10080" step="1"></label>
             <button type="submit">Save optimization settings</button>
             <span id="lws-optimization-error" role="status"></span>
+            <div id="lws-optimization-confirmation" hidden></div>
           </form>
         </details>
         <details id="lws-api-settings"><summary>API settings <span id="lws-key-summary"></span></summary>
@@ -2707,6 +2709,7 @@
               <button type="button" id="lws-key-save">Save API key</button>
               <button type="button" id="lws-key-clear">Clear key and data</button>
             </div>
+            <div id="lws-key-confirmation" hidden></div>
             <small>Saved privately in Tampermonkey. Requires access to your user bars,
             cooldowns, drug stats, faction ranked wars and user logs.</small>
           </div>
@@ -3204,9 +3207,10 @@
         `<div><button type="button" data-act="confirm-pending">${esc(pendingConfirmation.label)}</button>` +
         '<button type="button" data-act="cancel-pending">Cancel</button></div></div>' : '';
   }
-  function requestConfirmation(action, message, label) {
+  function requestConfirmation(action, message, label, candidate = null) {
     pendingConfirmation = { action, message, label, context: confirmationContext(),
-      apiKey, scope: JSON.stringify(chooseWar(Date.now())) };
+      apiKey, scope: JSON.stringify(chooseWar(Date.now())), candidate,
+      planMinute: Math.floor(Date.now() / MINUTE), planTrackerStale: state.trackerStale };
     state.actionMessage = '';
     render(true);
   }
@@ -3220,7 +3224,12 @@
     const historyOpen = content.querySelector('details[data-history]')?.open ?? false;
     const { war, tracked, stale, result } = runPlanner(null, readOnly);
     if (pendingConfirmation && (pendingConfirmation.apiKey !== apiKey ||
-        pendingConfirmation.scope !== JSON.stringify(war))) pendingConfirmation = null;
+        pendingConfirmation.scope !== JSON.stringify(war) ||
+        ['save-settings', 'save-optimization', 'replace-key', 'clear-key'].includes(pendingConfirmation.action) &&
+          (state.busy || pendingConfirmation.context !== confirmationContext() ||
+            ['save-settings', 'save-optimization'].includes(pendingConfirmation.action) &&
+              (pendingConfirmation.planMinute !== Math.floor(now / MINUTE) ||
+                pendingConfirmation.planTrackerStale !== state.trackerStale)))) pendingConfirmation = null;
     const s = state.snapshot;
     const cd = remainingCooldown(now);
     launcher.classList.remove('lws-risk', 'lws-due', 'lws-ready');
@@ -3486,6 +3495,7 @@
  
   function render(readOnly = false) {
     renderAdaptive(readOnly);
+    syncSettingsConfirmations();
   }
 
   content.addEventListener('click', event => {
@@ -3511,7 +3521,7 @@
       }
       action = pending.action;
       confirmed = true;
-    } else if (action) pendingConfirmation = null;
+    } else if (action) { pendingConfirmation = null; syncSettingsConfirmations(); }
     if (action === 'adjustment-undo-dismiss' && adjustmentUndo) {
       adjustmentUndo = null;
       button.closest?.('.lws-accepted')?.remove();
@@ -3828,9 +3838,8 @@
     root.querySelector('.lws-sleep-row').hidden = !enabled;
   }
   form.elements.namedItem('sleepEnabled').addEventListener('change', updateSleepInputs);
-  form.addEventListener('submit', event => {
-    event.preventDefault();
-    const candidate = {
+  function settingsCandidate() {
+    return {
       targetEnergy: Number(form.elements.namedItem('targetEnergy').value),
       offsetHours: Number(form.elements.namedItem('offsetHours').value),
       sleepEnabled: form.elements.namedItem('sleepEnabled').checked,
@@ -3839,12 +3848,19 @@
       sleepEnd: form.elements.namedItem('sleepEnd').value,
       manualWar: form.elements.namedItem('manualWar').value
     };
+  }
+  function saveSettings(confirmed = false) {
+    const candidate = settingsCandidate();
     if (!validSettings(candidate)) {
       root.querySelector('#lws-form-error').textContent = 'Check your settings and try again.';
       return;
     }
     const combat = adjustmentState.accepted.find(c => c.kind === 'readiness');
-    if (combat && JSON.stringify(candidate) !== JSON.stringify(settings)) {
+    if (!confirmed && combat && JSON.stringify(candidate) !== JSON.stringify(settings)) {
+      if (state.busy) {
+        root.querySelector('#lws-form-error').textContent = 'API refresh in progress. Try again when complete.';
+        return;
+      }
       let consequence = 'The original readiness deadline may no longer fit.';
       const now = Date.now();
       const war = chooseWar(now);
@@ -3862,8 +3878,9 @@
             : 'The new original deadline has no eight-hour plan.';
         } catch (_) {}
       }
-      if (!window.confirm(`Agreed combat time: ${fmt(combat.toAt)}. ${consequence} ` +
-          'Saving pauses the agreed plan until you review it. Continue?')) return;
+      requestConfirmation('save-settings', `Agreed combat time: ${fmt(combat.toAt)}. ${consequence} ` +
+        'Saving pauses the agreed plan until you review it.', 'Save settings', candidate);
+      return;
     }
     if (!save(SETTINGS_KEY, candidate)) {
       root.querySelector('#lws-form-error').textContent = 'Settings could not be saved';
@@ -3875,12 +3892,12 @@
     root.querySelector('#lws-form-error').textContent = '';
     root.querySelector('#lws-settings').open = false;
     render();
-  });
+  }
+  form.addEventListener('submit', event => { event.preventDefault(); saveSettings(); });
 
-  root.querySelector('#lws-optimization-form').addEventListener('submit', event => {
-    event.preventDefault();
-    const optimizationForm = event.currentTarget;
-    const candidate = {
+  const optimizationForm = root.querySelector('#lws-optimization-form');
+  function optimizationCandidate() {
+    return {
       sleepSuggestionsEnabled: optimizationForm.elements.namedItem(
         'sleepSuggestionsEnabled').checked,
       maxLaterBedtimeMinutes: Number(optimizationForm.elements.namedItem(
@@ -3892,16 +3909,25 @@
       maxReadinessDelayMinutes: Number(optimizationForm.elements.namedItem(
         'maxReadinessDelayMinutes').value)
     };
+  }
+  function saveOptimization(confirmed = false) {
+    const candidate = optimizationCandidate();
     const error = root.querySelector('#lws-optimization-error');
     if (!validOptimizationPreferences(candidate)) {
       error.textContent = 'Enter whole minutes within the allowed range.';
       return;
     }
     const combat = adjustmentState.accepted.find(c => c.kind === 'readiness');
-    if (combat && JSON.stringify(candidate) !== JSON.stringify(optimizationPreferences) &&
-        !window.confirm(`Agreed combat time: ${fmt(combat.toAt)}. ` +
-          'These limits may make it unavailable. Saving pauses the agreed plan until you review it. Continue?'))
+    if (!confirmed && combat && JSON.stringify(candidate) !== JSON.stringify(optimizationPreferences)) {
+      if (state.busy) {
+        error.textContent = 'API refresh in progress. Try again when complete.';
+        return;
+      }
+      requestConfirmation('save-optimization', `Agreed combat time: ${fmt(combat.toAt)}. ` +
+        'These limits may make it unavailable. Saving pauses the agreed plan until you review it.',
+        'Save optimization settings', candidate);
       return;
+    }
     if (!save(OPTIMIZATION_KEY, candidate)) {
       error.textContent = 'Optimization settings could not be saved.';
       return;
@@ -3911,7 +3937,8 @@
     state.observedPlan = null;
     error.textContent = '';
     render();
-  });
+  }
+  optimizationForm.addEventListener('submit', event => { event.preventDefault(); saveOptimization(); });
  
   function updateKeyStatus() {
     root.querySelector('#lws-key-summary').textContent = validApiKey(apiKey)
@@ -3951,7 +3978,7 @@
     return true;
   }
  
-  root.querySelector('#lws-key-save').addEventListener('click', () => {
+  function saveApiKey(confirmed = false) {
     const candidate = keyInput.value.trim();
     if (!validApiKey(candidate)) {
       keyStatus.textContent = 'API key must be 16 letters or numbers.';
@@ -3961,8 +3988,8 @@
       keyStatus.textContent = 'API refresh in progress. Try again when complete.';
       return;
     }
-    if (apiKey && apiKey !== candidate &&
-        !window.confirm("Replacing your API key clears locally saved stack data, plans, adjustments and Xanax history. Continue?")) {
+    if (!confirmed && apiKey && apiKey !== candidate) {
+      requestConfirmation('replace-key', 'Replacing your API key clears locally saved stack data, plans, adjustments and Xanax history.', 'Replace API key', candidate);
       return;
     }
     try {
@@ -3977,14 +4004,18 @@
     } catch (_) {
       keyStatus.textContent = 'Could not save API key in Tampermonkey.';
     }
-  });
+  }
+  root.querySelector('#lws-key-save').addEventListener('click', () => saveApiKey());
  
-  root.querySelector('#lws-key-clear').addEventListener('click', () => {
+  function clearApiKey(confirmed = false) {
     if (state.busy) {
       keyStatus.textContent = 'API refresh in progress. Try again when complete.';
       return;
     }
-    if (!window.confirm('Remove your API key and clear locally saved stack data, plans, adjustments and Xanax history?')) return;
+    if (!confirmed) {
+      requestConfirmation('clear-key', 'Remove your API key and clear locally saved stack data, plans, adjustments and Xanax history?', 'Clear key and data');
+      return;
+    }
     if (!clearAccountData()) {
       keyStatus.textContent = 'Could not clear tracking data. Key retained.';
       return;
@@ -3997,7 +4028,66 @@
     } catch (_) {
       keyStatus.textContent = 'Could not clear the API key.';
     }
-  });
+  }
+  root.querySelector('#lws-key-clear').addEventListener('click', () => clearApiKey());
+
+  function syncSettingsConfirmations() {
+    for (const [selector, html] of [
+      ['#lws-form-confirmation', confirmationHtml('save-settings')],
+      ['#lws-optimization-confirmation', confirmationHtml('save-optimization')],
+      ['#lws-key-confirmation', confirmationHtml('replace-key') + confirmationHtml('clear-key')]
+    ]) {
+      const container = root.querySelector(selector);
+      container.innerHTML = html;
+      container.hidden = !html;
+    }
+  }
+  function invalidateEditedConfirmation(action, candidate) {
+    if (pendingConfirmation?.action === action &&
+        JSON.stringify(pendingConfirmation.candidate) !== JSON.stringify(candidate)) {
+      pendingConfirmation = null;
+      syncSettingsConfirmations();
+    }
+  }
+  for (const event of ['input', 'change']) {
+    form.addEventListener(event, () => invalidateEditedConfirmation('save-settings', settingsCandidate()));
+    optimizationForm.addEventListener(event, () => invalidateEditedConfirmation('save-optimization', optimizationCandidate()));
+    keyInput.addEventListener(event, () => invalidateEditedConfirmation('replace-key', keyInput.value.trim()));
+  }
+  for (const selector of ['#lws-form-confirmation', '#lws-optimization-confirmation', '#lws-key-confirmation']) {
+    root.querySelector(selector).addEventListener('click', event => {
+      const action = event.target.closest?.('button[data-act]')?.dataset.act;
+      if (action === 'cancel-pending') {
+        pendingConfirmation = null;
+        render(true);
+        return;
+      }
+      if (action !== 'confirm-pending' || !pendingConfirmation) return;
+      const pending = pendingConfirmation;
+      pendingConfirmation = null;
+      const sectionError = pending.action === 'save-settings' ? root.querySelector('#lws-form-error')
+        : pending.action === 'save-optimization' ? root.querySelector('#lws-optimization-error') : keyStatus;
+      const candidate = pending.action === 'save-settings' ? settingsCandidate()
+        : pending.action === 'save-optimization' ? optimizationCandidate()
+          : pending.action === 'replace-key' ? keyInput.value.trim() : null;
+      const settingsAction = ['save-settings', 'save-optimization'].includes(pending.action);
+      if (state.busy || pending.context !== confirmationContext() ||
+          JSON.stringify(candidate) !== JSON.stringify(pending.candidate) ||
+          settingsAction && (Math.floor(Date.now() / MINUTE) !== pending.planMinute ||
+            state.trackerStale !== pending.planTrackerStale) ||
+          pending.action === 'replace-key' && !validApiKey(candidate)) {
+        sectionError.textContent = state.busy ? 'API refresh in progress. Try again when complete.'
+          : 'Your input or plan changed. Review it and try again.';
+        render(true);
+        return;
+      }
+      syncSettingsConfirmations();
+      if (pending.action === 'save-settings') saveSettings(true);
+      else if (pending.action === 'save-optimization') saveOptimization(true);
+      else if (pending.action === 'replace-key') saveApiKey(true);
+      else if (pending.action === 'clear-key') clearApiKey(true);
+    });
+  }
  
   function setPosition(x, y, persist = false) {
     const left = Math.min(Math.max(8, innerWidth - 40), Math.max(8, x));
@@ -4034,9 +4124,10 @@
     else {
       isOpen = !isOpen;
       panel.hidden = !isOpen;
+      const cancelled = !isOpen && !!pendingConfirmation;
       if (!isOpen) pendingConfirmation = null;
       if (isOpen && Date.now() - state.updatedAt > 90000) refresh();
-      else render();
+      else render(cancelled);
     }
   });
   launcher.addEventListener('pointercancel', () => { gesture = null; });
@@ -4046,12 +4137,14 @@
     isOpen = false;
     panel.hidden = true;
     pendingConfirmation = null;
+    syncSettingsConfirmations();
   });
   for (const name of ['overview', 'schedule']) {
     root.querySelector('#lws-' + name).addEventListener('click', () => {
+      const cancelled = tab !== name && !!pendingConfirmation;
       if (tab !== name) { root.querySelector('#lws-scroll').scrollTop = 0; pendingConfirmation = null; }
       tab = name;
-      render();
+      render(cancelled);
     });
   }
   root.querySelector('#lws-refresh').addEventListener('click', refresh);

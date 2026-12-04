@@ -16,6 +16,7 @@ function browserFixture(options = {}) {
   let failedWar = !!options.failWar;
   let failedLogs = false;
   let failedStorage = false;
+  let failedDelete = false;
   let warAt = options.warAt ?? at('2026-11-25T23:00:00+01:00');
   let warId = 42;
   let warEnded = false;
@@ -27,6 +28,7 @@ function browserFixture(options = {}) {
   let logs = options.logs ?? [];
   const store = new Map(Object.entries(options.store ?? {}));
   const writes = [];
+  const deletes = [];
   const alerts = [];
   let calculationCalls = 0;
   let requests = 0;
@@ -87,7 +89,10 @@ function browserFixture(options = {}) {
       if (failedStorage) throw Error('storage failed');
       writes.push(key); store.set(key, value);
     },
-    GM_deleteValue: key => store.delete(key),
+    GM_deleteValue: key => {
+      if (failedDelete) throw Error('storage failed');
+      deletes.push(key); store.delete(key);
+    },
     GM_xmlhttpRequest: request => {
       requests++;
       const url = request.url;
@@ -119,7 +124,10 @@ function browserFixture(options = {}) {
   const click = (act, index = 0) => element('#lws-content').emit('click', {
     target: { closest: () => ({ dataset: { act, index: String(index) } }) }
   });
-  return { nodes, store, writes, alerts, click, flush, sandbox,
+  const sectionClick = (selector, act) => element(selector).emit('click', {
+    target: { closest: () => ({ dataset: { act } }) }
+  });
+  return { nodes, store, writes, deletes, alerts, click, sectionClick, flush, sandbox,
     calculationCalls: () => calculationCalls,
     requests: () => requests,
     setNow: time => { now = time; },
@@ -136,6 +144,7 @@ function browserFixture(options = {}) {
     failWar: value => { failedWar = value; },
     failLogs: value => { failedLogs = value; },
     failStorage: value => { failedStorage = value; },
+    failDelete: value => { failedDelete = value; },
     refresh: async () => { element('#lws-refresh').emit('click'); await flush(); },
     tick: async () => { for (const fn of timers) fn(); await flush(); },
     content: () => element('#lws-content').innerHTML };
@@ -327,6 +336,169 @@ test('optimization form stores separate validated preferences', async () => {
   form.emit('submit', { preventDefault() {}, currentTarget: form });
   assert.equal(JSON.parse(browser.store.get(
     'likidy-warstack-web-optimization-v1')).maxEarlierWakeMinutes, 45);
+});
+
+function agreedSettingsBrowser() {
+  const now = at('2026-11-25T12:00:00+01:00');
+  const warAt = now + 8 * HOUR;
+  const settings = { targetEnergy: 250, offsetHours: 0, sleepEnabled: false,
+    requireFinalCooldown: true, sleepStart: '02:00', sleepEnd: '08:00', manualWar: '' };
+  const identity = { kind: 'ranked', id: '42', at: warAt };
+  const scope = { ...identity, key: JSON.stringify(identity),
+    settingsKey: JSON.stringify([250, 0, false, true, '02:00', '08:00']),
+    preferencesKey: JSON.stringify([true, 30, 60, true, 120]), timezone: 'Europe/Prague' };
+  const state = { v: 1, scope, accepted: [{ kind: 'readiness', key: null,
+    field: 'deadline', originalAt: warAt, fromAt: warAt, toAt: warAt + HOUR,
+    minutesFromOriginal: 60, additionalMinutes: 60, acceptedAt: now }], dismissed: [] };
+  return browserFixture({ now, warAt, store: {
+    'likidy-warstack-web-api-key-v1': '1234567890abcdef',
+    'likidy-warstack-web-settings-v1': JSON.stringify(settings),
+    'likidy-warstack-web-adjustments-v1': JSON.stringify(state) } });
+}
+
+test('settings confirmations preserve form edits and revalidate before saving', async () => {
+  for (const optimization of [false, true]) {
+    const browser = agreedSettingsBrowser();
+    await browser.flush();
+    const formSelector = optimization ? '#lws-optimization-form' : '#lws-form';
+    const confirmSelector = optimization ? '#lws-optimization-confirmation' : '#lws-form-confirmation';
+    const errorSelector = optimization ? '#lws-optimization-error' : '#lws-form-error';
+    const key = optimization ? 'likidy-warstack-web-optimization-v1' : 'likidy-warstack-web-settings-v1';
+    const field = optimization ? 'maxEarlierWakeMinutes' : 'targetEnergy';
+    const value = optimization ? '45' : '500';
+    const form = browser.nodes.get(formSelector);
+    const input = form.elements.namedItem(field);
+    const submit = () => form.emit('submit', { preventDefault() {}, currentTarget: form });
+    input.value = value;
+    const saved = browser.store.get(key);
+    const writes = browser.writes.length;
+    submit();
+    assert.match(browser.nodes.get(confirmSelector).innerHTML, /Agreed combat time:/);
+    assert.equal(browser.writes.length, writes);
+    browser.sectionClick(confirmSelector, 'cancel-pending');
+    assert.equal(input.value, value);
+    assert.equal(browser.store.get(key), saved);
+    assert.equal(browser.writes.length, writes);
+    submit();
+    input.value = optimization ? '40' : '600';
+    form.emit('input');
+    assert.equal(browser.nodes.get(confirmSelector).innerHTML, '');
+    browser.sectionClick(confirmSelector, 'confirm-pending');
+    assert.equal(browser.store.get(key), saved);
+    input.value = value;
+    submit();
+    input.value = optimization ? '40' : '600';
+    browser.sectionClick(confirmSelector, 'confirm-pending');
+    assert.equal(browser.store.get(key), saved);
+    assert.match(browser.nodes.get(errorSelector).textContent, /input or plan changed/);
+    input.value = value;
+    submit();
+    browser.failStorage(true);
+    browser.sectionClick(confirmSelector, 'confirm-pending');
+    assert.equal(browser.store.get(key), saved);
+    assert.match(browser.nodes.get(errorSelector).textContent, /could not be saved/i);
+    browser.failStorage(false);
+    submit();
+    browser.sectionClick(confirmSelector, 'confirm-pending');
+    assert.equal(JSON.parse(browser.store.get(key))[field], Number(value));
+  }
+});
+
+test('settings confirmation expires when the plan context changes', async () => {
+  const browser = agreedSettingsBrowser();
+  await browser.flush();
+  const form = browser.nodes.get('#lws-form');
+  form.elements.namedItem('targetEnergy').value = '500';
+  form.emit('submit', { preventDefault() {} });
+  assert.match(browser.nodes.get('#lws-form-confirmation').innerHTML, /Agreed combat time:/);
+  browser.setWar(99, at('2026-11-25T20:00:00+01:00'));
+  await browser.refresh();
+  assert.equal(browser.nodes.get('#lws-form-confirmation').innerHTML, '');
+  browser.sectionClick('#lws-form-confirmation', 'confirm-pending');
+  assert.equal(JSON.parse(browser.store.get('likidy-warstack-web-settings-v1')).targetEnergy, 250);
+});
+
+test('only one confirmation remains visible across settings and planner actions', async () => {
+  const browser = agreedSettingsBrowser();
+  await browser.flush();
+  browser.setApi({ energy: 250, cooldown: 3600 });
+  await browser.refresh();
+  const form = browser.nodes.get('#lws-form');
+  form.elements.namedItem('targetEnergy').value = '500';
+  const writes = browser.writes.length;
+  form.emit('submit', { preventDefault() {} });
+  assert.match(browser.nodes.get('#lws-form-confirmation').innerHTML, /Agreed combat time/);
+  browser.click('adopt');
+  assert.equal(browser.nodes.get('#lws-form-confirmation').innerHTML, '');
+  assert.match(browser.content(), /Earlier Xanax times and starting energy could not be confirmed/);
+  browser.click('cancel-pending');
+  assert.equal(browser.writes.length, writes);
+  assert.equal(form.elements.namedItem('targetEnergy').value, '500');
+});
+
+test('API key confirmations protect account data and reject changed input or refresh races', async () => {
+  const browser = browserFixture();
+  await browser.flush();
+  const key = 'likidy-warstack-web-api-key-v1';
+  const input = browser.nodes.get('#lws-api-key');
+  const card = browser.nodes.get('#lws-key-confirmation');
+  input.value = '1234567890abcdef';
+  browser.nodes.get('#lws-key-save').emit('click');
+  assert.equal(browser.store.get(key), '1234567890abcdef');
+  assert.equal(card.innerHTML, '');
+  await browser.flush();
+  input.value = 'fedcba0987654321';
+  const writes = browser.writes.length;
+  const deletes = browser.deletes.length;
+  browser.nodes.get('#lws-key-save').emit('click');
+  assert.match(card.innerHTML, /stack data, plans, adjustments and Xanax history/);
+  assert.doesNotMatch(card.innerHTML, /1234567890abcdef|fedcba0987654321/);
+  browser.sectionClick('#lws-key-confirmation', 'cancel-pending');
+  assert.equal(input.value, 'fedcba0987654321');
+  assert.equal(browser.writes.length, writes);
+  assert.equal(browser.deletes.length, deletes);
+  browser.nodes.get('#lws-key-save').emit('click');
+  input.value = 'aaaaaaaaaaaaaaaa';
+  input.emit('input');
+  assert.equal(card.innerHTML, '');
+  browser.sectionClick('#lws-key-confirmation', 'confirm-pending');
+  assert.equal(browser.store.get(key), '1234567890abcdef');
+  input.value = 'fedcba0987654321';
+  browser.nodes.get('#lws-key-save').emit('click');
+  input.value = 'aaaaaaaaaaaaaaaa';
+  browser.sectionClick('#lws-key-confirmation', 'confirm-pending');
+  assert.equal(browser.store.get(key), '1234567890abcdef');
+  assert.match(browser.nodes.get('#lws-key-status').textContent, /input or plan changed/);
+  input.value = 'fedcba0987654321';
+  browser.nodes.get('#lws-key-save').emit('click');
+  browser.nodes.get('#lws-refresh').emit('click');
+  assert.equal(card.innerHTML, '');
+  browser.sectionClick('#lws-key-confirmation', 'confirm-pending');
+  assert.equal(browser.store.get(key), '1234567890abcdef');
+  await browser.flush();
+  browser.nodes.get('#lws-key-save').emit('click');
+  browser.failDelete(true);
+  browser.sectionClick('#lws-key-confirmation', 'confirm-pending');
+  assert.equal(browser.store.get(key), '1234567890abcdef');
+  assert.match(browser.nodes.get('#lws-key-status').textContent, /Could not clear saved planner data/);
+  browser.failDelete(false);
+  browser.nodes.get('#lws-key-save').emit('click');
+  browser.sectionClick('#lws-key-confirmation', 'confirm-pending');
+  assert.equal(browser.store.get(key), 'fedcba0987654321');
+  await browser.flush();
+  browser.nodes.get('#lws-key-clear').emit('click');
+  assert.match(card.innerHTML, /Remove your API key and clear locally saved stack data/);
+  browser.sectionClick('#lws-key-confirmation', 'cancel-pending');
+  assert.equal(browser.store.get(key), 'fedcba0987654321');
+  browser.nodes.get('#lws-key-clear').emit('click');
+  browser.failDelete(true);
+  browser.sectionClick('#lws-key-confirmation', 'confirm-pending');
+  assert.equal(browser.store.get(key), 'fedcba0987654321');
+  assert.match(browser.nodes.get('#lws-key-status').textContent, /Could not clear tracking data/);
+  browser.failDelete(false);
+  browser.nodes.get('#lws-key-clear').emit('click');
+  browser.sectionClick('#lws-key-confirmation', 'confirm-pending');
+  assert.equal(browser.store.has(key), false);
 });
 
 test('dismissal and undo write once per action and survive reload', async () => {
@@ -1814,6 +1986,7 @@ test('changing the API account key clears selected intent with the existing acco
   chooseRendered(browser, 'Assumes a 7-hour first stacking cooldown and 8-hour cooldowns otherwise.');
   browser.nodes.get('#lws-api-key').value = 'fedcba0987654321';
   browser.nodes.get('#lws-key-save').emit('click');
+  browser.sectionClick('#lws-key-confirmation', 'confirm-pending');
   await browser.flush();
   assert.equal(browser.store.has('likidy-warstack-web-adjustments-v1'), false);
   assert.doesNotMatch(browser.content(), /data-act="strategy-undo"/);
