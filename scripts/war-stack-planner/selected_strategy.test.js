@@ -627,3 +627,94 @@ test('infeasible reduced-stack recovery does not instruct unfinished training', 
   assert.ok(view.warnings.some(w => /current stacking plan/.test(w)));
   assert.ok(!view.warnings.some(w => /planned training/.test(w)));
 });
+
+
+test('recovery selection revalidates evidence and applies an explicit six-hour target immediately', () => {
+  const base = fixture();
+  const input = { ...base, warAt: base.now + 24 * HOUR + minute,
+    settings: { ...base.settings, offsetHours: 0, sleepEnabled: false },
+    snapshot: { ...base.snapshot, energy: 0, cooldown: 0 } };
+  const first = step(input);
+  const option = first.recoveryCandidates.find(c => c.targetEnergy === 1000 && c.assumption === 'six');
+  assert.ok(option);
+  const stale = step({ ...input, snapshot: { ...input.snapshot, energy: 10 } }, first.state,
+    { type: 'accept', suggestion: option });
+  assert.ok(stale.reasons.includes('stale_suggestion'));
+  const tampered = step(input, first.state, { type: 'accept', suggestion: { ...option, assumption: 'seven' } });
+  assert.ok(tampered.reasons.includes('stale_suggestion'));
+  const chosen = step({ ...input, now: input.now + 1000 }, first.state,
+    { type: 'accept', suggestion: option });
+  assert.equal(chosen.strategy.assumption, 'six');
+  assert.equal(chosen.strategy.recoveryTargetEnergy, 1000);
+  assert.equal(chosen.baseline.strategyFeasible, true);
+  assert.equal(chosen.baseline.recommended.futureCooldownHours, 6);
+  assert.equal(chosen.baseline.recommended.regular.length, 0);
+  assert.equal(chosen.recoveryCandidates.some(c =>
+    c.targetEnergy === option.targetEnergy && c.assumption === option.assumption), false);
+  let raw;
+  assert.equal(web.writeAdjustmentState((key, value) => { raw = value; }, chosen.state).ok, true);
+  assert.equal(web.readAdjustmentState(() => raw).state.strategy.assumption, 'six');
+  const reduced = first.recoveryCandidates.find(c => c.targetEnergy === 750 && c.assumption === 'eight');
+  const selected = step(input, first.state, { type: 'accept', suggestion: reduced });
+  assert.equal(selected.effectiveTargetEnergy, 750);
+  assert.equal(selected.baseline.remainingStackDoses, 3);
+  assert.equal(input.settings.targetEnergy, 1000);
+});
+
+
+test('retaining an active stack preserves training history and applies readiness immediately', () => {
+  const input = fixture();
+  const selected = selectMixed(input);
+  const now = input.warAt - 5 * HOUR;
+  const current = { ...input, now, stackState: 'active', snapshot: {
+    ...input.snapshot, at: now, energy: 375, cooldown: 3600 } };
+  const state = { ...selected.state, strategy: { ...selected.strategy,
+    uncertainTraining: true, unclassifiedUses: 1 } };
+  const before = step(current, state);
+  const candidate = before.recoveryCandidates.find(c => c.targetEnergy === 375 && c.remainingStackDoses === 0);
+  assert.ok(candidate);
+  const result = step(current, before.state, { type: 'accept', suggestion: candidate });
+  assert.equal(result.effectiveTargetEnergy, 375);
+  assert.equal(result.currentReadiness.status, 'cooldown_pending');
+  assert.equal(result.strategy.trainingDone, state.strategy.trainingDone);
+  assert.equal(result.strategy.unclassifiedUses, 1);
+  assert.equal(result.strategy.uncertainTraining, true);
+  assert.equal(result.baseline.remainingStackDoses, 0);
+});
+
+
+test('elapsed time can make a recovery choice stale without a new snapshot', () => {
+  const base = fixture();
+  const input = { ...base, warAt: base.now + 24 * HOUR,
+    settings: { ...base.settings, offsetHours: 0, sleepEnabled: false },
+    snapshot: { ...base.snapshot, energy: 0, cooldown: 0 } };
+  const first = step(input);
+  const offered = first.recoveryCandidates.find(c => c.targetEnergy === 1000 && c.assumption === 'six');
+  assert.ok(offered);
+  const later = step({ ...input, now: input.now + 1000 }, first.state,
+    { type: 'accept', suggestion: offered });
+  assert.ok(later.reasons.includes('stale_suggestion'));
+  assert.equal(later.strategy, null);
+  assert.deepEqual(input.snapshot, { ...base.snapshot, energy: 0, cooldown: 0 });
+});
+
+
+test('completed stack after the deadline shows readiness while preserving disruption and logged history', () => {
+  const input = fixture();
+  const selected = selectMixed(input);
+  const now = input.warAt + 2 * HOUR;
+  const current = { ...input, now, stackState: 'active',
+    snapshot: { ...input.snapshot, at: now, energy: 1000, cooldown: 0 } };
+  const result = step(current, selected.state);
+  assert.equal(result.currentReadiness.status, 'ready_now');
+  assert.equal(result.currentReadiness.historicalDeadlinePassed, true);
+  assert.equal(result.baseline.strategyFeasible, false);
+  const log = { kind: 'use', at: now - minute };
+  const view = web.adaptivePresentation(result, current.snapshot,
+    { status: 'disrupted', events: [] }, now, false, [log]);
+  assert.equal(view.stage, 'READY FOR WAR');
+  assert.equal(view.action, 'Ready for war');
+  assert.ok(view.warnings.some(w => /Possible overdose or unexpected Xanax use/.test(w)));
+  assert.ok(!view.warnings.some(w => /review your options|no longer gets you ready|not enough time/i.test(w)));
+  assert.ok(view.events.some(e => e.observed && e.at === log.at && e.title === 'Xanax use logged'));
+});

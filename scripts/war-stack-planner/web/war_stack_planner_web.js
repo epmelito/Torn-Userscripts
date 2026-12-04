@@ -1102,7 +1102,7 @@
       return { state: emptyAdjustmentState(), reason: 'malformed_storage' };
     }
     if (value.strategy && (value.scope === null || value.strategy.v !== 1 ||
-        !['eight', 'mixed_first_stack', 'seven'].includes(value.strategy.assumption) ||
+        !['eight', 'mixed_first_stack', 'seven', 'six'].includes(value.strategy.assumption) ||
         !Number.isInteger(value.strategy.trainingTarget) || value.strategy.trainingTarget < 0 || value.strategy.trainingTarget > 100 ||
         !Number.isInteger(value.strategy.trainingDone) || value.strategy.trainingDone < 0 ||
         value.strategy.trainingDone > value.strategy.trainingTarget ||
@@ -1224,6 +1224,10 @@
         !strategy.firstStackConsumed) schedule = mixedCooldownPlan(source)?.recommended;
     if (!meets(schedule) && strategy.assumption === 'seven')
       schedule = reference.scenarios.midpoint;
+    if (!meets(schedule) && strategy.assumption === 'six') {
+      schedule = reference.scenarios.midpoint.feasible
+        ? reference.scenarios.midpoint : reference.scenarios.favourable;
+    }
     const fulfilled = (trainingClosed || !strategy.uncertainTraining) && meets(schedule);
     if (!fulfilled) schedule = reference.recommended ??
       (reference.scenarios.midpoint?.feasible ? reference.scenarios.midpoint
@@ -1352,6 +1356,7 @@
 
   function adjustmentLifecycle({ input, war, state = emptyAdjustmentState(),
     action = null, warStatus = 'unavailable' }) {
+    const configuredInput = input;
     const now = input.now;
     const scope = adjustmentScope(input, war);
     const events = [];
@@ -1539,8 +1544,57 @@
         accepted: current.accepted, suggestions: { primary: null, others: [] },
         baseline: null, events, reasons: ['invalid_observation'] };
     }
+    function recoveryOptions() {
+      const constraints = effective(current.accepted);
+      const source = { ...configuredInput, effectiveConstraints: constraints };
+      const currentPlan = current.strategy
+        ? selectedStrategyPlan({ ...input, effectiveConstraints: constraints }, current.strategy)
+        : reliabilityPlan({ ...configuredInput, effectiveConstraints: constraints });
+      const objectiveInfeasible = current.strategy ? !currentPlan.strategyFeasible
+        : !currentPlan.scenarios?.conservative.feasible;
+      const selectedHours = currentPlan.recommended?.firstStackCooldownHours ??
+        currentPlan.recommended?.futureCooldownHours ?? 0;
+      const conditional = selectedHours > 0 && selectedHours < 8;
+      const overdoseOption = current.strategy && overdoseRecoveryOption(
+        { ...input, effectiveConstraints: constraints }, current.strategy, currentPlan);
+      return reducedStackRecoveryCandidates(source, { objectiveInfeasible: objectiveInfeasible || conditional })
+        .filter(c => {
+          const assumption = c.reliability === 8 ? 'eight' : c.reliability === 7 ? 'seven' : 'six';
+          const equivalent = current.strategy &&
+            (current.strategy.recoveryTargetEnergy === c.targetEnergy ||
+              current.strategy.recovering && current.strategy.recoveryTargetEnergy === undefined &&
+                c.targetEnergy === configuredInput.settings.targetEnergy) &&
+            current.strategy.assumption === assumption;
+          const duplicatedOverdose = overdoseOption && c.targetEnergy === configuredInput.settings.targetEnergy &&
+            overdoseOption.assumption === assumption && !overdoseOption.changes.length;
+          return !equivalent && !duplicatedOverdose &&
+            (objectiveInfeasible || c.reliability > selectedHours);
+        }).map(c => {
+          const assumption = c.reliability === 8 ? 'eight' : c.reliability === 7 ? 'seven' : 'six';
+          const identity = JSON.stringify([scope, configuredInput.snapshot,
+            configuredInput.stackState, configuredInput.observedHistory, configuredInput.observedOverdoses,
+            constraints, current.strategy, c.targetEnergy, assumption]);
+          return { ...c, kind: 'stack_recovery', assumption, identity, scopeKey: JSON.stringify(scope) };
+        });
+    }
     const wanted = action?.suggestion;
-    if (action?.type === 'accept' && wanted?.recoveryFor !== undefined) {
+    if (action?.type === 'accept' && wanted?.kind === 'stack_recovery') {
+      const fresh = recoveryOptions().find(option => option.identity === wanted.identity &&
+        option.scopeKey === wanted.scopeKey && option.targetEnergy === wanted.targetEnergy &&
+        option.assumption === wanted.assumption);
+      if (!fresh) reasons.push('stale_suggestion');
+      else {
+        current.strategy = { ...(current.strategy ?? { v: 1, trainingTarget: 0, trainingDone: 0,
+          firstStackConsumed: input.stackState === 'active' }), assumption: fresh.assumption,
+          selectedAt: now, recoveryTargetEnergy: fresh.targetEnergy };
+        delete current.strategy.pendingEarlyDose;
+        current.scope = scope;
+        const result = adjustmentLifecycle({ input: configuredInput, war, state: current,
+          action: { type: 'reconcile_recovery' }, warStatus });
+        result.events.unshift({ kind: 'accepted', changes: [] });
+        return result;
+      }
+    } else if (action?.type === 'accept' && wanted?.recoveryFor !== undefined) {
       const fresh = overdoseRecoveryOption(original, current.strategy);
       if (!fresh || wanted.scopeKey !== JSON.stringify(scope) ||
           wanted.recoveryFor !== fresh.recoveryFor || wanted.assumption !== fresh.assumption ||
@@ -1630,7 +1684,7 @@
         const [removed] = current.accepted.splice(i, 1);
         events.push({ kind: 'undone', change: removed });
       }
-    } else if (action && !['reconcile', 'resolve_review', 'restore_adjustment'].includes(action.type))
+    } else if (action && !['reconcile', 'reconcile_recovery', 'resolve_review', 'restore_adjustment'].includes(action.type))
       reasons.push('unknown_action');
     const authorized = effective(current.accepted);
     const finalInput = { ...input, effectiveConstraints: authorized };
@@ -1649,7 +1703,7 @@
     // observation immediately before its next observed counter increase.
     if (current.strategy && selected && (!current.strategy.observation ||
         input.snapshot.at > current.strategy.observation.at ||
-        ['accept', 'undo', 'confirm_training', 'restore_adjustment'].includes(action?.type))) current.strategy.observation = {
+        ['accept', 'undo', 'confirm_training', 'restore_adjustment', 'reconcile_recovery'].includes(action?.type))) current.strategy.observation = {
       at: input.snapshot.at, xanax: input.snapshot.xanax,
       overdoses: input.snapshot.overdoses,
       kind: selected.next?.kind ?? null, due: selected.next?.at ?? null,
@@ -1814,6 +1868,7 @@
         others: shownMixed.slice(1, 4) },
       baseline: selected, reference, strategy: current.strategy ?? null,
       effectiveTargetEnergy: input.settings.targetEnergy,
+      recoveryCandidates: recoveryOptions(),
       overdoseRecovery: overdoseRecovery ? { ...overdoseRecovery,
         scopeKey: JSON.stringify(scope) } : null,
       mixed: current.strategy ? null : finalEvaluation?.mixed ?? null,
@@ -2195,7 +2250,7 @@
     }
     if (!ready && plan.classification === 'infeasible_6h') warnings.push(
       'Not enough time to complete your stack, even with 6-hour cooldowns.');
-    if (plan.strategyFeasible === false && (plan.stackState === 'active' ||
+    if (ready?.status !== 'ready_now' && plan.strategyFeasible === false && (plan.stackState === 'active' ||
         result.strategy?.recovering || result.strategy?.recoveryTargetEnergy !== undefined ||
         result.strategy?.trainingDone >= result.strategy?.trainingTarget)) warnings.push(
       plan.stackState === 'active' || result.strategy?.recovering || result.strategy?.recoveryTargetEnergy !== undefined
@@ -3316,6 +3371,28 @@
       `<div><button type="button" data-act="accept" data-index="${index}">Select recovery strategy</button></div></div>`;
   }
 
+  function stackRecoveryHtml(option, index, warAt) {
+    const scenario = option.reliability === 8 ? option.scenarios.conservative
+      : option.reliability === 7 ? option.scenarios.midpoint : option.scenarios.favourable;
+    const title = option.remainingStackDoses === 0 ? 'Keep your current stack'
+      : option.targetEnergy === settings.targetEnergy ? 'Full-stack recovery' : 'Reduced-stack recovery';
+    const fallback = option.scenarios.conservative;
+    const limit = warAt + settings.offsetHours * HOUR +
+      optimizationPreferences.maxReadinessDelayMinutes * MINUTE;
+    return `<div class="lws-suggestion"><strong>${esc(title)}</strong>` +
+      `<small>Target: ${option.targetEnergy} E; projected energy: ${scenario.projectedEnergy} E.</small>` +
+      `<small>Remaining Xanax: ${option.remainingStackDoses}.</small>` +
+      (option.remainingStackDoses === 0 && scenario.ready <= Date.now()
+        ? '<small>Ready now.</small>' : `<small>Projected readiness: ${esc(fmt(scenario.ready))}.</small>`) +
+      (option.remainingStackDoses === 0
+        ? `<small>${scenario.cooldownClear <= Date.now() ? 'Drug cooldown is clear.'
+          : `Drug cooldown clears at ${esc(fmt(scenario.cooldownClear))}.`}</small>`
+        : `<small><b>Reliability</b></small><small>${option.reliability === 8
+          ? 'Fits with 8-hour cooldowns.' : `Assumes ${option.reliability}-hour cooldowns.`}</small>`) +
+      (option.reliability < 8 ? `<small>${esc(fallbackReadiness(fallback.ready, fallback.ready + fallback.comparison.deadlineMargin, limit))}</small>` : '') +
+      `<div><button type="button" data-act="accept" data-index="${index}">Select recovery strategy</button></div></div>`;
+  }
+
   let alternativesOpen = false;
   let otherSuggestionsOpen = false;
   function selectedStrategyHtml(label) {
@@ -3578,6 +3655,10 @@
           html = html.replace('<!-- recovery-card -->',
             overdoseRecoveryHtml(result.overdoseRecovery, state.shownSuggestions.length, war.at));
           state.shownSuggestions.push(result.overdoseRecovery);
+        }
+        if (!stopped) for (const option of result.recoveryCandidates ?? []) {
+          html += stackRecoveryHtml(option, state.shownSuggestions.length, war.at);
+          state.shownSuggestions.push(option);
         }
         if (tracked && pendingConfirmation?.action === 'end') html += confirmationHtml('end');
         else {

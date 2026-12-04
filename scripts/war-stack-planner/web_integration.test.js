@@ -1616,7 +1616,7 @@ test('December overdose offers a full-stack recovery and saves it only with cons
   assert.equal(reload.writes.filter(written => written === key).length, 0);
   assert.match(reload.content(), /Selected strategy: Full-stack recovery/);
   assert.match(reload.content(), /With 8-hour cooldowns: Fri 4 Dec, 23:00/);
-  assert.doesNotMatch(reload.content(), /Select recovery strategy/);
+  assert.doesNotMatch(reload.content(), /<strong>Full-stack recovery<\/strong>/);
   reload.nodes.get('#lws-schedule').emit('click');
   assert.match(reload.content(), /class="lws-event observed overdose"[\s\S]*?Overdose logged/);
   assert.match(reload.content(), /Stacking Xanax #3<\/strong><\/div>\s*<div class="lws-event-when">07:00/);
@@ -2553,4 +2553,139 @@ test('reduced-stack recovery status closes training prompts without changing his
     assert.equal(strategy.unclassifiedUses, 1);
     assert.equal(strategy.uncertainTraining, true);
   }
+});
+
+
+test('recovery selection persists immediately and uses existing storage failure and Undo safeguards', async () => {
+  const start = at('2026-11-25T10:00:00+01:00');
+  const settings = { targetEnergy: 1000, offsetHours: 0, sleepEnabled: false,
+    requireFinalCooldown: true, sleepStart: '02:00', sleepEnd: '08:00', manualWar: '' };
+  const browser = browserFixture({ now: start, warAt: start + 24 * HOUR, energy: 0, cooldown: 0,
+    store: { 'likidy-warstack-web-api-key-v1': '1234567890abcdef',
+      'likidy-warstack-web-settings-v1': JSON.stringify(settings) } });
+  await browser.flush();
+  const key = 'likidy-warstack-web-adjustments-v1';
+  assert.match(browser.content(), /Full-stack recovery/);
+  assert.match(browser.content(), /Assumes 6-hour cooldowns/);
+  assert.match(browser.content(), /With 8-hour cooldowns/);
+  browser.failStorage(true);
+  chooseRendered(browser, 'Target: 750 E');
+  assert.equal(browser.store.has(key), false);
+  assert.match(browser.content(), /Couldn&#39;t save your changes/);
+  browser.failStorage(false);
+  chooseRendered(browser, 'Target: 750 E');
+  const selected = JSON.parse(browser.store.get(key));
+  assert.equal(selected.strategy.recoveryTargetEnergy, 750);
+  assert.equal(selected.strategy.assumption, 'eight');
+  assert.match(browser.content(), /0 \/ 750 E/);
+  assert.match(browser.content(), /Reduced-stack recovery/);
+  assert.equal(JSON.parse(browser.store.get('likidy-warstack-web-settings-v1')).targetEnergy, 1000);
+  const reload = browserFixture({ now: start, warAt: start + 24 * HOUR, energy: 0, cooldown: 0,
+    store: Object.fromEntries(browser.store) });
+  await reload.flush();
+  assert.match(reload.content(), /0 \/ 750 E/);
+  browser.click('strategy-undo');
+  assert.match(browser.content(), /Previous strategy restored/);
+  assert.equal(JSON.parse(browser.store.get(key)).strategy, undefined);
+  assert.match(browser.content(), /0 \/ 1000 E/);
+  chooseRendered(browser, 'Target: 1000 E');
+  assert.equal(JSON.parse(browser.store.get(key)).strategy.assumption, 'six');
+  assert.match(browser.content(), /Assumes 6-hour cooldowns/);
+});
+
+
+test('keeping an observed stack leaves tracker observations intact', async () => {
+  const start = at('2026-11-25T10:00:00+01:00');
+  const settings = { targetEnergy: 1000, offsetHours: 0, sleepEnabled: false,
+    requireFinalCooldown: true, sleepStart: '02:00', sleepEnd: '08:00', manualWar: '' };
+  const browser = browserFixture({ now: start, warAt: start + 5 * HOUR, energy: 375, cooldown: 3600,
+    store: { 'likidy-warstack-web-api-key-v1': '1234567890abcdef',
+      'likidy-warstack-web-settings-v1': JSON.stringify(settings) } });
+  await browser.flush();
+  browser.click('adopt'); browser.click('confirm-pending');
+  const trackerKey = 'likidy-warstack-web-tracker-v1';
+  const tracker = browser.store.get(trackerKey);
+  assert.ok(tracker);
+  assert.match(browser.content(), /Keep your current stack/);
+  const card = browser.content().split('<div class="lws-suggestion"><strong>Keep your current stack</strong>')[1].split('</div>')[0];
+  assert.match(card, /Drug cooldown clears at/);
+  assert.doesNotMatch(card, /8-hour cooldowns|Ready now/);
+  chooseRendered(browser, 'Keep your current stack');
+  assert.equal(browser.store.get(trackerKey), tracker);
+  assert.match(browser.content(), /375 \/ 375 E/);
+  assert.match(browser.content(), /FINAL COOLDOWN/);
+  browser.click('strategy-undo');
+  assert.equal(browser.store.get(trackerKey), tracker);
+  assert.match(browser.content(), /375 \/ 1000 E/);
+});
+
+
+test('Undo restores a previous recovery target against the current stack observation', async () => {
+  const initial = stage5Browser();
+  await initial.flush();
+  chooseRendered(initial, 'Assumes 7-hour cooldowns.');
+  const key = 'likidy-warstack-web-adjustments-v1';
+  const saved = JSON.parse(initial.store.get(key));
+  saved.strategy.recoveryTargetEnergy = 750;
+  const store = Object.fromEntries(initial.store);
+  store[key] = JSON.stringify(saved);
+  const now = at('2026-11-26T16:00:00+01:00');
+  const browser = stage5Browser(store, now, { energy: 375, cooldown: 3600 });
+  await browser.flush();
+  browser.click('adopt'); browser.click('confirm-pending');
+  chooseRendered(browser, 'Keep your current stack');
+  assert.equal(JSON.parse(browser.store.get(key)).strategy.recoveryTargetEnergy, 375);
+  const trackerKey = 'likidy-warstack-web-tracker-v1';
+  const tracker = browser.store.get(trackerKey);
+  browser.click('strategy-undo');
+  assert.match(browser.content(), /Previous strategy restored/);
+  assert.equal(JSON.parse(browser.store.get(key)).strategy.recoveryTargetEnergy, 750);
+  assert.equal(browser.store.get(trackerKey), tracker);
+  assert.match(browser.content(), /375 \/ 750 E/);
+});
+
+
+test('keeping a stack with no cooldown shows readiness now without a future cooldown assumption', async () => {
+  const start = at('2026-11-25T10:00:00+01:00');
+  const settings = { targetEnergy: 1000, offsetHours: 0, sleepEnabled: false,
+    requireFinalCooldown: true, sleepStart: '02:00', sleepEnd: '08:00', manualWar: '' };
+  const browser = browserFixture({ now: start, warAt: start + 5 * HOUR, energy: 375, cooldown: 0,
+    store: { 'likidy-warstack-web-api-key-v1': '1234567890abcdef',
+      'likidy-warstack-web-settings-v1': JSON.stringify(settings) } });
+  await browser.flush();
+  browser.click('adopt'); browser.click('confirm-pending');
+  const card = browser.content().split('<div class="lws-suggestion"><strong>Keep your current stack</strong>')[1].split('</div>')[0];
+  assert.match(card, /Ready now\./);
+  assert.match(card, /Drug cooldown is clear\./);
+  assert.doesNotMatch(card, /8-hour cooldowns/);
+});
+
+test('recovery selection and Undo preserve accepted sleep and combat adjustments', async () => {
+  const initial = stage5Browser();
+  await initial.flush();
+  chooseRendered(initial, 'Assumes a 7-hour first stacking cooldown and 8-hour cooldowns otherwise.');
+  const key = 'likidy-warstack-web-adjustments-v1';
+  const saved = JSON.parse(initial.store.get(key));
+  const originalAt = at('2026-11-26T22:00:00+01:00');
+  saved.accepted.push({ kind: 'readiness', key: null, field: 'deadline', originalAt,
+    fromAt: originalAt, toAt: originalAt + HOUR, minutesFromOriginal: 60,
+    additionalMinutes: 60, acceptedAt: at('2026-11-25T02:43:00+01:00') });
+  saved.strategy.trainingTarget = 10;
+  const store = Object.fromEntries(initial.store);
+  store[key] = JSON.stringify(saved);
+  const browser = stage5Browser(store);
+  await browser.flush();
+  const before = JSON.parse(browser.store.get(key));
+  assert.ok(before.accepted.some(c => c.kind === 'wake'));
+  assert.ok(before.accepted.some(c => c.kind === 'readiness'));
+  chooseRendered(browser, 'Target: 750 E');
+  const selected = JSON.parse(browser.store.get(key));
+  assert.equal(selected.strategy.recoveryTargetEnergy, 750);
+  assert.deepEqual(selected.accepted, before.accepted);
+  browser.click('strategy-undo');
+  assert.match(browser.content(), /Previous strategy restored/);
+  const restored = JSON.parse(browser.store.get(key));
+  assert.deepEqual(restored.accepted, before.accepted);
+  assert.equal(restored.strategy.trainingTarget, before.strategy.trainingTarget);
+  assert.equal(restored.strategy.recoveryTargetEnergy, undefined);
 });
