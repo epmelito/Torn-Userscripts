@@ -9,11 +9,12 @@ The user's current request defines the task. Existing source, metadata, and obse
 ## Working approach
 
 - Work directly in the verified local checkout in VS Code. Check the active branch and working tree before editing; preserve unrelated user changes.
-- Apply Occam's razor: prefer the smallest complete, correct, robust, and maintainable solution. Additional complexity, including frameworks, bundlers, dependencies, shared abstractions, or restructuring, requires demonstrated justification.
+- Apply Occam's razor: prefer the smallest complete, correct, robust, and maintainable solution, standalone vanilla JavaScript, and existing simple patterns. Additional complexity, including frameworks, bundlers, dependencies, shared abstractions, optimization complexity, or restructuring, requires demonstrated justification.
 - Organize each userscript family under `scripts/<feature>/`, with platform-specific source, `CHANGELOG.md`, and `INFO.md` in `web/` and `pda/` subdirectories. Keep shared tests at the feature root unless a dedicated test directory becomes justified.
 - Preserve existing features, layout, configuration, persisted state, and public interfaces unless the task explicitly changes them. Do not silently fix unrelated issues.
 - Investigate the relevant code and reproduce or explain the defect before changing behavior. Follow existing naming and formatting conventions.
 - Routine tasks need no GitHub issue, feature branch, pull request, or extra governance file. Use the current authorized branch. Do not commit, push, tag, or publish unless requested.
+- Centralize standing guidance here. Do not create feature-level `AGENTS.md` files without explicit user approval; put feature-specific requirements in approved task scopes.
 - Complete authorized inspection, editing, and focused validation without asking for approval at every step. Stop for a material design choice, destructive operation, external publication, or missing access.
 
 ## Userscript and compatibility contracts
@@ -30,6 +31,17 @@ The user's current request defines the task. Existing source, metadata, and obse
 - For UI changes, handle Torn's dynamic navigation and rerenders without duplicate elements, event handlers, observers, or uncontrolled polling. Keep overlays small, readable, and consistent with the affected script's existing design.
 - Avoid automatic gameplay actions or behavior that may violate Torn's scripting rules. Raise the concern before implementing a questionable interaction; do not reinterpret an advisory feature as permission to perform gameplay actions automatically.
 - Preserve user-requested UI cleanup and explicitly approved behavior. Planned functionality is not implemented functionality.
+
+## Active-war performance
+
+Apply these requirements proportionately to actual runtime behavior. The user disables non-war scripts during active wars; optimize scripts that execute during them aggressively, especially attack initiation, combat execution, hospital timing, and target selection. General-purpose scripts retain normal efficiency, correctness, and maintainability standards. Do not impose combat-specific requirements or arbitrary sub-millisecond budgets on unrelated scripts.
+
+- Minimize input latency, startup overhead, recurring CPU work, allocations, rendering costs, and cumulative contention among enabled scripts. Keep critical manual action paths synchronous and minimal: no artificial delays, queued inputs, unnecessary asynchronous boundaries, or UI rendering before native action dispatch.
+- Use narrowly scoped, verified DOM selectors and targeted lookups. Cache only when justified, handling stale references and React node replacement. Avoid unnecessary global scans, polling, broad observers, repeated state reconstruction, serialization, configuration parsing, storage access, and production logging.
+- Restrict necessary observers to relevant subtrees and mutation types, prevent feedback loops, and disconnect them when no longer needed. Avoid unnecessary synchronous style or layout calculations, interleaved layout reads and writes, redundant DOM mutations, and cosmetic animations.
+- Scope execution to relevant pages and lifecycle states; suspend unnecessary work when inactive or backgrounded. Schedule countdowns and recurring updates to actual requirements, accounting for timer drift, throttling, timestamp precision, and data freshness where relevant.
+- Preserve native readiness checks, correctness, reliability, compatibility, and Torn compliance over theoretical performance gains. For combat assistance, require one fresh deliberate manual input per native action; reject synthetic and repeated key events, discard unavailable inputs, and fail closed on ambiguous state. Never automate combat, send direct combat requests, or bypass native availability.
+- Measure relevant hot paths and recurring workload under representative browser conditions using monotonic timing and appropriate profiling. Distinguish userscript execution, native rendering, network/server latency, and human interaction; report sample sizes, median, and P95 where meaningful. Treat measurable regressions in latency-critical functionality as defects and do not claim improvements without evidence.
 
 ## Verification and delivery
 
