@@ -1040,6 +1040,10 @@
     let value;
     try { value = JSON.parse(raw); }
     catch (_) { return { state: emptyAdjustmentState(), reason: 'malformed_storage' }; }
+    // Older pending records lack the interval needed to check delayed logs.
+    if (value?.strategy?.pendingEarlyDose &&
+        !Object.prototype.hasOwnProperty.call(value.strategy.pendingEarlyDose, 'priorAt'))
+      delete value.strategy.pendingEarlyDose;
     if (value?.v !== 1) return { state: emptyAdjustmentState(),
       reason: 'unsupported_storage_version' };
     if (!value || (value.scope !== null &&
@@ -1076,6 +1080,21 @@
         value.strategy.unclassifiedUses !== undefined &&
           (!Number.isInteger(value.strategy.unclassifiedUses) || value.strategy.unclassifiedUses < 0 ||
             value.strategy.unclassifiedUses > value.strategy.trainingTarget - value.strategy.trainingDone) ||
+        value.strategy.pendingEarlyDose && (!Number.isFinite(value.strategy.pendingEarlyDose.priorAt) ||
+          !Number.isFinite(value.strategy.pendingEarlyDose.useAt) ||
+          value.strategy.pendingEarlyDose.priorAt >= value.strategy.pendingEarlyDose.useAt ||
+          !Number.isFinite(value.strategy.pendingEarlyDose.observedAt) ||
+          !Number.isFinite(value.strategy.pendingEarlyDose.stackAt) ||
+          value.strategy.pendingEarlyDose.useAt <= value.strategy.selectedAt ||
+          value.strategy.pendingEarlyDose.useAt > value.strategy.pendingEarlyDose.observedAt ||
+          value.strategy.unclassifiedUses !== 1 || !value.strategy.uncertainTraining ||
+          value.strategy.trainingDone >= value.strategy.trainingTarget ||
+          value.strategy.firstStackConsumed || value.strategy.recovering ||
+          value.strategy.pendingEarlyDose.observedAt >= value.strategy.pendingEarlyDose.stackAt ||
+          !Number.isInteger(value.strategy.pendingEarlyDose.xanax) ||
+          !Number.isInteger(value.strategy.pendingEarlyDose.overdoses) ||
+          value.strategy.pendingEarlyDose.latestUseAt != null &&
+            !Number.isFinite(value.strategy.pendingEarlyDose.latestUseAt)) ||
         value.strategy.observation && (!Number.isFinite(value.strategy.observation.at) ||
           !Number.isInteger(value.strategy.observation.xanax) ||
           !Number.isInteger(value.strategy.observation.overdoses) ||
@@ -1190,6 +1209,26 @@
     const logged = prior && history.filter(d =>
       typeof d === 'object' && ['use', 'regular'].includes(d.kind) &&
       d.at > (prior.latestUseAt ?? -Infinity) && d.at <= fresh.at) || [];
+    const pending = strategy.pendingEarlyDose;
+    if (pending && fresh.at >= pending.observedAt) {
+      const relevant = history.filter(d => typeof d === 'object' &&
+        ['use', 'regular'].includes(d.kind) && d.at > (pending.latestUseAt ?? -Infinity) && d.at <= fresh.at);
+      const conflict = relevant.length > 1 || relevant.some(d => d.at !== pending.useAt) ||
+        history.some(d => d?.kind === 'stack' && d.at > (pending.latestUseAt ?? -Infinity) && d.at <= fresh.at) ||
+        fresh.xanax !== pending.xanax || fresh.overdoses !== pending.overdoses ||
+        (input.observedOverdoses ?? []).some(d => d.at > pending.priorAt && d.at <= fresh.at) ||
+        fresh.at >= pending.stackAt || input.stackState === 'active' ||
+        strategy.firstStackConsumed || strategy.recovering ||
+        next.trainingDone >= next.trainingTarget || !next.uncertainTraining ||
+        next.unclassifiedUses !== 1;
+      if (conflict) delete next.pendingEarlyDose;
+      else if (fresh.at > pending.observedAt && fresh.energy <= fresh.max && fresh.energy < 250) {
+        next.trainingDone++;
+        next.unclassifiedUses = 0;
+        next.uncertainTraining = false;
+        delete next.pendingEarlyDose;
+      }
+    }
     const verifiedTrainingLog = logged.length === 1 && prior.kind === 'regular' &&
       logged[0].at > prior.at && logged[0].at >= prior.due && logged[0].at < prior.stackAt;
     // Without a log, the entire sampling interval must lie within the planned
@@ -1203,10 +1242,20 @@
     const newUses = overdoseInInterval || fresh.overdoses > prior?.overdoses
       ? Math.min(increase, logged.filter(d => d.at > prior.at).length)
       : fresh.overdoses === prior?.overdoses ? increase : 0;
+    const earlyTrainingLog = logged.length === 1 && prior?.kind === 'regular' &&
+      Number.isFinite(prior.due) && Number.isFinite(prior.stackAt) &&
+      logged[0].at > prior.at && logged[0].at > strategy.selectedAt &&
+      logged[0].at < prior.due && logged[0].at < prior.stackAt &&
+      fresh.at < prior.stackAt && fresh.overdoses === prior.overdoses &&
+      !overdoseInInterval && !history.some(d => d?.kind === 'stack' &&
+        d.at > (prior.latestUseAt ?? -Infinity) && d.at <= fresh.at) &&
+      !(input.observedOverdoses ?? []).some(d =>
+        d.at > prior.at && d.at <= fresh.at);
     if (newUses && input.stackState !== 'active' && !strategy.firstStackConsumed && !strategy.recovering &&
         next.trainingDone < next.trainingTarget) {
       if (newUses === 1 && !strategy.uncertainTraining &&
-          (verifiedTrainingLog || recentTrainingWindow)) {
+          (verifiedTrainingLog || recentTrainingWindow ||
+            earlyTrainingLog && fresh.energy <= fresh.max && fresh.energy < 250)) {
         next.trainingDone++;
       } else {
         // Observed use can differ from the displayed recommendation. Keep it
@@ -1215,6 +1264,10 @@
         next.uncertainTraining = true;
         next.unclassifiedUses = Math.min(next.trainingTarget - next.trainingDone,
           (next.unclassifiedUses ?? 0) + newUses);
+        if (newUses === 1 && earlyTrainingLog && !strategy.uncertainTraining &&
+            next.unclassifiedUses === 1) next.pendingEarlyDose = {
+          priorAt: prior.at, useAt: logged[0].at, observedAt: fresh.at, stackAt: prior.stackAt,
+          xanax: fresh.xanax, overdoses: fresh.overdoses, latestUseAt: prior.latestUseAt ?? null };
       }
     }
     if (input.stackState === 'active') next.firstStackConsumed = true;
@@ -1298,6 +1351,7 @@
             review: { reason: changed,
               combatAt: state.accepted.find(c => c.kind === 'readiness').toAt }
           };
+          if (current.strategy) delete current.strategy.pendingEarlyDose;
           current.scope = scope;
           events.push({ kind: 'reviewed', decision: 'keep' });
         } else {
@@ -1438,6 +1492,7 @@
           current.accepted.push({ ...change, acceptedAt: now });
         }
         current.strategy = { ...current.strategy, recovering: true, assumption: fresh.assumption };
+        delete current.strategy.pendingEarlyDose;
         events.push({ kind: 'accepted', changes: fresh.changes });
       }
     } else if (action?.type === 'accept') {
@@ -1498,11 +1553,13 @@
       }
     } else if (action?.type === 'confirm_training' && current.strategy?.uncertainTraining &&
         current.strategy.unclassifiedUses > 0) {
+      delete current.strategy.pendingEarlyDose;
       current.strategy.trainingDone += current.strategy.unclassifiedUses;
       current.strategy.unclassifiedUses = 0;
       current.strategy.uncertainTraining = false;
       events.push({ kind: 'training_confirmed' });
     } else if (action?.type === 'undo') {
+      if (current.strategy) delete current.strategy.pendingEarlyDose;
       const i = current.accepted.findIndex(c => c.kind === action.kind &&
         (c.key ?? null) === (action.key ?? null));
       if (i < 0) reasons.push('adjustment_not_found');
@@ -3628,6 +3685,7 @@
               ...(current?.overdose ? { overdose: current.overdose } : {}),
               firstStackConsumed: !!(previous.firstStackConsumed || current?.firstStackConsumed || input.stackState === 'active') };
             delete candidate.strategy.observation;
+            delete candidate.strategy.pendingEarlyDose;
           }
           const restored = adjustmentLifecycle({ input, war, state: candidate });
           if (restored.review || restored.reasons.length || !restored.baseline ||

@@ -2111,7 +2111,7 @@ test('review runtime: recovery projection is visible but cannot authorize tracki
   assert.equal(stored.strategy.uncertainTraining, true);
 });
 
-test('review runtime: actual log time prevents incorrect recent training classification', async () => {
+test('review runtime: early logged use with spent energy is recognized', async () => {
   const browser = stage5Browser();
   await browser.flush();
   chooseRendered(browser, 'Assumes a 7-hour first stacking cooldown and 8-hour cooldowns otherwise.');
@@ -2123,8 +2123,8 @@ test('review runtime: actual log time prevents incorrect recent training classif
     logs: [{ id: 'early-use', details: { id: 2290 },
       timestamp: at('2026-11-25T06:59:30+01:00') / 1000 }] });
   await browser.refresh();
-  assert.match(browser.content(), /Confirm training Xanax/);
-  assert.equal(JSON.parse(browser.store.get('likidy-warstack-web-adjustments-v1')).strategy.trainingDone, 0);
+  assert.doesNotMatch(browser.content(), /Confirm training Xanax/);
+  assert.equal(JSON.parse(browser.store.get('likidy-warstack-web-adjustments-v1')).strategy.trainingDone, 1);
 });
 
 
@@ -2411,4 +2411,52 @@ test('undo of the first strategy retains observed stack progress and tracker', a
   assert.match(browser.content(), /cannot be safely restored/);
   assert.equal(browser.store.get(key), before);
   assert.equal(browser.store.get(trackerKey), tracker);
+});
+
+
+test('strategy Undo cannot restore obsolete pending evidence or lose resolved early progress', async () => {
+  for (const resolve of [false, true]) {
+    const browser = stage5Browser();
+    await browser.flush();
+    chooseRendered(browser, 'Assumes 7-hour cooldowns.');
+    chooseRendered(browser, 'Normal sleep');
+    const key = 'likidy-warstack-web-adjustments-v1';
+    const start = at('2026-11-25T06:00:00+01:00');
+    browser.setNow(start);
+    browser.setApi({ energy: 50, cooldown: 0 });
+    await browser.refresh();
+    const doseAt = start + 30000;
+    browser.setNow(doseAt);
+    browser.setApi({ energy: 300, cooldown: 25200, xanax: 1,
+      logs: [{ id: 'early-undo', details: { id: 2290 }, timestamp: doseAt / 1000 }] });
+    await browser.refresh();
+    let state = JSON.parse(browser.store.get(key));
+    assert.ok(state.strategy.pendingEarlyDose);
+    if (resolve) {
+      browser.setNow(doseAt + 30000);
+      browser.setApi({ energy: 100 });
+      await browser.refresh();
+      state = JSON.parse(browser.store.get(key));
+      assert.equal(state.strategy.trainingDone, 1);
+    }
+    const before = browser.store.get(key);
+    browser.click('strategy-undo');
+    const after = JSON.parse(browser.store.get(key));
+    if (/cannot be safely restored|cannot be restored/.test(browser.content())) {
+      assert.equal(browser.store.get(key), before);
+    } else {
+      assert.match(browser.content(), /Previous strategy restored/);
+      assert.equal(after.strategy.pendingEarlyDose, undefined);
+      assert.equal(after.strategy.trainingDone, resolve ? 1 : 0);
+      assert.equal(after.strategy.unclassifiedUses ?? 0, resolve ? 0 : 1);
+    }
+    browser.setNow(doseAt + 60000);
+    browser.setApi({ energy: 100 });
+    await browser.refresh();
+    const refreshed = JSON.parse(browser.store.get(key));
+    assert.equal(refreshed.strategy.trainingDone, resolve ? 1 :
+      (after.strategy.pendingEarlyDose ? 1 : 0));
+    await browser.refresh();
+    assert.equal(JSON.parse(browser.store.get(key)).strategy.trainingDone, refreshed.strategy.trainingDone);
+  }
 });

@@ -354,7 +354,7 @@ test('review: unexpected logged use requires classification and counts exactly o
   assert.equal(repeated.strategy.trainingDone, 1);
 });
 
-test('review: contradictory log time overrides recent sampling after the planned due time', () => {
+test('early logged use with spent energy fulfills the training objective', () => {
   const input = fixture();
   const selected = selectMixed(input);
   const before = at('2026-11-25T06:59:00');
@@ -365,8 +365,7 @@ test('review: contradictory log time overrides recent sampling after the planned
   source.snapshot = { ...source.snapshot, at: source.now, cooldown: 25200, xanax: 101 };
   source.observedHistory = { status: 'partial', doses: [{ kind: 'use', at: at('2026-11-25T06:59:30') }] };
   const result = step(source, prior.state);
-  assert.equal(result.strategy.trainingDone, 0);
-  assert.equal(result.strategy.uncertainTraining, true);
+  assert.equal(result.strategy.trainingDone, 1);
   const noLog = step({ ...source, observedHistory: { status: 'unknown', doses: [] } }, prior.state);
   assert.equal(noLog.strategy.trainingDone, 0, 'a sampling interval spanning the due time is ambiguous');
   assert.equal(noLog.strategy.uncertainTraining, true);
@@ -438,5 +437,101 @@ test('review: long-gap uncertainty, overdose and regressed counters never fabric
     assert.equal(result.strategy.firstStackConsumed, false);
     if (gap > 5 * minute) assert.equal(result.strategy.uncertainTraining, true);
     else assert.equal(result.strategy.unclassifiedUses ?? 0, 0);
+  }
+});
+
+test('early elevated energy remains pending across reload and resolves once after expenditure', () => {
+  const input = fixture();
+  const selected = selectMixed(input);
+  const start = at('2026-11-25T06:00:00');
+  const before = { ...input, now: start, snapshot: { ...input.snapshot, at: start, cooldown: 0 } };
+  const prior = step(before, selected.state);
+  const doseAt = start + minute;
+  const source = { ...before, now: doseAt, snapshot: { ...before.snapshot, at: doseAt, xanax: 101, energy: 300, cooldown: 25000 },
+    observedHistory: { status: 'partial', doses: [{ kind: 'use', at: doseAt }] } };
+  const pending = step(source, prior.state);
+  assert.equal(pending.strategy.trainingDone, 0);
+  assert.equal(pending.strategy.pendingEarlyDose.priorAt, start);
+  const legacy = JSON.parse(JSON.stringify(pending.state));
+  delete legacy.strategy.pendingEarlyDose.priorAt;
+  const legacyRead = web.readAdjustmentState(() => JSON.stringify(legacy));
+  assert.equal(legacyRead.reason, null);
+  assert.equal(legacyRead.state.strategy.pendingEarlyDose, undefined);
+  assert.equal(legacyRead.state.strategy.unclassifiedUses, 1);
+  const invalid = JSON.parse(JSON.stringify(pending.state));
+  invalid.strategy.pendingEarlyDose.priorAt = doseAt;
+  assert.equal(web.readAdjustmentState(() => JSON.stringify(invalid)).reason, 'malformed_storage');
+  let raw;
+  assert.equal(web.writeAdjustmentState((key, value) => { raw = value; }, pending.state).ok, true);
+  const restored = web.readAdjustmentState(() => raw);
+  assert.equal(restored.reason, null);
+  assert.equal(step(source, restored.state).strategy.trainingDone, 0);
+  const later = { ...source, now: doseAt + minute, snapshot: { ...source.snapshot, at: doseAt + minute, energy: 100 } };
+  const done = step(later, restored.state);
+  assert.equal(done.strategy.trainingDone, 1);
+  assert.equal(done.strategy.pendingEarlyDose, undefined);
+  assert.equal(step(later, done.state).strategy.trainingDone, 1);
+  const confirmed = step(source, pending.state, { type: 'confirm_training' });
+  assert.equal(confirmed.strategy.pendingEarlyDose, undefined);
+  assert.equal(step(later, confirmed.state).strategy.trainingDone, 1);
+  const undone = step(source, pending.state, { type: 'undo', kind: 'wake', key: '2026-11-25' });
+  assert.equal(undone.strategy.pendingEarlyDose, undefined);
+});
+
+test('pending early dose is invalidated by conflicting observations or stacking', () => {
+  const input = fixture();
+  const selected = selectMixed(input);
+  const start = at('2026-11-25T06:00:00');
+  const before = { ...input, now: start, snapshot: { ...input.snapshot, at: start, cooldown: 0 } };
+  const prior = step(before, selected.state);
+  const doseAt = start + minute;
+  const source = { ...before, now: doseAt, snapshot: { ...before.snapshot, at: doseAt, xanax: 101, energy: 300, cooldown: 25000 },
+    observedHistory: { status: 'partial', doses: [{ kind: 'use', at: doseAt }] } };
+  const pending = step(source, prior.state);
+  const later = { ...source, now: doseAt + minute, snapshot: { ...source.snapshot, at: doseAt + minute, energy: 100 } };
+  for (const change of [
+    { snapshot: { ...later.snapshot, xanax: 102 } },
+    { snapshot: { ...later.snapshot, overdoses: 1 } },
+    { observedOverdoses: [{ at: start + 30000 }] },
+    { observedOverdoses: [{ at: doseAt + 1 }] },
+    { observedHistory: { doses: [{ kind: 'use', at: doseAt }, { kind: 'use', at: doseAt + 1 }] } },
+    { observedHistory: { doses: [{ kind: 'stack', at: doseAt }] } },
+    { stackState: 'active' },
+    { now: pending.strategy.pendingEarlyDose.stackAt, snapshot: { ...later.snapshot, at: pending.strategy.pendingEarlyDose.stackAt } }
+  ]) {
+    const result = step({ ...later, ...change }, pending.state);
+    assert.equal(result.strategy?.trainingDone ?? 0, 0);
+    assert.equal(result.strategy?.pendingEarlyDose, undefined);
+  }
+  const missing = step({ ...source, observedHistory: { status: 'unknown', doses: [] } }, prior.state);
+  assert.equal(missing.strategy.trainingDone, 0);
+  assert.equal(missing.strategy.pendingEarlyDose, undefined);
+});
+
+
+test('keeping a strategy under changed scope clears pending evidence before reconciliation', () => {
+  const input = fixture();
+  const selected = selectMixed(input);
+  const start = at('2026-11-25T06:00:00');
+  const before = { ...input, now: start, snapshot: { ...input.snapshot, at: start, cooldown: 0 } };
+  const prior = step(before, selected.state);
+  const doseAt = start + minute;
+  const dose = { ...before, now: doseAt,
+    snapshot: { ...before.snapshot, at: doseAt, xanax: 101, energy: 300, cooldown: 25000 },
+    observedHistory: { status: 'partial', doses: [{ kind: 'use', at: doseAt }] } };
+  const pending = step(dose, prior.state);
+  const later = { ...dose, now: doseAt + minute,
+    snapshot: { ...dose.snapshot, at: doseAt + minute, energy: 100 } };
+  for (const change of [
+    { settings: { ...input.settings, targetEnergy: 750 } },
+    { optimizationPreferences: { ...input.optimizationPreferences, maxLaterBedtimeMinutes: 45 } }
+  ]) {
+    const result = step({ ...later, ...change }, pending.state,
+      { type: 'resolve_review', decision: 'keep' });
+    assert.ok(result.strategy, JSON.stringify(result));
+    assert.equal(result.strategy.trainingDone, 0);
+    assert.equal(result.strategy.unclassifiedUses, 1);
+    assert.equal(result.strategy.uncertainTraining, true);
+    assert.equal(result.strategy.pendingEarlyDose, undefined);
   }
 });
