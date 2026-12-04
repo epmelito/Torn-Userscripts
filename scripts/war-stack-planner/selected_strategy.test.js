@@ -535,3 +535,95 @@ test('keeping a strategy under changed scope clears pending evidence before reco
     assert.equal(result.strategy.pendingEarlyDose, undefined);
   }
 });
+
+
+test('recovery targets persist and close training while preserving the configured scope', () => {
+  const input = fixture();
+  const selected = selectMixed(input);
+  const state = { ...selected.state, strategy: { ...selected.strategy, recoveryTargetEnergy: 750 } };
+  let raw;
+  assert.equal(web.writeAdjustmentState((key, value) => { raw = value; }, state).ok, true);
+  const restored = web.readAdjustmentState(() => raw);
+  assert.equal(restored.reason, null);
+  assert.equal(restored.state.strategy.recoveryTargetEnergy, 750);
+  assert.equal(web.readAdjustmentState(() => JSON.stringify(selected.state)).reason, null);
+  for (const value of [0, -1, 1.5, 1001, null]) {
+    const invalid = { ...state, strategy: { ...state.strategy, recoveryTargetEnergy: value } };
+    assert.equal(web.readAdjustmentState(() => JSON.stringify(invalid)).reason, 'malformed_storage');
+  }
+  assert.throws(() => web.selectedStrategyPlan({ ...input,
+    settings: { ...input.settings, targetEnergy: 500 } }, state.strategy), /Invalid recovery target/);
+  const result = step(input, restored.state);
+  assert.equal(result.effectiveTargetEnergy, 750);
+  assert.equal(result.state.scope.settingsKey, selected.state.scope.settingsKey);
+  assert.equal(input.settings.targetEnergy, 1000);
+  assert.equal(result.baseline.remainingStackDoses, 3);
+  assert.deepEqual(result.baseline.recommended.regular, []);
+  assert.deepEqual(result.reference.recommended.regular, []);
+  const active = { ...input, stackState: 'active', snapshot: { ...input.snapshot, energy: 500 } };
+  const activeResult = step(active, result.state);
+  assert.equal(activeResult.baseline.remainingStackDoses, 1);
+  const complete = { ...active, snapshot: { ...active.snapshot, energy: 750, cooldown: 3600 } };
+  const pending = step(complete, activeResult.state);
+  assert.equal(pending.currentReadiness.status, 'cooldown_pending');
+  assert.equal(pending.baseline.remainingStackDoses, 0);
+  assert.equal(pending.baseline.next, null);
+  const ready = step({ ...complete, snapshot: { ...complete.snapshot, cooldown: 0 } }, pending.state);
+  assert.equal(ready.currentReadiness.status, 'ready_now');
+  const newWar = step({ ...input, warAt: input.warAt + HOUR }, result.state, null,
+    { id: 43, at: input.warAt + HOUR });
+  assert.equal(newWar.strategy, null);
+  assert.equal(newWar.effectiveTargetEnergy, 1000);
+});
+
+test('settings review drops a recovery target above the new configured target', () => {
+  const input = fixture();
+  const selected = selectMixed(input);
+  const deadline = input.warAt + input.settings.offsetHours * HOUR;
+  const state = { ...selected.state, accepted: [...selected.state.accepted, {
+    kind: 'readiness', key: null, field: 'deadline', originalAt: deadline,
+    fromAt: deadline, toAt: deadline + HOUR, minutesFromOriginal: 60,
+    additionalMinutes: 60, acceptedAt: input.now }],
+    strategy: { ...selected.strategy, recoveryTargetEnergy: 750 } };
+  const changed = { ...input, settings: { ...input.settings, targetEnergy: 500 } };
+  const review = step(changed, state);
+  assert.equal(review.review.reason, 'normal_settings_changed');
+  assert.equal(review.baseline, null);
+  const kept = step(changed, state, { type: 'resolve_review', decision: 'keep' });
+  assert.equal(kept.strategy.recoveryTargetEnergy, undefined);
+  assert.equal(kept.strategy.recovering, true);
+  assert.equal(kept.effectiveTargetEnergy, 500);
+  assert.equal(kept.accepted.find(c => c.kind === 'readiness').toAt, deadline + HOUR);
+  assert.deepEqual(kept.baseline.recommended.regular, []);
+});
+
+
+test('incompatible saved adjustments discard the recovery target before planning readiness', () => {
+  const input = fixture();
+  const selected = selectMixed(input);
+  const state = { ...selected.state, accepted: selected.state.accepted.map((change, i) =>
+    i === 0 ? { ...change, toAt: change.originalAt - 3 * HOUR } : change),
+    strategy: { ...selected.strategy, recoveryTargetEnergy: 750 } };
+  const active = { ...input, stackState: 'active', snapshot: { ...input.snapshot, energy: 750, cooldown: 0 } };
+  const result = step(active, state);
+  assert.ok(result.events.some(e => e.reason === 'incompatible_adjustment'));
+  assert.equal(result.strategy, null);
+  assert.equal(result.effectiveTargetEnergy, 1000);
+  assert.equal(result.currentReadiness, null);
+  assert.equal(result.baseline.remainingStackDoses, 1);
+  assert.equal(input.settings.targetEnergy, 1000);
+});
+
+test('infeasible reduced-stack recovery does not instruct unfinished training', () => {
+  const input = fixture();
+  const selected = selectMixed(input);
+  const strategy = { ...selected.strategy, recoveryTargetEnergy: 750 };
+  const result = step(input, { ...selected.state, strategy });
+  const unavailable = { ...result, baseline: { ...result.baseline,
+    strategyFeasible: false, classification: 'infeasible_6h' } };
+  const view = web.adaptivePresentation(unavailable, input.snapshot, null, input.now, false);
+  assert.match(view.action, /Review your options/);
+  assert.doesNotMatch(view.action, /training/i);
+  assert.ok(view.warnings.some(w => /current stacking plan/.test(w)));
+  assert.ok(!view.warnings.some(w => /planned training/.test(w)));
+});

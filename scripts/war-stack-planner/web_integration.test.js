@@ -2460,3 +2460,97 @@ test('strategy Undo cannot restore obsolete pending evidence or lose resolved ea
     assert.equal(JSON.parse(browser.store.get(key)).strategy.trainingDone, refreshed.strategy.trainingDone);
   }
 });
+
+
+test('recovery target survives reload and controls progress and active-stack readiness', async () => {
+  const initial = stage5Browser();
+  await initial.flush();
+  chooseRendered(initial, 'Assumes 7-hour cooldowns.');
+  const key = 'likidy-warstack-web-adjustments-v1';
+  const stored = JSON.parse(initial.store.get(key));
+  stored.strategy.recoveryTargetEnergy = 750;
+  const store = Object.fromEntries(initial.store);
+  store[key] = JSON.stringify(stored);
+  const browser = stage5Browser(store, at('2026-11-25T02:43:00+01:00'),
+    { energy: 750, cooldown: 3600 });
+  await browser.flush();
+  assert.match(browser.content(), /750 \/ 750 E/);
+  browser.click('adopt');
+  browser.click('confirm-pending');
+  assert.match(browser.content(), /FINAL COOLDOWN/);
+  assert.equal(JSON.parse(browser.store.get(key)).strategy.recoveryTargetEnergy, 750);
+  const reloaded = stage5Browser(Object.fromEntries(browser.store),
+    at('2026-11-25T02:43:00+01:00'), { energy: 750, cooldown: 3600 });
+  await reloaded.flush();
+  assert.match(reloaded.content(), /750 \/ 750 E/);
+  assert.match(reloaded.content(), /FINAL COOLDOWN/);
+  reloaded.setApi({ cooldown: 0 });
+  await reloaded.refresh();
+  assert.match(reloaded.content(), /READY FOR WAR/);
+  reloaded.setWar(99, at('2026-11-28T21:00:00+01:00'));
+  await reloaded.refresh();
+  assert.match(reloaded.content(), /750 \/ 1000 E/);
+});
+
+
+test('recovery strategy establishes first-stack intent during runtime inference', async () => {
+  const initial = stage5Browser();
+  await initial.flush();
+  chooseRendered(initial, 'Assumes 7-hour cooldowns.');
+  const key = 'likidy-warstack-web-adjustments-v1';
+  const stored = JSON.parse(initial.store.get(key));
+  stored.strategy.recoveryTargetEnergy = 250;
+  const store = Object.fromEntries(initial.store);
+  store[key] = JSON.stringify(stored);
+  const start = at('2026-11-25T02:43:00+01:00');
+  const browser = stage5Browser(store, start, { energy: 0, cooldown: 0 });
+  await browser.flush();
+  browser.setNow(start + 30000);
+  browser.setApi({ energy: 250, cooldown: 25200, xanax: 1 });
+  await browser.refresh();
+  const tracker = JSON.parse(browser.store.get('likidy-warstack-web-tracker-v1'));
+  assert.equal(tracker.status, 'active');
+  assert.equal(JSON.parse(browser.store.get(key)).strategy.trainingDone, stored.strategy.trainingDone);
+  assert.match(browser.content(), /250 \/ 250 E/);
+});
+
+
+test('incompatible persisted recovery adjustments immediately show the configured target', async () => {
+  const initial = stage5Browser();
+  await initial.flush();
+  chooseRendered(initial, 'Assumes a 7-hour first stacking cooldown and 8-hour cooldowns otherwise.');
+  const key = 'likidy-warstack-web-adjustments-v1';
+  const stored = JSON.parse(initial.store.get(key));
+  stored.strategy.recoveryTargetEnergy = 750;
+  stored.accepted[0].toAt = stored.accepted[0].originalAt - 3 * HOUR;
+  const store = Object.fromEntries(initial.store);
+  store[key] = JSON.stringify(stored);
+  const browser = stage5Browser(store, at('2026-11-25T02:43:00+01:00'),
+    { energy: 750, cooldown: 0 });
+  await browser.flush();
+  assert.match(browser.content(), /750 \/ 1000 E/);
+  assert.doesNotMatch(browser.content(), /Selected strategy: Reduced-stack recovery/);
+  assert.equal(JSON.parse(browser.store.get(key)).strategy, undefined);
+});
+
+test('reduced-stack recovery status closes training prompts without changing history', async () => {
+  for (const recovering of [false, true]) {
+    const initial = stage5Browser();
+    await initial.flush();
+    chooseRendered(initial, 'Assumes a 7-hour first stacking cooldown and 8-hour cooldowns otherwise.');
+    const key = 'likidy-warstack-web-adjustments-v1';
+    const stored = JSON.parse(initial.store.get(key));
+    Object.assign(stored.strategy, { recoveryTargetEnergy: 750, recovering,
+      uncertainTraining: true, unclassifiedUses: 1 });
+    const store = Object.fromEntries(initial.store);
+    store[key] = JSON.stringify(stored);
+    const browser = stage5Browser(store);
+    await browser.flush();
+    assert.match(browser.content(), /Selected strategy: Reduced-stack recovery\. Training ended\./);
+    assert.doesNotMatch(browser.content(), /Full-stack recovery|Confirm training Xanax|Training doses remaining/);
+    const strategy = JSON.parse(browser.store.get(key)).strategy;
+    assert.equal(strategy.trainingDone, stored.strategy.trainingDone);
+    assert.equal(strategy.unclassifiedUses, 1);
+    assert.equal(strategy.uncertainTraining, true);
+  }
+});
