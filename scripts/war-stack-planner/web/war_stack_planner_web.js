@@ -578,6 +578,41 @@
           condition: plan.stackState === 'pre' ? plan.preparation : null } : null : null };
   }
 
+  // Return the energy/reliability frontier without authorizing any projection.
+  function reducedStackRecoveryCandidates(input, { objectiveInfeasible = false } = {}) {
+    const base = reliabilityPlan({ ...input, regularLimit: 0, minimumRegular: 0 });
+    if (!base.scenarios || base.scenarios.conservative.feasible && !objectiveInfeasible) return [];
+    const active = input.stackState === 'active';
+    const energy = active ? input.snapshot.energy : 0;
+    const target = input.settings.targetEnergy;
+    const targets = new Set([target]);
+    if (active && energy >= 1) targets.add(Math.min(target, Math.floor(energy)));
+    for (let doses = 1; doses <= 4; doses++) {
+      const achievable = Math.min(1000, Math.floor(energy + doses * 250));
+      if (achievable < target) targets.add(achievable);
+    }
+    const candidates = [];
+    for (const candidateTarget of targets) {
+      const candidateInput = { ...input, regularLimit: 0, minimumRegular: 0,
+        settings: { ...input.settings, targetEnergy: candidateTarget } };
+      const plan = candidateTarget === target ? base : reliabilityPlan(candidateInput);
+      if (!plan.scenarios) continue;
+      const { conservative, midpoint, favourable } = plan.scenarios;
+      const reliability = conservative.feasible ? 8 : midpoint.feasible ? 7 : favourable.feasible ? 6 : 0;
+      if (!reliability) continue;
+      const scenario = reliability === 8 ? conservative : reliability === 7 ? midpoint : favourable;
+      candidates.push({ targetEnergy: candidateTarget, reliability,
+        conditional: reliability < 8, scenarios: plan.scenarios,
+        ready: scenario.ready, remainingStackDoses: plan.remainingStackDoses });
+    }
+    return candidates.filter(candidate => !candidates.some(other => other !== candidate &&
+      other.targetEnergy >= candidate.targetEnergy && other.reliability >= candidate.reliability &&
+      other.ready <= candidate.ready && other.remainingStackDoses <= candidate.remainingStackDoses &&
+      (other.targetEnergy > candidate.targetEnergy || other.reliability > candidate.reliability ||
+        other.ready < candidate.ready || other.remainingStackDoses < candidate.remainingStackDoses)))
+      .sort((a, b) => b.targetEnergy - a.targetEnergy);
+  }
+
   function mixedCooldownPlan(input) {
     if (input.stackState === 'active' ||
         Math.ceil(input.settings.targetEnergy / 250) < 2) return null;
@@ -2288,6 +2323,7 @@
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
       preStackPlan, activePlan, adaptivePlan, reliabilityPlan, mixedCooldownPlan,
+      reducedStackRecoveryCandidates,
       evaluateAlternatives,
       adjustmentLifecycle, emptyAdjustmentState, readAdjustmentState,
       writeAdjustmentState, validOptimizationPreferences,
