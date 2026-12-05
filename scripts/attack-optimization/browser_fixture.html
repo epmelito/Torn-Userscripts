@@ -1,0 +1,162 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+.playerArea___a,.playerArea___b { display:inline-block; vertical-align:top; }
+.playerWindow___a,.playerWindow___b { position:relative; width:324px; height:454px; }
+.modelLayers___a { position:absolute; inset:0; z-index:1; }
+.model___a { position:absolute; inset:0; z-index:2; }
+.bodyImage___a { position:absolute; inset:0; }
+.characterFeet___fixture { position:absolute; bottom:90px; left:40%; width:20%; height:40px; }
+.nativeStatusStrip___fixture { position:absolute; bottom:0; left:0; width:100%; height:34px; z-index:3; }
+.weapon { display:block; width:100px; height:30px; }
+.modal___a { position:absolute; left:340px; top:10px; }
+#overlay { position:fixed; z-index:100; background:red; }
+</style>
+<div id="attack-root">
+  <div class="playerArea___a"><div class="playerWindow___a"><div class="modelLayers___a"><div class="model___a"><div class="bodyImage___a"></div></div></div></div><div class="weaponList___a">
+    <div id="weapon_melee" aria-describedby="label_attacker_melee" aria-label="Attack with melee" class="weapon attackStarted___a hoverEnabled___a c-pointer"></div>
+    <div id="weapon_temp" aria-describedby="label_attacker_temporary" aria-label="Attack with temporary" class="weapon attackStarted___a hoverEnabled___a c-pointer"></div>
+  </div></div>
+  <div class="playerArea___b"><div class="playerWindow___b"><div class="characterFeet___fixture"></div><div class="nativeStatusStrip___fixture"></div></div></div>
+</div>
+<pre id="result">RUNNING</pre>
+<script>window.module = { exports: {} };</script>
+<script src="web/attack_optimization_web.user.js"></script>
+<script>
+(async () => {
+try {
+  const { action, mount, startResizeReconciliation } = module.exports;
+  const root = document.getElementById('attack-root');
+  const melee = document.getElementById('weapon_melee');
+  const temp = document.getElementById('weapon_temp');
+  const route = { hostname: 'www.torn.com', pathname: '/page.php', search: '?sid=attack&user2ID=1' };
+  function check(condition, message) { if (!condition) throw Error(message); }
+  const defenderWeapon = document.createElement('div'); defenderWeapon.className = 'weaponWrapper___a weaponSlot___a defender___a'; root.appendChild(defenderWeapon);
+  check(action(root, document) === temp, 'ordinary defender slot'); defenderWeapon.remove();
+  temp.style.pointerEvents = 'none'; check(!action(root, document), 'pointer events'); temp.style.pointerEvents = '';
+  temp.style.visibility = 'hidden'; check(!action(root, document), 'visibility'); temp.style.visibility = '';
+  temp.parentElement.setAttribute('disabled', ''); check(!action(root, document), 'disabled ancestor'); temp.parentElement.removeAttribute('disabled');
+  const rect = temp.getBoundingClientRect(); const overlay = document.createElement('div'); overlay.id = 'overlay';
+  Object.assign(overlay.style, { left: rect.left + 'px', top: rect.top + 'px', width: rect.width + 'px', height: rect.height + 'px' });
+  document.body.appendChild(overlay); check(!action(root, document), 'hit test overlay'); overlay.remove();
+  const warning = document.createElement('div'); warning.className = 'tt-prevent-join-attack-warning'; document.body.appendChild(warning);
+  check(!action(root, document), 'external warning'); warning.remove();
+  const externalDialog = document.createElement('div'); externalDialog.setAttribute('role', 'dialog'); externalDialog.hidden = true; document.body.appendChild(externalDialog);
+  check(action(root, document) === temp, 'hidden external dialog');
+  externalDialog.hidden = false; check(!action(root, document), 'rendered external dialog');
+  externalDialog.hidden = true; externalDialog.style.display = 'block'; check(!action(root, document), 'hidden attribute with rendered override'); externalDialog.remove();
+  const join = document.createElement('button'); join.textContent = 'Join Fight'; root.appendChild(join); check(!action(root, document), 'join fight'); join.remove();
+  const otherArea = root.querySelector('.playerArea___b'); otherArea.remove(); check(action(root, document) === temp, 'single-window layout'); root.appendChild(otherArea);
+  check(mount(document, route), 'mount'); check(!mount(document, route), 'duplicate mount');
+  const controller = document.getElementById('likidy-attack-controller-button');
+  const defenderWindow = root.querySelector('.playerWindow___b');
+  check(controller.parentElement === defenderWindow, 'mounted in defender window');
+  const buttonStyle = getComputedStyle(controller);
+  check(buttonStyle.backgroundColor === 'rgb(38, 38, 38)' && buttonStyle.color === 'rgb(241, 241, 241)' && buttonStyle.borderColor === 'rgb(101, 101, 101)' && buttonStyle.borderRadius === '5px' && buttonStyle.fontSize === '13px' && buttonStyle.fontWeight === '600', 'hospital timer visual style');
+  for (const width of [324, 160, 100]) {
+    defenderWindow.style.width = width + 'px';
+    const panel = defenderWindow.getBoundingClientRect();
+    const button = controller.getBoundingClientRect();
+    check(button.left >= panel.left && button.right <= panel.right && button.top >= panel.top && button.bottom <= panel.bottom, 'button inside panel at ' + width + 'px');
+    const strip = defenderWindow.querySelector('.nativeStatusStrip___fixture').getBoundingClientRect();
+    check(button.bottom <= strip.top - 6, 'button clears represented status strip at ' + width + 'px');
+    check(button.top >= defenderWindow.querySelector('.characterFeet___fixture').getBoundingClientRect().bottom, 'button remains below represented feet');
+  }
+  defenderWindow.style.width = '';
+  const controllerRect = controller.getBoundingClientRect();
+  const controllerX = controllerRect.left + controllerRect.width / 2, controllerY = controllerRect.top + controllerRect.height / 2;
+  check(document.elementFromPoint(controllerX, controllerY) === controller, 'controller above model layers');
+  Object.assign(overlay.style, { left: controllerRect.left + 'px', top: controllerRect.top + 'px', width: controllerRect.width + 'px', height: controllerRect.height + 'px' });
+  document.body.appendChild(overlay); check(document.elementFromPoint(controllerX, controllerY) === overlay, 'blocking overlay above controller'); overlay.remove();
+  let bubbled = 0; root.addEventListener('click', () => bubbled++);
+  document.getElementById('likidy-attack-controller-button').dispatchEvent(new MouseEvent('click', { bubbles:true, detail:1 }));
+  check(bubbled === 0, 'custom button isolation');
+  melee.className = 'weapon'; temp.className = 'weapon';
+  const modal = document.createElement('div'); modal.className = 'modal___a defender___a';
+  modal.innerHTML = '<div class="dialogWrapper___a"><div class="dialog___a green___a"><div class="dialogButtons___a"><button type="submit">Start fight</button></div></div></div>';
+  root.appendChild(modal); const start = modal.querySelector('button');
+  for (const node of [modal, ...modal.querySelectorAll('div')]) node.style.pointerEvents = 'none';
+  start.style.pointerEvents = 'auto';
+  check(action(root, document) === start, 'entry dialog with pointer-disabled ancestors');
+  start.style.pointerEvents = 'none'; check(!action(root, document), 'target pointer disabled'); start.style.pointerEvents = 'auto';
+  start.disabled = true; start.className = 'loading'; start.textContent = '';
+  check(!action(root, document), 'entry pending');
+  for (const node of [modal, ...modal.querySelectorAll('div')]) node.style.pointerEvents = '';
+  modal.querySelector('.dialogButtons___a').innerHTML = '<button type="submit">leave</button><button type="submit">mug</button><button type="submit">hospitalize</button>';
+  check(action(root, document) === modal.querySelector('button'), 'victory dialog');
+  modal.querySelector('.dialogButtons___a').innerHTML = '<button>CONTINUE</button>'; check(!action(root, document), 'result');
+  let activeObservers = 0;
+  const NativeObserver = window.MutationObserver;
+  window.MutationObserver = class extends NativeObserver {
+    observe(...args) { activeObservers++; return super.observe(...args); }
+    disconnect() { activeObservers--; return super.disconnect(); }
+  };
+  startResizeReconciliation(document, route, window);
+  const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+  function replaceLayout(narrow) {
+    const modalMarkup = '<div class="modal___a defender___a" style="left:10px"><div class="dialogWrapper___a"><div class="dialog___a green___a"><div class="dialogButtons___a"><button type="submit">Start fight</button></div></div></div></div>';
+    root.innerHTML = '<div class="playerArea___a"><div class="playerWindow___a" style="width:' + (narrow ? '418' : '323') + 'px"><div class="characterFeet___fixture"></div><div class="nativeStatusStrip___fixture"></div>' + (narrow ? modalMarkup : '') + '</div><div class="weaponList___a"><div id="weapon_melee" aria-describedby="label_attacker_melee" aria-label="Attack with melee" class="weapon"></div><div id="weapon_temp" aria-describedby="label_attacker_temporary" aria-label="Attack with temporary" class="weapon"></div></div></div>' +
+      (narrow ? '' : '<div class="playerArea___b"><div class="playerWindow___b" style="width:323px"><div class="characterFeet___fixture"></div><div class="nativeStatusStrip___fixture"></div>' + modalMarkup + '</div></div>');
+  }
+  async function transition(narrow) {
+    window.dispatchEvent(new Event('resize'));
+    await pause(40);
+    replaceLayout(narrow);
+    await pause(80);
+    const buttons = root.querySelectorAll('#likidy-attack-controller-button');
+    const expected = root.querySelector(narrow ? '.playerWindow___a' : '.playerWindow___b');
+    check(buttons.length === 1 && buttons[0].parentElement === expected, 'reconcile ' + (narrow ? 'shared' : 'desktop'));
+    const strip = expected.querySelector('.nativeStatusStrip___fixture').getBoundingClientRect();
+    check(buttons[0].getBoundingClientRect().bottom <= strip.top - 6, 'button clears represented status strip after replacement');
+    check(buttons[0].getBoundingClientRect().top >= expected.querySelector('.characterFeet___fixture').getBoundingClientRect().bottom, 'button stays below represented feet after replacement');
+    const nativeStart = root.querySelector('.dialogButtons___a button');
+    check(action(root, document) === nativeStart, 'entry selection after replacement');
+    nativeStart.disabled = true; check(action(root, document) === null, 'blocked entry after replacement'); nativeStart.disabled = false;
+  }
+  await transition(true);
+  await transition(false);
+  await transition(true);
+  await transition(false);
+  const extra = document.createElement('div'); extra.className = 'playerWindow___extra'; root.querySelector('.playerArea___b').appendChild(extra);
+  await pause(80);
+  check(!root.querySelector('#likidy-attack-controller-button') && action(root, document) === null, 'ambiguous layout rejected');
+  extra.remove(); await pause(80);
+  check(root.querySelectorAll('#likidy-attack-controller-button').length === 1, 'mount restored after ambiguity');
+  await pause(1100);
+  check(activeObservers === 0, 'resize observer disconnected');
+  const mounted = root.querySelector('#likidy-attack-controller-button'); mounted.remove();
+  await pause(80);
+  check(!root.querySelector('#likidy-attack-controller-button'), 'no idle reconciliation');
+  const handlers = {};
+  const pending = new Set();
+  let timersStarted = 0, observersStarted = 0, observersStopped = 0, reconciliations = 0;
+  const testWindow = {
+    addEventListener(type, fn) { handlers[type] = fn; },
+    setTimeout(fn, delay) {
+      timersStarted++;
+      const id = setTimeout(() => { pending.delete(id); fn(); }, delay);
+      pending.add(id); return id;
+    },
+    clearTimeout(id) { pending.delete(id); clearTimeout(id); },
+    MutationObserver: class extends NativeObserver {
+      observe(...args) { observersStarted++; return super.observe(...args); }
+      disconnect() { observersStopped++; return super.disconnect(); }
+    }
+  };
+  const testDoc = { documentElement: document.documentElement, querySelectorAll() { reconciliations++; return []; } };
+  const testRoute = { ...route, search: '?sid=other' };
+  startResizeReconciliation(testDoc, testRoute, testWindow);
+  handlers.resize();
+  check(observersStarted === 0 && timersStarted === 0 && reconciliations === 0, 'unrelated route has no resize workload');
+  testRoute.search = route.search; handlers.resize();
+  check(observersStarted === 1 && pending.size === 2, 'attack resize starts bounded reconciliation');
+  testRoute.search = '?sid=other'; handlers.popstate();
+  check(pending.size === 0 && observersStopped === 1, 'navigation cancels pending resize work');
+  await pause(40);
+  check(reconciliations === 0, 'navigation cancels queued reconciliation');
+  handlers.resize();
+  check(observersStarted === 1 && timersStarted === 2 && reconciliations === 0, 'subsequent unrelated resize remains idle');
+  document.getElementById('result').textContent = 'PASS';
+} catch (error) { document.getElementById('result').textContent = 'FAIL: ' + error.message; }
+})();
+</script>
