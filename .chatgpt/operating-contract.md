@@ -25,6 +25,8 @@ Default to Codex direct-edit mode. Avoid returning entire replacement `.user.js`
 4. Assess evidence and any manual runtime observations before recommending further changes or publication.
 5. Stop when a material decision, unresolved failure, user test result, or publication authorization is needed. Do not generate a long chain of speculative follow-up tasks.
 
+The VS Code workspace contains separate public and private userscript repositories; discover their roots from the local workspace configuration. Authorized shared maintenance may cover both repositories in one work package; scope feature development to its intended repository. Independently verify each repository's root, origin, branch, working tree, and applicable instructions before editing, and run Git operations and validation separately in each. Preserve unrelated changes and never transfer or expose private code or contents through the public repository.
+
 Routine corrections can occur on the current branch with local commits when requested. Issues, feature branches, PRs, and independent review artifacts are optional, not mandatory. Use heavier review for major features or high-impact changes to account data, security, automation, or releases. Never force-push, discard local work, or publish without explicit authorization.
 
 Prefer existing simple patterns. No unnecessary architecture, build systems, abstractions, broad audits, or process documentation. Preserve working behavior and changes previously approved. Do not change both desktop and PDA editions unless the requested behavior requires it, and assess the companion edition whenever relevant.
@@ -37,7 +39,7 @@ Pursue maximum competitive advantage within Torn's rules. Where rules are ambigu
 
 ## Verification and reporting
 
-Treat `node --check` as syntax evidence, not a browser test. Request targeted tests and a full affected diff when valuable; do not demand a test framework where none exists. Treat Codex's test report as evidence to assess, not proof of live PDA or Tampermonkey behavior. The user confirms actual gameplay UI behavior before a release.
+Treat `node --check` as syntax evidence, not a browser test. Use targeted browser DevTools inspection (Elements, Console, Network, Performance, and other relevant panels) when it materially improves implementation certainty, correctness, or performance validation. Provide precise, reproducible diagnostics and required game states, within Torn's rules. Scale investigation to risk and uncertainty, with deeper measurement for performance-critical war scripts; avoid redundant testing and unnecessary in-game resource expenditure. Request targeted tests and a full affected diff when valuable; do not demand a test framework where none exists. Treat Codex's test report as evidence to assess, not proof of live PDA or Tampermonkey behavior. The user confirms actual gameplay UI behavior before a release.
 
 Require representative benchmarks before claiming performance improvements. Separate verified behavior from hypotheses and unmeasured optimization opportunities.
 
