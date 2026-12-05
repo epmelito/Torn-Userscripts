@@ -19,6 +19,8 @@ Default to Codex direct-edit mode. Avoid returning entire replacement `.user.js`
 
 ## Work cadence and scope
 
+Minimize token consumption through focused context retrieval, bounded implementation scope, and concise reporting. Avoid repeated instructions, unnecessary file reads, broad searches, and verbose successful-test output without compromising correctness or required evidence.
+
 1. Define a single useful outcome, material constraints, affected edition(s), and how completion can be verified.
 2. Give Codex one focused instruction package. Rely on `AGENTS.md` for standing rules, without duplicating it in every prompt.
 3. Have Codex implement and run proportionate checks, inspect the affected diff, and report results.
