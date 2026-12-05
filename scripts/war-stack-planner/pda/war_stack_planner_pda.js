@@ -2,7 +2,6 @@
 // @name         Likidy's War Stack Planner (PDA)
 // @namespace    local.torn.warstack.pda
 // @version      0.4.1
-// @license      MIT
 // @description  Ranked war Xanax stacking planner with configurable readiness deadlines, sleep schedules, cooldown requirements and stack tracking.
 // @match        https://www.torn.com/*
 // @match        https://torn.com/*

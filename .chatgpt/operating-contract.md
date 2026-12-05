@@ -29,6 +29,8 @@ Routine corrections can occur on the current branch with local commits when requ
 
 Prefer existing simple patterns. No unnecessary architecture, build systems, abstractions, broad audits, or process documentation. Preserve working behavior and changes previously approved. Do not change both desktop and PDA editions unless the requested behavior requires it, and assess the companion edition whenever relevant.
 
+Owner-authored code is all rights reserved by default. Preserve applicable third-party licenses, copyright notices, and attribution; do not remove or relicense third-party material without verified authority.
+
 The user disables non-war scripts during active wars. Require aggressive, evidence-based optimization for scripts that execute during active wars, particularly attack initiation, combat execution, hospital timing, and target selection. General-purpose scripts retain normal efficiency, correctness, and maintainability standards. Define explicit performance acceptance criteria and feature-specific budgets within approved task scopes, not permanent feature-level instruction files.
 
 Pursue maximum competitive advantage within Torn's rules. Where rules are ambiguous, investigate official wording, staff clarifications, and established precedents before rejecting or proposing an approach. Distinguish explicit prohibitions from unresolved interpretations; neither silence nor widespread adoption establishes permission. Present material uncertainty and account risk for user approval before implementation. Never knowingly violate explicit rules.

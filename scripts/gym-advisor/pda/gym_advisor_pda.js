@@ -2,7 +2,6 @@
 // @name         Likidy's Gym Advisor (PDA)
 // @namespace    local.torn.gym.ratio.pda
 // @version      0.6.1
-// @license      MIT
 // @description  Gym training advisor with custom stat ratios, perk-adjusted gain estimates, train-count autofill and training protection.
 // @match        https://www.torn.com/gym.php*
 // @match        https://torn.com/gym.php*
