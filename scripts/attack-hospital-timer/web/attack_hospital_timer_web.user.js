@@ -1,0 +1,370 @@
+// ==UserScript==
+// @name         Likidy's Attack Hospital Timer
+// @namespace    ej.torn.attack-hospital-timer
+// @version      1.1.0
+// @description  Shows an attack target's hospital countdown in the character window.
+// @match        https://www.torn.com/*
+// @run-at       document-idle
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @grant        GM_registerMenuCommand
+// @grant        GM_xmlhttpRequest
+// @connect      api.torn.com
+// ==/UserScript==
+
+(() => {
+    'use strict';
+
+    const storageKey = 'ej_hospital_timer_public_key';
+    const displayId = 'ej-attack-hospital-countdown';
+    const refreshMs = 30_000;
+    const retryMs = 45_000;
+    const meleeSelector = '[id="weapon_melee"][aria-describedby~="label_attacker_melee"]';
+    const prefix = name => `[class^="${name}___"], [class*=" ${name}___"]`;
+
+    function one(root, selector) {
+        const nodes = root.querySelectorAll(selector);
+        return nodes.length === 1 ? nodes[0] : null;
+    }
+
+    function readTargetId(href) {
+        const url = new URL(href);
+        if (url.hostname !== 'www.torn.com' || !['page.php', 'loader.php', 'loader2.php'].includes(url.pathname.split('/').pop())) return null;
+        if (!['attack', 'getInAttack'].includes(url.searchParams.get('sid'))) return null;
+        const id = url.searchParams.get('user2ID');
+        return id && /^\d+$/.test(id) ? id : null;
+    }
+
+    function findPanel(doc) {
+        const root = one(doc, '#attack-root');
+        if (!root) return null;
+        const melee = one(root, meleeSelector);
+        const areas = root.querySelectorAll(prefix('playerArea'));
+        const windows = root.querySelectorAll(prefix('playerWindow'));
+        if (!melee || (areas.length !== 1 && areas.length !== 2) || windows.length !== areas.length) return null;
+        const area = melee.closest(prefix('playerArea'));
+        if (area !== areas[0] && area !== areas[1]) return null;
+        const attacker = one(area, prefix('playerWindow'));
+        if (!attacker) return null;
+        if (areas.length === 1) return attacker;
+        const defender = one(area === areas[0] ? areas[1] : areas[0], prefix('playerWindow'));
+        if (!defender || attacker === defender || attacker.contains(defender) || defender.contains(attacker)) return null;
+        const modal = root.querySelector(prefix('modal'));
+        return modal && attacker.contains(modal) ? null : defender;
+    }
+
+    function combatPhase(doc) {
+        const root = one(doc, '#attack-root');
+        if (!root) return 'unknown';
+        const melee = one(root, meleeSelector);
+        if (melee) for (const name of melee.classList) if (name.startsWith('attackStarted___')) return 'active';
+        let victory = false, finishing = false, result = false;
+        for (const modal of root.querySelectorAll(prefix('modal'))) {
+            if (![...modal.classList].some(name => name.startsWith('defender___'))) continue;
+            const buttons = modal.querySelectorAll('button');
+            const names = [];
+            for (const button of buttons) names.push(button.textContent.trim().replace(/\s+/g, ' ').toLowerCase());
+            if (buttons.length === 1 && names[0] === 'continue' && /\byou defeated\b/i.test(modal.textContent)) result = true;
+            if (buttons.length === 3 && [...buttons].every(button => button.matches(':disabled')) &&
+                modal.querySelector('.loading, ' + prefix('preloader') + ', ' + prefix('preloaderWrap'))) finishing = true;
+            if (buttons.length === 3 && names.includes('leave') && names.includes('mug') && names.includes('hospitalize')) victory = true;
+        }
+        if (finishing) return 'finishing';
+        if (victory) return 'victory';
+        if (result) return 'result';
+        return melee ? 'idle' : 'unknown';
+    }
+
+    function format(seconds) {
+        const h = Math.floor(seconds / 3600);
+        const m = String(Math.floor((seconds % 3600) / 60)).padStart(2, '0');
+        const s = String(seconds % 60).padStart(2, '0');
+        return h ? `${h}:${m}:${s}` : `${m}:${s}`;
+    }
+
+    function createTimer(env) {
+        const { document: doc, window: win, now, getValue, setValue, menu, send } = env;
+        let apiKey = String(getValue(storageKey, '') || '').trim();
+        let state = fresh(null), generation = 0, request = null, display = null, displayColor = null;
+        let updateTimer = null, apiTimer = null, positionTimer = null, observer = null, observerTimer = null;
+        let transitionObserver = null, transitionTimer = null, transitionQueued = null, transitionMode = null;
+        let lastApiResult = 'Not requested', lastError = '';
+
+        function fresh(targetId) {
+            return { targetId, until: 0, active: false, completed: false, blocked: false, combat: null, phase: 'unknown', fightPending: false, lastRequest: 0, nextRequest: 0 };
+        }
+        function cancelTimer(id) { if (id !== null) win.clearTimeout(id); }
+        function removeDisplay() { if (display) { display.remove(); display = null; } displayColor = null; }
+        function abortRequest() {
+            generation++;
+            const previous = request;
+            request = null;
+            previous?.abort?.();
+        }
+        function stopReconcile() {
+            if (observer) { observer.disconnect(); observer = null; }
+            cancelTimer(observerTimer); observerTimer = null;
+            cancelTimer(positionTimer); positionTimer = null;
+        }
+        function stopTransition() {
+            if (transitionObserver) { transitionObserver.disconnect(); transitionObserver = null; }
+            cancelTimer(transitionTimer); transitionTimer = null;
+            cancelTimer(transitionQueued); transitionQueued = null; transitionMode = null;
+        }
+        function reset(targetId) {
+            cancelTimer(updateTimer); updateTimer = null;
+            cancelTimer(apiTimer); apiTimer = null;
+            stopReconcile(); stopTransition(); abortRequest(); removeDisplay();
+            state = fresh(targetId);
+            lastApiResult = 'Not requested for this target'; lastError = '';
+        }
+        function currentTarget() { return readTargetId(win.location.href); }
+        function ensureDisplay(panel) {
+            if (display && display.isConnected) {
+                if (display.parentNode !== panel) panel.appendChild(display);
+                return display;
+            }
+            display = doc.createElement('div');
+            display.id = displayId;
+            display.setAttribute('role', 'timer');
+            display.setAttribute('aria-live', 'off');
+            display.style.cssText = [
+                'position:absolute', 'left:50%', 'top:6px', 'transform:translateX(-50%)',
+                'width:160px', 'max-width:90%', 'min-width:0', 'box-sizing:border-box', 'pointer-events:none',
+                'z-index:2', 'height:34px', 'display:flex',
+                'justify-content:center', 'align-items:center',
+                'border:1px solid #656565', 'border-radius:5px',
+                'background:#262626', 'color:#f1f1f1',
+                'font:600 13px/1.2 Arial,sans-serif', 'white-space:nowrap'
+            ].join(';');
+            displayColor = '#f1f1f1';
+            panel.appendChild(display);
+            return display;
+        }
+        function renderCountdown(el, seconds) {
+            const time = format(seconds);
+            if (el.dataset.remaining !== time) { el.dataset.remaining = time; el.textContent = `Hospital: ${time}`; }
+            const color = seconds > 60 ? '#f1f1f1' : seconds > 10 ? '#facc15' : seconds > 3 ? '#fb923c' : '#ff4545';
+            if (color !== displayColor) { el.style.color = color; displayColor = color; }
+        }
+        function position() {
+            positionTimer = null;
+            if (!state.active || state.combat !== false || doc.visibilityState !== 'visible') return;
+            const panel = findPanel(doc);
+            if (!panel) return;
+            const seconds = state.until - Math.floor(now() / 1000);
+            if (seconds <= 0) return;
+            const el = ensureDisplay(panel);
+            if (el) renderCountdown(el, seconds);
+        }
+        function queuePosition() {
+            if (positionTimer === null && state.active && doc.visibilityState === 'visible') positionTimer = win.setTimeout(position, 0);
+        }
+        function render() {
+            updateTimer = null;
+            if (!state.active || state.combat !== false || doc.visibilityState !== 'visible') return;
+            if (currentTarget() !== state.targetId) { navigate(); return; }
+            const seconds = state.until - Math.floor(now() / 1000);
+            if (seconds <= 0) {
+                state.active = false; state.completed = true;
+                removeDisplay(); cancelTimer(apiTimer); apiTimer = null;
+                return;
+            }
+            const el = display;
+            if (el && el.isConnected) {
+                renderCountdown(el, seconds);
+            }
+            updateTimer = win.setTimeout(render, 1000 - now() % 1000);
+        }
+        function scheduleApi() {
+            cancelTimer(apiTimer); apiTimer = null;
+            if (!state.targetId || !apiKey || state.blocked || state.combat !== false || doc.visibilityState !== 'visible' || request || state.completed) return;
+            apiTimer = win.setTimeout(fetchStatus, Math.max(0, state.nextRequest - now()));
+        }
+        function failed(token, message) {
+            if (token !== generation) return;
+            if (currentTarget() !== state.targetId) { navigate(); return; }
+            request = null;
+            state.nextRequest = state.lastRequest + retryMs;
+            syncCombat();
+            if (state.combat !== false) return;
+            lastApiResult = message; lastError = message;
+            scheduleApi();
+        }
+        function fetchStatus() {
+            apiTimer = null;
+            if (!state.targetId || !apiKey || request || state.blocked || state.combat !== false || state.completed || doc.visibilityState !== 'visible') return;
+            if (currentTarget() !== state.targetId) { navigate(); return; }
+            syncCombat();
+            if (state.combat !== false) return;
+            if (now() < state.nextRequest) { scheduleApi(); return; }
+            const token = ++generation, id = state.targetId;
+            state.lastRequest = now(); state.nextRequest = state.lastRequest + refreshMs;
+            lastApiResult = 'Request pending';
+            try {
+                request = send({
+                    method: 'GET', url: `https://api.torn.com/v2/user/${id}/basic?comment=SimpleHospitalTimer`,
+                    headers: { Authorization: `ApiKey ${apiKey}` }, timeout: 10_000,
+                    onload(response) {
+                        if (token !== generation) return;
+                        if (currentTarget() !== id) { navigate(); return; }
+                        request = null;
+                        syncCombat();
+                        if (state.combat !== false) return;
+                        try {
+                            const data = JSON.parse(response.responseText);
+                            if (data.error) {
+                                state.blocked = true; state.active = false;
+                                cancelTimer(updateTimer); updateTimer = null; removeDisplay();
+                                lastError = `Torn API ${data.error.code}: ${data.error.error}`; lastApiResult = 'Error';
+                                return;
+                            }
+                            if (response.status !== 200) throw new Error(`HTTP ${response.status}`);
+                            const status = data.profile?.status;
+                            if (!status || typeof status.state !== 'string') throw new Error('Missing profile.status');
+                            const hospitalized = status.state.toLowerCase() === 'hospital';
+                            const until = Number(status.until);
+                            if (hospitalized && (!(typeof status.until === 'number' || (typeof status.until === 'string' && /^\d+$/.test(status.until))) || !Number.isSafeInteger(until) || until <= 0)) throw new Error('Invalid hospital expiry');
+                            lastError = ''; lastApiResult = `Target status: ${status.state}`;
+                            if (hospitalized && until > now() / 1000) {
+                                state.until = until; state.active = true; state.completed = false;
+                                cancelTimer(updateTimer); render(); queuePosition(); scheduleApi();
+                            } else {
+                                state.active = false; state.completed = true;
+                                cancelTimer(updateTimer); updateTimer = null; removeDisplay();
+                            }
+                        } catch (error) { failed(token, `Invalid API response: ${error.message}`); }
+                    },
+                    onerror() { failed(token, 'API network request failed'); },
+                    ontimeout() { failed(token, 'API request timed out'); }
+                });
+            } catch (error) { failed(token, `API request failed: ${error.message}`); }
+        }
+        function syncCombat() {
+            let phase = combatPhase(doc);
+            if (phase === 'idle' && state.fightPending) phase = 'unknown';
+            if (phase === 'active' || phase === 'victory' || phase === 'finishing') state.fightPending = true;
+            if (phase === 'result') state.fightPending = false;
+            const combat = phase === 'unknown' ? null : phase !== 'idle';
+            const previous = state.combat;
+            state.phase = phase;
+            state.combat = combat;
+            if (combat !== false) {
+                if (request) abortRequest();
+                cancelTimer(updateTimer); updateTimer = null;
+                cancelTimer(apiTimer); apiTimer = null;
+                if (combat === true) { if (transitionMode !== 'finish' || phase === 'result') stopTransition(); state.active = false; removeDisplay(); }
+            } else if (previous === true) {
+                if (transitionMode === 'finish') stopTransition();
+                state.completed = false;
+                state.nextRequest = Math.max(state.nextRequest, state.lastRequest + refreshMs);
+            }
+            return combat;
+        }
+        function reconcile() {
+            positionTimer = null;
+            const target = currentTarget();
+            if (target !== state.targetId) { navigate(); return; }
+            if (!target || doc.visibilityState !== 'visible') return;
+            const previous = state.combat;
+            const combat = syncCombat();
+            if (previous === null && combat !== null) stopReconcile();
+            if (combat === false && previous !== false) {
+                if (state.active) { cancelTimer(updateTimer); render(); }
+                scheduleApi();
+            }
+            if (state.active && combat === false) position();
+        }
+        function watchTransition(mode) {
+            if (transitionObserver || !state.targetId || doc.visibilityState !== 'visible') return;
+            const root = one(doc, '#attack-root');
+            if (!root) return;
+            transitionMode = mode;
+            transitionObserver = new win.MutationObserver(() => {
+                if (transitionQueued === null) transitionQueued = win.setTimeout(() => { transitionQueued = null; reconcile(); }, 0);
+            });
+            transitionObserver.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
+            transitionTimer = win.setTimeout(stopTransition, 30000);
+        }
+        function boundedReconcile() {
+            if (!state.targetId || !apiKey || doc.visibilityState !== 'visible') return;
+            if (currentTarget() !== state.targetId) { navigate(); return; }
+            if (!observer && doc.documentElement) {
+                observer = new win.MutationObserver(() => {
+                    if (positionTimer === null) positionTimer = win.setTimeout(reconcile, 0);
+                });
+                observer.observe(doc.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
+            }
+            cancelTimer(observerTimer);
+            observerTimer = win.setTimeout(stopReconcile, state.combat === null ? 15000 : 1000);
+            if (positionTimer === null) positionTimer = win.setTimeout(reconcile, 0);
+        }
+        function navigate() {
+            const target = currentTarget();
+            if (target !== state.targetId) reset(target);
+            else if (target && state.completed) { state.completed = false; state.nextRequest = Math.max(state.nextRequest, state.lastRequest + refreshMs); }
+            if (!target || !apiKey || doc.visibilityState !== 'visible') return;
+            syncCombat();
+            if (state.active && state.until <= Math.floor(now() / 1000)) { state.active = false; state.completed = false; removeDisplay(); }
+            if (state.combat === false) { if (state.active) { cancelTimer(updateTimer); render(); queuePosition(); } scheduleApi(); }
+            boundedReconcile();
+        }
+        function visibility() {
+            if (doc.visibilityState !== 'visible') {
+                cancelTimer(updateTimer); updateTimer = null;
+                cancelTimer(apiTimer); apiTimer = null;
+                stopReconcile(); stopTransition(); abortRequest(); removeDisplay();
+            } else navigate();
+        }
+        menu('Hospital timer: Set / change API key', () => {
+            const next = win.prompt('Enter a Torn Public (read-only) API key.\nStored locally by Tampermonkey. Sent only to api.torn.com.\nLeave blank to clear.', '');
+            if (next === null) return;
+            const value = next.trim();
+            if (value && !/^[a-z0-9]{16}$/i.test(value)) { win.alert('Torn API keys should contain 16 letters/numbers. Nothing changed.'); return; }
+            apiKey = value; setValue(storageKey, value); reset(currentTarget()); navigate();
+        });
+        menu('Hospital timer: Clear API key', () => { apiKey = ''; setValue(storageKey, ''); reset(currentTarget()); });
+        menu('Hospital timer: Diagnostics', () => {
+            win.alert(['Hospital timer v1.1.0', `Attack target: ${currentTarget() || 'Not detected'}`, `API key stored: ${apiKey ? 'Yes' : 'No'}`,
+                `API result: ${lastApiResult}`, `Countdown active: ${state.active ? 'Yes' : 'No'}`,
+                `Character window: ${findPanel(doc) ? 'Found' : 'Not found'}`, `External timer: ${display?.isConnected ? 'Present' : 'Absent'}`,
+                `Last error: ${lastError || 'None'}`, 'This diagnostic never displays your API key.'].join('\n'));
+        });
+        win.addEventListener('popstate', navigate);
+        win.addEventListener('hashchange', navigate);
+        win.addEventListener('pageshow', navigate);
+        win.addEventListener('resize', boundedReconcile);
+        doc.addEventListener('visibilitychange', visibility);
+        function manualInput(event) {
+            if (!event.isTrusted || !state.targetId || !apiKey || doc.visibilityState !== 'visible') return;
+            let finishing = false;
+            if (event.type === 'keydown') {
+                if (event.code !== 'Space' || event.repeat || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+                    (event.target instanceof win.Element && event.target.closest('input, textarea, select, button, [contenteditable]:not([contenteditable="false"]), [role="textbox"]'))) return;
+            } else {
+                if (!(event.target instanceof win.Element)) return;
+                const button = event.target.closest('button');
+                if (!button) return;
+                const text = button.textContent.trim().replace(/\s+/g, ' ').toLowerCase();
+                if (button.id !== 'likidy-attack-controller-button' && text !== 'start fight' && text !== 'leave') return;
+                finishing = text === 'leave';
+            }
+            const previous = state.combat;
+            const combat = syncCombat();
+            if (state.phase === 'finishing' || state.phase === 'result') return;
+            if (combat === true && !finishing && state.phase !== 'victory') return;
+            if (combat === false && previous !== false) scheduleApi();
+            watchTransition(finishing || previous === true || state.phase === 'victory' ? 'finish' : 'entry');
+        }
+        doc.addEventListener('click', manualInput, { capture: true, passive: true });
+        doc.addEventListener('keydown', manualInput, { capture: true, passive: true });
+        navigate();
+        return { navigate, visibility, getState: () => ({ ...state }), position };
+    }
+
+    if (typeof module !== 'undefined' && module.exports) {
+        module.exports = { readTargetId, findPanel, format, createTimer };
+    } else {
+        createTimer({ document, window, now: Date.now, getValue: GM_getValue, setValue: GM_setValue, menu: GM_registerMenuCommand, send: GM_xmlhttpRequest });
+    }
+})();

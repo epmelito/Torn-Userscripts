@@ -1,0 +1,100 @@
+ï»¿<!doctype html>
+<meta charset="utf-8">
+<style>
+body { margin: 0; min-height: 2000px; }
+#attack-root { position:relative; margin-top:84px; height:600px; }
+.player___a,.player___b { position:absolute; top:93px; width:483px; height:487px; }
+.player___a { left:63px; } .player___b { left:546px; }
+.playersModelWrap___a { position:absolute; left:67px; top:82px; width:386px; height:487px; }
+.playerArea___a,.playerArea___b { position:relative; width:100%; height:100%; }
+.playerWindow___a,.playerWindow___b { position:absolute; top:35px; left:0; width:324px; height:452px; }
+.nameBar___a,.healthBar___a { position:absolute; left:0; width:100%; height:17px; }
+.nameBar___a { top:0; } .healthBar___a { top:18px; }
+.modelLayers___a { position:absolute; inset:0; z-index:1; }
+.bodyImage___a { position:absolute; inset:0; }
+.characterFeet___a { position:absolute; left:40%; width:20%; bottom:90px; height:40px; }
+.nativeStatus___a { position:absolute; left:330px; bottom:0; width:40px; height:34px; }
+.weaponList___a { position:absolute; left:330px; top:35px; }
+.weapon { display:block; width:60px; height:20px; }
+</style>
+<div id="attack-root"></div>
+<pre id="result">RUNNING</pre>
+<script>window.module = { exports: {} };</script>
+<script src="../attack-optimization/web/attack_optimization_web.user.js"></script>
+<script>window.controller = module.exports; window.module = { exports: {} };</script>
+<script src="web/attack_hospital_timer_web.user.js"></script>
+<script>
+(async () => {
+try {
+  const { createTimer, findPanel } = module.exports;
+  const root = document.getElementById('attack-root');
+  function check(condition, message) { if (!condition) throw Error(message); }
+  function build(narrow) {
+    const hospital = '<div class="modal___a defender___a"><div class="dialogWrapper___a"><div class="dialog___a red___a"><div class="title___a">This person is currently in hospital and cannot be attacked</div></div></div></div>';
+    const headers = '<div class="nameBar___a">Name</div><div class="healthBar___a">HP</div>';
+    const sharedHeaders = '<div class="nameBar___a" style="width:50%">Attacker</div><div class="healthBar___a" style="width:50%">HP</div><div class="nameBar___a" style="left:50%;width:50%">Defender</div><div class="healthBar___a" style="left:50%;width:50%">HP</div>';
+    const melee = '<div class="weaponList___a"><div id="weapon_melee" aria-describedby="label_attacker_melee" class="weapon"></div></div>';
+    const character = '<div class="modelLayers___a"><div class="bodyImage___a"><div class="characterFeet___a"></div></div></div>';
+    const status = '<div class="nativeStatus___a">Status</div>';
+    if (narrow) {
+      root.innerHTML = '<div class="playersModelWrap___a"><div class="playerArea___a">' + sharedHeaders + '<div class="playerWindow___a">' + character + hospital + '</div>' + melee + status + '</div></div>';
+    } else {
+      root.innerHTML = '<div class="player___a"><div class="playerArea___a">' + headers + '<div class="playerWindow___a"></div>' + melee + '</div></div>' +
+        '<div class="player___b"><div class="playerArea___b">' + headers + '<div class="playerWindow___b">' + character + hospital + '</div>' + status + '</div></div>';
+    }
+  }
+  build(false);
+  const route = { hostname: 'www.torn.com', pathname: '/page.php', search: '?sid=attack&user2ID=1' };
+  const fakeLocation = { href: 'https://www.torn.com/page.php?sid=attack&user2ID=1' };
+  const fakeWin = { location: fakeLocation, get innerWidth() { return window.innerWidth; }, get innerHeight() { return window.innerHeight; }, Element, MutationObserver,
+    setTimeout: window.setTimeout.bind(window), clearTimeout: window.clearTimeout.bind(window), addEventListener: window.addEventListener.bind(window), alert() {}, prompt() {} };
+  check(controller.mount(document, route), 'initial controller mount');
+  controller.startResizeReconciliation(document, route, window);
+  let request;
+  const timer = createTimer({ document, window: fakeWin, now: Date.now, getValue: () => 'abcdefghijklmnop', setValue() {}, menu() {}, send(options) { request = options; return { abort() {} }; } });
+  const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+  await pause(40); check(!!request, 'initial API request');
+  request.onload({ status: 200, responseText: JSON.stringify({ profile: { status: { state: 'Hospital', until: Math.floor(Date.now() / 1000) + 60 } } }) });
+  await pause(40);
+  function checkLayout(narrow) {
+    const panel = root.querySelector(narrow ? '.playerWindow___a' : '.playerWindow___b');
+    const display = document.getElementById('ej-attack-hospital-countdown');
+    const attack = document.getElementById('likidy-attack-controller-button');
+    check(findPanel(document) === panel && display && attack && display.parentElement === panel && attack.parentElement === panel, 'both independent scripts mounted in character window');
+    check(document.querySelectorAll('#ej-attack-hospital-countdown').length === 1 && document.querySelectorAll('#likidy-attack-controller-button').length === 1, 'unique controls');
+    const pr = panel.getBoundingClientRect(), tr = display.getBoundingClientRect(), ar = attack.getBoundingClientRect();
+    check(Math.abs(tr.top - pr.top - 6) < 1 && Math.abs(pr.bottom - ar.bottom - 40) < 1, 'top and bottom offsets');
+    check(Math.abs((tr.left + tr.right) - (pr.left + pr.right)) < 1 && Math.abs((ar.left + ar.right) - (pr.left + pr.right)) < 1, 'centered controls');
+    check(tr.width <= pr.width * 0.9 + 1 && ar.width <= pr.width * 0.9 + 1 && tr.height === 34 && ar.height === 34, 'matching responsive dimensions');
+    check(tr.bottom < ar.top && tr.left >= pr.left && tr.right <= pr.right && ar.left >= pr.left && ar.right <= pr.right, 'controls stay inside window without overlap');
+    check(ar.top >= panel.querySelector('.characterFeet___a').getBoundingClientRect().bottom, 'button below represented feet');
+    for (const other of root.querySelectorAll('.nameBar___a, .healthBar___a, .nativeStatus___a, .weaponList___a')) {
+      const r = other.getBoundingClientRect();
+      check(ar.bottom <= r.top || ar.top >= r.bottom || ar.right <= r.left || ar.left >= r.right, 'button avoids represented native controls and status');
+    }
+    check(getComputedStyle(display).pointerEvents === 'none' && getComputedStyle(display).color === 'rgb(250, 204, 21)', 'countdown styling');
+    const hit = document.elementFromPoint((ar.left + ar.right) / 2, (ar.top + ar.bottom) / 2);
+    check(hit === attack || attack.contains(hit), 'controller unobstructed');
+  }
+  checkLayout(false);
+  for (const width of [324, 160, 100]) {
+    const panel = findPanel(document); panel.style.width = width + 'px'; checkLayout(false);
+  }
+  findPanel(document).style.width = '';
+  for (const narrow of [true, false, true, false]) {
+    window.dispatchEvent(new Event('resize')); await pause(40); build(narrow); await pause(100); checkLayout(narrow);
+  }
+  const melee = root.querySelector('#weapon_melee'); const modal = root.querySelector('.modal___a');
+  modal.innerHTML = '<div class="dialogWrapper___a"><div class="dialog___a red___a"><div class="title___a">YOU DO NOT HAVE ENOUGH ENERGY</div></div></div>';
+  timer.navigate(); check(timer.getState().phase === 'idle' && timer.getState().active, 'energy restriction preserves countdown');
+  melee.className = 'weapon attackStarted___a'; timer.navigate(); check(timer.getState().phase === 'active', 'active combat');
+  melee.className = 'weapon'; modal.innerHTML = '<button>leave</button><button>mug</button><button>hospitalize</button>';
+  timer.navigate(); check(timer.getState().phase === 'victory' && timer.getState().combat, 'victory remains blocked');
+  modal.innerHTML = '<button disabled class="loading"><span class="preloader___a"></span></button><button disabled>mug</button><button disabled>hospitalize</button>';
+  timer.navigate(); check(timer.getState().phase === 'finishing' && timer.getState().combat, 'finishing remains blocked');
+  modal.innerHTML = '<div>You defeated Player</div><button>CONTINUE</button>';
+  timer.navigate(); check(timer.getState().phase === 'result' && timer.getState().combat, 'confirmed result remains blocked');
+  document.getElementById('result').textContent = 'PASS';
+} catch (error) { document.getElementById('result').textContent = 'FAIL: ' + error.message; }
+})();
+</script>
