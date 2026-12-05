@@ -21,6 +21,8 @@ Minimize token consumption through focused context retrieval, bounded implementa
 
 ## Userscript and compatibility contracts
 
+Read `docs/ui-standards.md` when designing or modifying relevant UI; it is the authoritative palette and design specification for custom userscripts.
+
 - Maintain equivalent core functionality across Web/Tampermonkey and Torn PDA while respecting their different APIs, storage, lifecycle, navigation, and UI constraints. Inspect the counterpart edition when changing shared behavior, update both where appropriate, and report intentional differences.
 - Keep every published script installable as a readable, standalone `.user.js` userscript. Do not introduce minification, obfuscation, remote code loaders, or a build pipeline without an approved reason.
 - Preserve platform-specific `@name`, `@namespace`, `@match`/`@include`, `@grant`, `@connect`, and update-related metadata needed for installation, permissions, storage, and compatibility unless a change is necessary and understood. Keep `@description` identical across Web and PDA unless genuine platform functionality warrants a difference. Use consistent product terminology across metadata, `INFO.md`, and shared changelog entries. Do not redirect Greasy Fork updates to development sources.

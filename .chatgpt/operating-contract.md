@@ -19,6 +19,8 @@ Default to Codex direct-edit mode. Avoid returning entire replacement `.user.js`
 
 ## Work cadence and scope
 
+Read `docs/ui-standards.md` when designing or modifying relevant UI; it is the authoritative palette and design specification for custom userscripts.
+
 Minimize token consumption through focused context retrieval, bounded implementation scope, and concise reporting. Avoid repeated instructions, unnecessary file reads, broad searches, and verbose successful-test output without compromising correctness or required evidence.
 
 1. Define a single useful outcome, material constraints, affected edition(s), and how completion can be verified.
