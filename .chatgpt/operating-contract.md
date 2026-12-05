@@ -21,6 +21,8 @@ Default to Codex direct-edit mode. Avoid returning entire replacement `.user.js`
 
 Read `docs/ui-standards.md` when designing or modifying relevant UI; it is the authoritative palette and design specification for custom userscripts.
 
+When planning work, ChatGPT must identify the applicable performance classification in `docs/performance-standards.md`. Every relevant Codex work package must explicitly instruct Codex to read and apply that standard and specify the affected performance-sensitive paths, task-specific constraints and required verification; do not rely solely on Codex discovering it through `AGENTS.md`. Before accepting changes, review implementation evidence against the standard, track outstanding measurements and prevent unsupported performance claims. Enforce the applicable performance acceptance requirements before release, including the standard's provision for explicit user acceptance of documented limitations.
+
 Minimize token consumption through focused context retrieval, bounded implementation scope, and concise reporting. Avoid repeated instructions, unnecessary file reads, broad searches, and verbose successful-test output without compromising correctness or required evidence.
 
 1. Define a single useful outcome, material constraints, affected edition(s), and how completion can be verified.

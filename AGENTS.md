@@ -8,6 +8,8 @@ The user's current request defines the task. Existing source, metadata, and obse
 
 ## Working approach
 
+Read and apply `docs/performance-standards.md` before implementing, reviewing or testing performance-sensitive functionality.
+
 Minimize token consumption through focused context retrieval, bounded implementation scope, and concise reporting. Avoid repeated instructions, unnecessary file reads, broad searches, and verbose successful-test output without compromising correctness or required evidence.
 
 - Work directly in the verified local checkout in VS Code. The VS Code workspace contains separate public and private userscript repositories; discover their roots from the local workspace configuration. Authorized shared maintenance may cover both repositories in one work package; scope feature development to its intended repository. Independently verify each repository's root, origin, branch, working tree, and applicable instructions before editing, and run Git operations and validation separately in each. Preserve unrelated changes and never transfer or expose private code or contents through the public repository.
