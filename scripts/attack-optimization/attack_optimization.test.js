@@ -1,6 +1,14 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { action, handleInput, mount } = require('./web/attack_optimization_web.user.js');
+const { validateSettings } = require('./web/attack_optimization_web.user.js');
+
+test('profile settings reject invalid stored values independently', () => {
+  assert.deepEqual(validateSettings({ temporaryFirst: 'true', mainWeapon: 'PRIMARY', spaceHotkey: 1 }),
+    { temporaryFirst: true, mainWeapon: 'melee', spaceHotkey: false });
+  assert.deepEqual(validateSettings({ temporaryFirst: false, mainWeapon: 'secondary', spaceHotkey: true }),
+    { temporaryFirst: false, mainWeapon: 'secondary', spaceHotkey: true });
+});
 
 function element(text = '', classes = [], label = '') {
   const e = { textContent: text, isConnected: true, disabled: false, blocked: false, disarmed: false, clicks: 0,

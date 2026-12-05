@@ -4,7 +4,9 @@
 // @version      0.1.0
 // @description  Manual attack controller for Torn with an ATTACK button and optional Space hotkey.
 // @match        https://www.torn.com/page.php*
-// @grant        none
+// @match        https://www.torn.com/profiles.php*
+// @grant        GM_getValue
+// @grant        GM_setValue
 // @run-at       document-idle
 // ==/UserScript==
 
@@ -221,16 +223,104 @@
     win.addEventListener('popstate', () => { if (!onAttackRoute()) cancel(); });
   }
 
+  const SETTINGS_ID = 'likidy-attack-controller-settings';
+  const DEFAULTS = { temporaryFirst: true, mainWeapon: 'melee', spaceHotkey: false };
+  function validateSettings(value) {
+    value = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+    return {
+      temporaryFirst: typeof value.temporaryFirst === 'boolean' ? value.temporaryFirst : DEFAULTS.temporaryFirst,
+      mainWeapon: ['primary', 'secondary', 'melee'].includes(value.mainWeapon) ? value.mainWeapon : DEFAULTS.mainWeapon,
+      spaceHotkey: typeof value.spaceHotkey === 'boolean' ? value.spaceHotkey : DEFAULTS.spaceHotkey
+    };
+  }
+  function profileState(doc, location) {
+    if (location.hostname !== 'www.torn.com' || location.pathname !== '/profiles.php') return { status: 'other' };
+    const params = new URLSearchParams(location.search), ids = params.getAll('XID');
+    if (ids.length !== 1 || !/^[1-9]\d*$/.test(ids[0])) return { status: 'other' };
+    const links = doc.querySelectorAll('[class^="menuInfoRow___"] a[class^="menuValue___"], [class*=" menuInfoRow___"] a[class^="menuValue___"], [class^="menuInfoRow___"] a[class*=" menuValue___"], [class*=" menuInfoRow___"] a[class*=" menuValue___"]');
+    if (links.length !== 1) return { status: 'pending' };
+    let url;
+    try { url = new URL(links[0].href, 'https://www.torn.com'); } catch { return { status: 'pending' }; }
+    const own = url.searchParams.getAll('XID');
+    if (url.origin !== 'https://www.torn.com' || url.pathname !== '/profiles.php' || own.length !== 1 || !/^[1-9]\d*$/.test(own[0])) return { status: 'pending' };
+    if (own[0] !== ids[0]) return { status: 'other' };
+    const root = one(doc, '#profileroot');
+    const container = root && one(root, '.user-profile');
+    const anchor = container && one(container, ':scope > .medals-wrapper');
+    return anchor ? { status: 'ready', anchor } : { status: 'pending' };
+  }
+  function profileAnchor(doc, location) { return profileState(doc, location).anchor || null; }
+  function mountSettings(doc, location, storage) {
+    const anchor = profileAnchor(doc, location);
+    const existing = doc.querySelectorAll(`[id="${SETTINGS_ID}"]`);
+    if (existing.length === 1 && anchor && existing[0].nextElementSibling === anchor) return true;
+    for (const node of existing) node.remove();
+    if (!anchor) return false;
+    let settings = validateSettings(storage.get());
+    const panel = doc.createElement('details'); panel.id = SETTINGS_ID;
+    panel.style.cssText = 'display:block;width:100%;box-sizing:border-box;margin:10px 0;padding:15px;background:#333;color:#ccc;border:1px solid #444;border-bottom-color:#3b3b3b;border-radius:5px;font:12px Arial,sans-serif;';
+    const summary = doc.createElement('summary'); summary.textContent = 'Attack Controller Settings'; summary.style.cssText = 'font-weight:700;line-height:12px;cursor:pointer;'; panel.appendChild(summary);
+    const note = doc.createElement('p'); note.textContent = 'These settings are not yet applied to combat. Changes save automatically.'; note.style.cssText = 'color:#aaa;margin:12px 0 8px;line-height:1.4;'; panel.appendChild(note);
+    function settingsRow(label) {
+      const row = doc.createElement('label'); row.style.cssText = 'display:flex;align-items:center;flex-wrap:wrap;gap:4px 6px;margin:6px 0;min-height:28px;';
+      const text = doc.createElement('span'); text.textContent = label; row.appendChild(text);
+      panel.appendChild(row); return row;
+    }
+    function checkbox(label, key) {
+      const row = settingsRow(label);
+      const input = doc.createElement('input'); input.type = 'checkbox'; input.checked = settings[key];
+      input.addEventListener('change', () => { settings[key] = input.checked; storage.set(settings); });
+      row.insertBefore(input, row.firstChild); return input;
+    }
+    const temporary = checkbox('Temporary weapon first', 'temporaryFirst');
+    const row = settingsRow('Main weapon');
+    const main = doc.createElement('select');
+    main.style.cssText = 'box-sizing:border-box;max-width:100%;height:28px;padding:4px 8px;border-radius:5px;background:#111;color:#fff;font:12px Arial,sans-serif;';
+    for (const value of ['primary', 'secondary', 'melee']) { const option = doc.createElement('option'); option.value = value; option.textContent = value[0].toUpperCase() + value.slice(1); option.style.cssText = 'background:#111;color:#fff;'; main.appendChild(option); }
+    main.value = settings.mainWeapon; main.addEventListener('change', () => { settings.mainWeapon = main.value; storage.set(settings); }); row.appendChild(main);
+    const space = checkbox('Space hotkey', 'spaceHotkey');
+    const reset = doc.createElement('button'); reset.type = 'button'; reset.textContent = 'Reset defaults';
+    reset.style.cssText = 'box-sizing:border-box;max-width:100%;height:28px;padding:0 10px;background:#222;color:#eee;border:1px solid #111;border-radius:5px;font:12px/26px Arial,sans-serif;cursor:pointer;';
+    reset.addEventListener('click', () => { settings = { ...DEFAULTS }; temporary.checked = settings.temporaryFirst; main.value = settings.mainWeapon; space.checked = settings.spaceHotkey; storage.set(settings); });
+    panel.appendChild(reset); anchor.before(panel); return true;
+  }
+  let profileBootstrap = null;
+  function initializeProfile(doc, location, win, storage) {
+    if (profileBootstrap) { profileBootstrap(); profileBootstrap = null; }
+    function removeSettings() { for (const node of doc.querySelectorAll(`[id="${SETTINGS_ID}"]`)) node.remove(); }
+    const state = profileState(doc, location);
+    if (state.status === 'ready') { mountSettings(doc, location, storage); return; }
+    removeSettings();
+    if (state.status !== 'pending') return;
+    const route = location.pathname + location.search;
+    const observer = new win.MutationObserver(() => {
+      if (location.pathname + location.search !== route) { removeSettings(); profileBootstrap(); profileBootstrap = null; return; }
+      const current = profileState(doc, location);
+      if (current.status === 'pending') return;
+      if (current.status === 'ready') mountSettings(doc, location, storage);
+      else removeSettings();
+      profileBootstrap(); profileBootstrap = null;
+    });
+    observer.observe(doc.documentElement, { childList: true, subtree: true });
+    const timeout = win.setTimeout(() => { observer.disconnect(); profileBootstrap = null; }, 15000);
+    profileBootstrap = () => { observer.disconnect(); win.clearTimeout(timeout); };
+  }
+
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { action, handleInput, mount, startResizeReconciliation };
+    module.exports = { action, handleInput, mount, startResizeReconciliation, validateSettings, profileAnchor, mountSettings, initializeProfile };
   } else if (!document[Symbol.for('likidy.attack.controller')]) {
     document[Symbol.for('likidy.attack.controller')] = true;
     initialize(document, location);
+    const storage = { get: () => GM_getValue('profileSettings', {}), set: value => GM_setValue('profileSettings', value) };
+    initializeProfile(document, location, window, storage);
     startResizeReconciliation(document, location, window);
     window.addEventListener('popstate', () => {
       const button = document.getElementById(BUTTON_ID);
       if (button && button.dataset.attackRoute !== location.pathname + location.search) button.remove();
+      const settings = document.getElementById(SETTINGS_ID);
+      if (settings) settings.remove();
       initialize(document, location);
+      initializeProfile(document, location, window, storage);
     });
     if (ENABLE_SPACE_HOTKEY) document.addEventListener('keydown', event => handleInput(event, document, location, 'keyboard'), true);
   }

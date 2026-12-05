@@ -6,4 +6,15 @@ Warm-DOM resolver measurements used 100 invocations each. Blocked input: desktop
 
 Combined war configuration post-HTML initialization medians were 372 ms for a historical Tampermonkey-disabled baseline, 480 ms for the historical war configuration, 490 ms for optimized A1, 424 ms for current Tampermonkey-disabled B, and 532 ms for optimized A2. The pooled optimized median was 515.5 ms across ten runs. These results do not establish a statistically reliable improvement, isolate individual script overhead, or measure complete input-to-request latency.
 
-Active-combat clearance at the final button position remains pending ordinary gameplay verification. Initially unequipped temporary weapon markup and the optional Space hotkey are not fully live-verified. Bounded reconciliation may miss unusually delayed DOM replacements; resize again or reload if needed. Weapon configuration is deferred to a future version.
+Active-combat clearance at the final button position remains pending ordinary gameplay verification. Initially unequipped temporary weapon markup and the optional Space hotkey are not fully live-verified. Bounded reconciliation may miss unusually delayed DOM replacements; resize again or reload if needed.
+
+Profile settings can be saved on your own profile. They are not yet applied to combat.
+
+## Known limitations and outstanding validation
+
+- Native primary and secondary weapon ammunition states remain unverified.
+- Reload button availability, markup, pending states, and post-reload readiness require live verification.
+- Empty magazines and exhausted reserve ammunition require live verification.
+- Automated fixtures do not establish actual Torn firearm behavior.
+
+Collect this evidence during ordinary gameplay, without dedicated attacks or additional energy expenditure solely for testing. Keep these items outstanding across subsequent versions until actual runtime evidence supports verification.
