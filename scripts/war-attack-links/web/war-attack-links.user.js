@@ -2,7 +2,7 @@
  // ==UserScript==
  // @name         Likidy's Always-Active War Attack Links
  // @namespace    local.torn.warattack
- // @version      0.1.2
+ // @version      0.1.3
  // @description  Keep war Attack labels clickable, including middle-click.
  // @match        https://www.torn.com/factions.php*
  // @match        https://torn.com/factions.php*
@@ -35,6 +35,22 @@
    (document.head || document.documentElement)
      .appendChild(style);
 
+   function updateStyle() {
+     style.disabled = !location.hash.startsWith('#/war/');
+   }
+
+   updateStyle();
+   window.addEventListener('hashchange', updateStyle);
+   window.addEventListener('popstate', updateStyle);
+   for (const method of ['pushState', 'replaceState']) {
+     const original = history[method];
+     history[method] = function (...args) {
+       const result = original.apply(this, args);
+       updateStyle();
+       return result;
+     };
+   }
+
    function getAttackUrl(element) {
      if (!location.hash.startsWith('#/war/')) {
        return null;
@@ -56,41 +72,46 @@
 
      const attackCell = target.closest('.attack');
 
-     const disabled =
-       target.closest('span.t-gray-9') ||
-       attackCell?.querySelector('span.t-gray-9');
+     if (!attackCell || !row.contains(attackCell)) return null;
+
+     const disabled = attackCell.querySelector('span.t-gray-9');
 
      if (!disabled ||
          disabled.textContent.trim() !== 'Attack') {
        return null;
      }
 
-     const profile = row.querySelector(
-       'a[href*="profiles.php"][href*="XID="]'
-     );
+     const profiles = row.querySelectorAll('a[href*="profiles.php"]');
+     let playerId = null;
 
-     if (!profile) return null;
+     for (const profile of profiles) {
+       let url;
+       try {
+         url = new URL(profile.href, location.origin);
+       } catch (_) {
+         return null;
+       }
 
-     let playerId;
-
-     try {
-       playerId = new URL(
-         profile.href,
-         location.origin
-       ).searchParams.get('XID');
-     } catch (_) {
-       return null;
+       const ids = url.searchParams.getAll('XID');
+       if (url.protocol !== 'https:' ||
+           !['torn.com', 'www.torn.com'].includes(url.hostname) ||
+           url.port || url.username || url.password ||
+           url.pathname !== '/profiles.php' || ids.length !== 1 ||
+           !/^[1-9]\d*$/.test(ids[0]) ||
+           !Number.isSafeInteger(Number(ids[0])) ||
+           (playerId !== null && playerId !== ids[0])) {
+         return null;
+       }
+       playerId = ids[0];
      }
 
-     if (!/^\d+$/.test(playerId || '')) {
-       return null;
-     }
+     if (playerId === null) return null;
 
      return `${location.origin}/page.php?sid=attack&user2ID=${playerId}`;
    }
 
    document.addEventListener('click', event => {
-     if (event.button !== 0) return;
+     if (!event.isTrusted || event.button !== 0) return;
 
      const url = getAttackUrl(event.target);
      if (!url) return;
@@ -106,7 +127,7 @@
    }, true);
 
    document.addEventListener('auxclick', event => {
-     if (event.button !== 1) return;
+     if (!event.isTrusted || event.button !== 1) return;
 
      const url = getAttackUrl(event.target);
      if (!url) return;
@@ -118,7 +139,7 @@
    }, true);
 
    document.addEventListener('mousedown', event => {
-     if (event.button !== 1) return;
+     if (!event.isTrusted || event.button !== 1) return;
 
      if (getAttackUrl(event.target)) {
        event.preventDefault();
