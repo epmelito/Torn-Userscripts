@@ -19,6 +19,8 @@ Default to Codex direct-edit mode. Avoid returning entire replacement `.user.js`
 
 ## Work cadence and scope
 
+Explicitly invoke `$userscript-engineering` in Codex work packages for userscript design, implementation or review, and `$userscript-verification` for userscript verification or performance testing; invoke both when applicable. Repository instructions and standards remain authoritative.
+
 Read `docs/ui-standards.md` when designing or modifying relevant UI; it is the authoritative palette and design specification for custom userscripts.
 
 When planning work, ChatGPT must identify the applicable performance classification in `docs/performance-standards.md`. Every relevant Codex work package must explicitly instruct Codex to read and apply that standard and specify the affected performance-sensitive paths, task-specific constraints and required verification; do not rely solely on Codex discovering it through `AGENTS.md`. Before accepting changes, review implementation evidence against the standard, track outstanding measurements and prevent unsupported performance claims. Enforce the applicable performance acceptance requirements before release, including the standard's provision for explicit user acceptance of documented limitations.
@@ -44,6 +46,8 @@ The user disables non-war scripts during active wars. Require aggressive, eviden
 Pursue maximum competitive advantage within Torn's rules. Where rules are ambiguous, investigate official wording, staff clarifications, and established precedents before rejecting or proposing an approach. Distinguish explicit prohibitions from unresolved interpretations; neither silence nor widespread adoption establishes permission. Present material uncertainty and account risk for user approval before implementation. Never knowingly violate explicit rules.
 
 ## Verification and reporting
+
+Request the minimum checks that satisfy applicable requirements and resolve material risks; stop when evidence is sufficient. Do not request redundant tests, exhaustive matrices or repeated benchmarks without concrete justification. Preserve mandatory performance verification and report outstanding evidence.
 
 Treat `node --check` as syntax evidence, not a browser test. Use targeted browser DevTools inspection (Elements, Console, Network, Performance, and other relevant panels) when it materially improves implementation certainty, correctness, or performance validation. Provide precise, reproducible diagnostics and required game states, within Torn's rules. Scale investigation to risk and uncertainty, with deeper measurement for performance-critical war scripts; avoid redundant testing and unnecessary in-game resource expenditure. Request targeted tests and a full affected diff when valuable; do not demand a test framework where none exists. Treat Codex's test report as evidence to assess, not proof of live PDA or Tampermonkey behavior. The user confirms actual gameplay UI behavior before a release.
 

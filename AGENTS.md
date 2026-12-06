@@ -8,6 +8,8 @@ The user's current request defines the task. Existing source, metadata, and obse
 
 ## Working approach
 
+For userscript design, implementation or review, apply `.agents/skills/userscript-engineering/SKILL.md`; for userscript verification and performance testing, apply `.agents/skills/userscript-verification/SKILL.md`. Apply both when work includes both aspects. Skills support these instructions and do not override them.
+
 Read and apply `docs/performance-standards.md` before implementing, reviewing or testing performance-sensitive functionality.
 
 Minimize token consumption through focused context retrieval, bounded implementation scope, and concise reporting. Avoid repeated instructions, unnecessary file reads, broad searches, and verbose successful-test output without compromising correctness or required evidence.
@@ -16,7 +18,7 @@ Minimize token consumption through focused context retrieval, bounded implementa
 - Apply Occam's razor: prefer the smallest complete, correct, robust, and maintainable solution, standalone vanilla JavaScript, and existing simple patterns. Additional complexity, including frameworks, bundlers, dependencies, shared abstractions, optimization complexity, or restructuring, requires demonstrated justification.
 - Organize each userscript family under `scripts/<feature>/`, with platform-specific source, `CHANGELOG.md`, and `INFO.md` in `web/` and `pda/` subdirectories. Keep shared tests at the feature root unless a dedicated test directory becomes justified.
 - Preserve existing features, layout, configuration, persisted state, and public interfaces unless the task explicitly changes them. Do not silently fix unrelated issues.
-- Investigate the relevant code and reproduce or explain the defect before changing behavior. Prefer verified runtime evidence over assumptions about DOM structure, selectors, application behavior, and performance; request targeted DevTools evidence when source and fixtures are insufficient. Scale diagnostics to risk and uncertainty, with deeper profiling for performance-critical war scripts. Avoid speculative implementation and redundant testing, and keep diagnostics within Torn's rules. Follow existing naming and formatting conventions.
+- Investigate relevant code and reproduce or explain defects before changing behavior. Prefer verified runtime evidence; request targeted DevTools evidence when source and fixtures are insufficient. Keep diagnostics within Torn's rules and follow existing naming and formatting conventions. Apply the verification skill and performance standard to scale evidence to risk.
 - Routine tasks need no GitHub issue, feature branch, pull request, or extra governance file. Use the current authorized branch. Do not commit, push, tag, or publish unless requested.
 - Centralize standing guidance here. Do not create feature-level `AGENTS.md` files without explicit user approval; put feature-specific requirements in approved task scopes.
 - Complete authorized inspection, editing, and focused validation without asking for approval at every step. Stop for a material design choice, destructive operation, external publication, or missing access.
@@ -40,16 +42,13 @@ Read `docs/ui-standards.md` when designing or modifying relevant UI; it is the a
 
 ## Active-war performance
 
-Apply these requirements proportionately to actual runtime behavior. The user disables non-war scripts during active wars; optimize scripts that execute during them aggressively, especially attack initiation, combat execution, hospital timing, and target selection. General-purpose scripts retain normal efficiency, correctness, and maintainability standards. Do not impose combat-specific requirements or arbitrary sub-millisecond budgets on unrelated scripts.
+Apply `docs/performance-standards.md` to the actual execution paths. The user disables non-war scripts during active wars; do not impose combat-specific requirements or arbitrary sub-millisecond budgets on unrelated scripts.
 
-- Minimize input latency, startup overhead, recurring CPU work, allocations, rendering costs, and cumulative contention among enabled scripts. Keep critical manual action paths synchronous and minimal: no artificial delays, queued inputs, unnecessary asynchronous boundaries, or UI rendering before native action dispatch.
-- Use narrowly scoped, verified DOM selectors and targeted lookups. Cache only when justified, handling stale references and React node replacement. Avoid unnecessary global scans, polling, broad observers, repeated state reconstruction, serialization, configuration parsing, storage access, and production logging.
-- Restrict necessary observers to relevant subtrees and mutation types, prevent feedback loops, and disconnect them when no longer needed. Avoid unnecessary synchronous style or layout calculations, interleaved layout reads and writes, redundant DOM mutations, and cosmetic animations.
-- Scope execution to relevant pages and lifecycle states; suspend unnecessary work when inactive or backgrounded. Schedule countdowns and recurring updates to actual requirements, accounting for timer drift, throttling, timestamp precision, and data freshness where relevant.
-- Preserve native readiness checks, correctness, reliability, compatibility, and Torn compliance over theoretical performance gains. For combat assistance, require one fresh deliberate manual input per native action; reject synthetic and repeated key events, discard unavailable inputs, and fail closed on ambiguous state. Never automate combat, send direct combat requests, or bypass native availability.
-- Measure relevant hot paths and recurring workload under representative browser conditions using monotonic timing and appropriate profiling. Distinguish userscript execution, native rendering, network/server latency, and human interaction; report sample sizes, median, and P95 where meaningful. Treat measurable regressions in latency-critical functionality as defects and do not claim improvements without evidence.
+For combat assistance, require one fresh deliberate manual input per native action; reject synthetic and repeated key events, discard unavailable inputs, and fail closed on ambiguous state. Never automate combat, send direct combat requests, or bypass native availability.
 
 ## Verification and delivery
+
+Select the minimum checks that satisfy applicable requirements and resolve material risks; stop when sufficient evidence exists. Avoid redundant tests, exhaustive matrices and repeated benchmarks without concrete justification. Follow `docs/performance-standards.md` for mandatory performance verification.
 
 - For each edited `.js`/`.user.js` file, run `node --check` when Node is available. Run focused existing tests for changed behavior; do not invent a test command or dependency when the repository has none.
 - Inspect the complete affected diff and run `git diff --check` for tracked changes. Also inspect new untracked files, which `git diff` does not show.
