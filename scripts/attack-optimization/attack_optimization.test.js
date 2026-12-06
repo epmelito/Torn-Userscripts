@@ -1,13 +1,25 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
 const { action, handleInput, mount } = require('./web/attack_optimization_web.user.js');
-const { validateSettings } = require('./web/attack_optimization_web.user.js');
+const { validateSettings, prepareStrategy, createHotkeyLifecycle } = require('./web/attack_optimization_web.user.js');
 
 test('profile settings reject invalid stored values independently', () => {
   assert.deepEqual(validateSettings({ temporaryFirst: 'true', mainWeapon: 'PRIMARY', spaceHotkey: 1 }),
     { temporaryFirst: true, mainWeapon: 'melee', spaceHotkey: false });
   assert.deepEqual(validateSettings({ temporaryFirst: false, mainWeapon: 'secondary', spaceHotkey: true }),
     { temporaryFirst: false, mainWeapon: 'secondary', spaceHotkey: true });
+});
+
+test('strategy preparation preserves defaults and configures each weapon and hotkey', () => {
+  const defaults = prepareStrategy({});
+  assert.equal(defaults.temporaryFirst, true); assert.equal(defaults.firearm, false); assert.equal(defaults.spaceHotkey, false);
+  for (const [weapon, id, label] of [['primary', 'weapon_main', 'label_attacker_primary'], ['secondary', 'weapon_second', 'label_attacker_secondary']]) {
+    const strategy = prepareStrategy({ temporaryFirst: false, mainWeapon: weapon, spaceHotkey: true });
+    assert.equal(strategy.temporaryFirst, false); assert.equal(strategy.firearm, true); assert.equal(strategy.spaceHotkey, true);
+    assert.equal(strategy.selector, `[id="${id}"][aria-describedby~="${label}"]`);
+  }
 });
 
 function element(text = '', classes = [], label = '') {
@@ -65,6 +77,45 @@ const route = { hostname: 'www.torn.com', pathname: '/page.php', search: '?sid=a
 function key(overrides = {}) { return { isTrusted: true, defaultPrevented: false, code: 'Space', repeat: false,
   target: { closest: () => null }, preventDefault() { this.prevented = true; }, stopImmediatePropagation() {}, ...overrides }; }
 function input(f, event = key()) { handleInput(event, f.doc, route, 'keyboard'); }
+
+test('configured melee strategy reaches both input paths and rejects duplicate roots and stale layout', () => {
+  const f = fixture(); weapons(f); const strategy = prepareStrategy({ temporaryFirst: false, mainWeapon: 'melee' });
+  f.hit = f.melee[0]; const button = { parentElement: f.defenderWindow, remove() { this.removed = true; } };
+  handleInput(key(), f.doc, route, 'keyboard', strategy);
+  handleInput({ isTrusted: true, detail: 1 }, f.doc, route, 'button', strategy, f.root, button);
+  assert.equal(f.melee[0].clicks, 2); assert.equal(f.temp[0].clicks, 0);
+  f.doc.querySelectorAll = selector => selector === '#attack-root' ? [f.root, f.root] : [];
+  handleInput({ isTrusted: true, detail: 1 }, f.doc, route, 'button', strategy, f.root, button);
+  assert.equal(button.removed, true); assert.equal(f.melee[0].clicks, 2);
+  button.removed = false; button.parentElement = f.window;
+  f.doc.querySelectorAll = selector => selector === '#attack-root' ? [f.root] : [];
+  handleInput({ isTrusted: true, detail: 1 }, f.doc, route, 'button', strategy, f.root, button);
+  assert.equal(button.removed, true); assert.equal(f.melee[0].clicks, 2);
+});
+
+test('keyboard listener is installed and removed only when enabled', () => {
+  const calls = []; const doc = { addEventListener(...args) { calls.push(['add', ...args]); }, removeEventListener(...args) { calls.push(['remove', ...args]); } };
+  const set = createHotkeyLifecycle(doc, route); set(false); set(true); set(true); set(false); set(false);
+  assert.equal(calls.length, 2); assert.equal(calls[0][0], 'add'); assert.equal(calls[1][0], 'remove'); assert.equal(calls[0][2], calls[1][2]);
+});
+
+test('registered keyboard callback uses stored strategy', () => {
+  const f = fixture(); weapons(f); f.hit = f.melee[0];
+  let callback; f.doc.addEventListener = (name, fn) => { if (name === 'keydown') callback = fn; };
+  f.doc.removeEventListener = () => {}; f.doc.getElementById = () => ({});
+  const window = { addEventListener() {} };
+  const context = { document: f.doc, window, location: { ...route }, URLSearchParams, Symbol,
+    GM_getValue: () => ({ temporaryFirst: false, mainWeapon: 'melee', spaceHotkey: true }), GM_setValue() {} };
+  vm.runInNewContext(fs.readFileSync(require.resolve('./web/attack_optimization_web.user.js'), 'utf8'), context);
+  assert.equal(typeof callback, 'function'); const event = key(); callback(event);
+  assert.equal(f.melee[0].clicks, 1); assert.equal(f.temp[0].clicks, 0); assert.equal(event.prevented, true);
+  let stopped = 0;
+  for (const target of [{ roleButton: true }, { parentRoleButton: true }]) {
+    const excluded = key({ target: { closest(selector) { assert.match(selector, /\[role~="button"\]/); return target; } }, stopImmediatePropagation() { stopped++; } });
+    callback(excluded); assert.equal(excluded.prevented, undefined);
+  }
+  assert.equal(stopped, 0); assert.equal(f.melee[0].clicks, 1);
+});
 
 test('entry, active weapons, repeated melee and finishing use current nodes', () => {
   const f = fixture(); const start = f.setup(element('Start fight')); start.submit = true; f.buttons = [start]; f.dialog = true;

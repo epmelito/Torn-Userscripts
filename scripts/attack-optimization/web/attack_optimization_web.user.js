@@ -13,14 +13,21 @@
 (() => {
   'use strict';
 
-  // Change to true to enable the Space hotkey.
-  const ENABLE_SPACE_HOTKEY = false;
   const MELEE = '[id="weapon_melee"][aria-describedby~="label_attacker_melee"]';
   const TEMP = '[id="weapon_temp"][aria-describedby~="label_attacker_temporary"]';
+  const PRIMARY = '[id="weapon_main"][aria-describedby~="label_attacker_primary"]';
+  const SECONDARY = '[id="weapon_second"][aria-describedby~="label_attacker_secondary"]';
+  const DEFAULT_STRATEGY = { temporaryFirst: true, selector: MELEE, firearm: false, spaceHotkey: false };
+  let combatStrategy = DEFAULT_STRATEGY;
   const BLOCKERS = '[role="dialog"], [aria-modal="true"], dialog[open], [class^="modal___"], [class*=" modal___"], [class^="dialogWrapper___"], [class*=" dialogWrapper___"], [class^="dialogButtons___"], [class*=" dialogButtons___"], [class^="preloader___"], [class*=" preloader___"], [class^="preloaderWrap___"], [class*=" preloaderWrap___"], .loading';
   const EXTERNAL_BLOCKERS = '[role="dialog"], [aria-modal="true"], dialog[open], [class^="modal___"], [class*=" modal___"], [class^="tt-prevent-join-attack"], [class*=" tt-prevent-join-attack"]';
   const BUTTON_ID = 'likidy-attack-controller-button';
   const prefix = name => `[class^="${name}___"], [class*=" ${name}___"]`;
+  const PLAYER_AREA = prefix('playerArea'), PLAYER_WINDOW = prefix('playerWindow'), MODAL = prefix('modal');
+  const DIALOG_WRAPPER = prefix('dialogWrapper'), DIALOG = prefix('dialog'), DIALOG_BUTTONS = prefix('dialogButtons');
+  const BOTTOM_MARKER = prefix('bottomMarker');
+  const ALL_BLOCKERS = BLOCKERS + ', [class^="tt-prevent-join-attack"], [class*=" tt-prevent-join-attack"]';
+  const KEYBOARD_EXCLUSIONS = 'input, textarea, select, button, [role~="button"], [contenteditable]:not([contenteditable="false"]), [role="textbox"]';
   const DISARMED = '[class^="disarmedWeapon___"], [class*=" disarmedWeapon___"], [class^="disarmedContainer___"], [class*=" disarmedContainer___"]';
 
   function hasPrefix(element, prefix) {
@@ -55,18 +62,18 @@
   }
 
   function layout(root, melee) {
-    const areas = root.querySelectorAll(prefix('playerArea'));
+    const areas = root.querySelectorAll(PLAYER_AREA);
     if ((areas.length !== 1 && areas.length !== 2) || !melee) return null;
-    const area = melee.closest(prefix('playerArea'));
+    const area = melee.closest(PLAYER_AREA);
     if (area !== areas[0] && area !== areas[1]) return null;
-    const windows = root.querySelectorAll(prefix('playerWindow'));
+    const windows = root.querySelectorAll(PLAYER_WINDOW);
     if (windows.length !== areas.length) return null;
-    const attacker = one(area, prefix('playerWindow'));
+    const attacker = one(area, PLAYER_WINDOW);
     if (!attacker) return null;
     if (areas.length === 1) return attacker;
-    const other = one(area === areas[0] ? areas[1] : areas[0], prefix('playerWindow'));
+    const other = one(area === areas[0] ? areas[1] : areas[0], PLAYER_WINDOW);
     if (!other || attacker === other || attacker.contains(other) || other.contains(attacker)) return null;
-    const modal = root.querySelector(prefix('modal'));
+    const modal = root.querySelector(MODAL);
     return modal && attacker.contains(modal) ? null : other;
   }
 
@@ -75,21 +82,28 @@
     return nodes.length === 1 ? nodes[0] : null;
   }
 
-  function action(root, doc) {
+  function started(weapon) { return weapon && hasPrefix(weapon, 'attackStarted___'); }
+  function ready(weapon) {
+    return hasPrefix(weapon, 'hoverEnabled___') && weapon.classList.contains('c-pointer') &&
+      /^attack with\b/i.test((weapon.getAttribute('aria-label') || '').trim()) && available(weapon);
+  }
+  function action(root, doc, strategy = DEFAULT_STRATEGY, mountedButton = null) {
     if (!root || !root.isConnected) return null;
-    const melees = root.querySelectorAll(MELEE), temps = root.querySelectorAll(TEMP);
-    if (melees.length > 1 || temps.length > 1 || !layout(root, melees[0])) return null;
-    const melee = melees[0], temp = temps[0];
+    const melees = root.querySelectorAll(MELEE), temps = strategy.temporaryFirst ? root.querySelectorAll(TEMP) : null;
+    const anchor = melees.length === 1 ? layout(root, melees[0]) : null;
+    if (!anchor || (mountedButton && mountedButton.parentElement !== anchor)) { if (mountedButton) mountedButton.remove(); return null; }
+    if (temps && temps.length > 1) return null;
+    const melee = melees[0], temp = temps && temps[0];
     const external = doc.querySelectorAll(EXTERNAL_BLOCKERS);
     for (const node of external) if (!root.contains(node) && !nonRendered(node)) return null;
-    const blockers = root.querySelectorAll(BLOCKERS + ', [class^="tt-prevent-join-attack"], [class*=" tt-prevent-join-attack"]');
+    const blockers = root.querySelectorAll(ALL_BLOCKERS);
     let modal = null, wrapper = null, dialog = null, dialogButtons = null;
     if (blockers.length) {
-      modal = one(root, prefix('modal'));
+      modal = one(root, MODAL);
       if (!modal || !hasPrefix(modal, 'defender')) return null;
-      wrapper = one(modal, prefix('dialogWrapper'));
-      dialog = wrapper && one(wrapper, prefix('dialog'));
-      dialogButtons = dialog && one(dialog, prefix('dialogButtons'));
+      wrapper = one(modal, DIALOG_WRAPPER);
+      dialog = wrapper && one(wrapper, DIALOG);
+      dialogButtons = dialog && one(dialog, DIALOG_BUTTONS);
       if (!wrapper || !dialog || !dialogButtons || !hasPrefix(dialog, 'green')) return null;
       for (const node of blockers) {
         if ((node !== modal && node !== wrapper && node !== dialog && node !== dialogButtons) || node.classList.contains('loading')) return null;
@@ -105,9 +119,9 @@
       else if (name === 'mug') { if (mug) return null; mug = button; }
       else if (name === 'hospitalize') { if (hospitalize) return null; hospitalize = button; }
     }
-    const started = weapon => weapon && hasPrefix(weapon, 'attackStarted___');
     if (modal) {
-      if (modal.querySelectorAll('button').length !== dialogCount || started(melee) || started(temp)) return null;
+      const modalTemps = strategy.temporaryFirst ? temps : root.querySelectorAll(TEMP);
+      if (modalTemps.length > 1 || modal.querySelectorAll('button').length !== dialogCount || started(melee) || started(modalTemps[0])) return null;
       if (dialogCount === 1 && start && dialogButtons.contains(start) && !leave && !mug && !hospitalize &&
           start.matches('button[type="submit"]') && available(start)) return start;
       if (dialogCount === 3 && !start && leave && mug && hospitalize && dialogButtons.contains(leave) && dialogButtons.contains(mug) && dialogButtons.contains(hospitalize) &&
@@ -115,26 +129,33 @@
           available(leave) && available(mug, false) && available(hospitalize, false)) return leave;
       return null;
     }
-    if (start || leave || mug || hospitalize || !melee || !temp || !started(melee) || !started(temp)) return null;
-    const ready = weapon => hasPrefix(weapon, 'hoverEnabled___') && weapon.classList.contains('c-pointer') &&
-      /^attack with\b/i.test((weapon.getAttribute('aria-label') || '').trim()) && available(weapon);
-    if (hasPrefix(temp, 'emptySlot___')) {
-      return available(temp, false, true) && !hasPrefix(temp, 'hoverEnabled___') && !temp.classList.contains('c-pointer') &&
-        (temp.getAttribute('aria-label') || '').trim().toLowerCase() === 'this weapon is not available' && ready(melee) ? melee : null;
+    if (start || leave || mug || hospitalize || !melee || !started(melee)) return null;
+    if (strategy.temporaryFirst) {
+      if (!temp || !started(temp)) return null;
+      if (!hasPrefix(temp, 'emptySlot___')) return ready(temp) ? temp : null;
+      if (!available(temp, false, true) || hasPrefix(temp, 'hoverEnabled___') || temp.classList.contains('c-pointer') ||
+          (temp.getAttribute('aria-label') || '').trim().toLowerCase() !== 'this weapon is not available') return null;
     }
-    return ready(temp) ? temp : null;
+    const weapon = strategy.firearm ? one(root, strategy.selector) : melee;
+    if (!weapon || (strategy.firearm && !started(weapon))) return null;
+    if (strategy.firearm) {
+      const marker = one(weapon, BOTTOM_MARKER);
+      const match = marker && /^(\d+)\s*\/\s*(\d+)\s*\(\s*(\d+)\s*\)$/.exec(marker.textContent.trim());
+      if (!match || Number(match[1]) <= 0 || Number(match[1]) > Number(match[2])) return null;
+    }
+    return ready(weapon) ? weapon : null;
   }
 
-  function handleInput(event, doc, location, kind) {
+  function handleInput(event, doc, location, kind, strategy = DEFAULT_STRATEGY, mountedRoot = null, mountedButton = null) {
     if (!event.isTrusted || event.defaultPrevented || doc.visibilityState !== 'visible' || !doc.hasFocus()) return;
     if (location.hostname !== 'www.torn.com' || location.pathname !== '/page.php' || new URLSearchParams(location.search).get('sid') !== 'attack') return;
     if (kind === 'keyboard') {
       if (event.code !== 'Space' || event.repeat || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
-          !event.target || typeof event.target.closest !== 'function' || event.target.closest('input, textarea, select, button, [contenteditable]:not([contenteditable="false"]), [role="textbox"]')) return;
+          !event.target || typeof event.target.closest !== 'function' || event.target.closest(KEYBOARD_EXCLUSIONS)) return;
     } else if (kind !== 'button' || event.detail === 0) return;
     const roots = doc.querySelectorAll('#attack-root');
-    if (roots.length !== 1) return;
-    const target = action(roots[0], doc);
+    if (roots.length !== 1 || (mountedRoot && roots[0] !== mountedRoot)) { if (mountedButton) mountedButton.remove(); return; }
+    const target = action(roots[0], doc, strategy, mountedButton);
     if (target) {
       if (kind === 'keyboard') { event.preventDefault(); event.stopImmediatePropagation(); }
       target.click();
@@ -157,8 +178,8 @@
     button.dataset.attackRoute = targetRoute;
     button.addEventListener('click', event => {
       event.stopImmediatePropagation();
-      if (!root.isConnected || location.pathname + location.search !== targetRoute || !root.contains(button) || layout(root, one(root, MELEE)) !== button.parentElement) { button.remove(); return; }
-      handleInput(event, doc, location, 'button');
+      if (!root.isConnected || location.pathname + location.search !== targetRoute || !root.contains(button)) { button.remove(); return; }
+      handleInput(event, doc, location, 'button', combatStrategy, root, button);
     });
     window.appendChild(button);
     return true;
@@ -233,6 +254,21 @@
       spaceHotkey: typeof value.spaceHotkey === 'boolean' ? value.spaceHotkey : DEFAULTS.spaceHotkey
     };
   }
+  function prepareStrategy(value) {
+    const settings = validateSettings(value);
+    return { temporaryFirst: settings.temporaryFirst, selector: settings.mainWeapon === 'primary' ? PRIMARY : settings.mainWeapon === 'secondary' ? SECONDARY : MELEE,
+      firearm: settings.mainWeapon !== 'melee', spaceHotkey: settings.spaceHotkey };
+  }
+  function createHotkeyLifecycle(doc, location) {
+    let listening = false;
+    const onSpace = event => handleInput(event, doc, location, 'keyboard', combatStrategy);
+    return enabled => {
+      if (enabled === listening) return;
+      if (enabled) doc.addEventListener('keydown', onSpace, true);
+      else doc.removeEventListener('keydown', onSpace, true);
+      listening = enabled;
+    };
+  }
   function profileState(doc, location) {
     if (location.hostname !== 'www.torn.com' || location.pathname !== '/profiles.php') return { status: 'other' };
     const params = new URLSearchParams(location.search), ids = params.getAll('XID');
@@ -258,9 +294,9 @@
     if (!anchor) return false;
     let settings = validateSettings(storage.get());
     const panel = doc.createElement('details'); panel.id = SETTINGS_ID;
-    panel.style.cssText = 'display:block;width:100%;box-sizing:border-box;margin:10px 0;padding:15px;background:#333;color:#ccc;border:1px solid #444;border-bottom-color:#3b3b3b;border-radius:5px;font:12px Arial,sans-serif;';
+    panel.style.cssText = 'display:block;width:100%;box-sizing:border-box;margin:10px 0;padding:15px;background:#333;color:#ccc;border:1px solid #444;border-radius:5px;font:12px Arial,sans-serif;';
     const summary = doc.createElement('summary'); summary.textContent = 'Attack Controller Settings'; summary.style.cssText = 'font-weight:700;line-height:12px;cursor:pointer;'; panel.appendChild(summary);
-    const note = doc.createElement('p'); note.textContent = 'These settings are not yet applied to combat. Changes save automatically.'; note.style.cssText = 'color:#aaa;margin:12px 0 8px;line-height:1.4;'; panel.appendChild(note);
+    const note = doc.createElement('p'); note.textContent = 'Changes save automatically and apply when the attack page is opened or refreshed. Firearm reload remains manual pending live verification.'; note.style.cssText = 'color:#aaa;margin:12px 0 8px;line-height:1.4;'; panel.appendChild(note);
     function settingsRow(label) {
       const row = doc.createElement('label'); row.style.cssText = 'display:flex;align-items:center;flex-wrap:wrap;gap:4px 6px;margin:6px 0;min-height:28px;';
       const text = doc.createElement('span'); text.textContent = label; row.appendChild(text);
@@ -275,12 +311,12 @@
     const temporary = checkbox('Temporary weapon first', 'temporaryFirst');
     const row = settingsRow('Main weapon');
     const main = doc.createElement('select');
-    main.style.cssText = 'box-sizing:border-box;max-width:100%;height:28px;padding:4px 8px;border-radius:5px;background:#111;color:#fff;font:12px Arial,sans-serif;';
-    for (const value of ['primary', 'secondary', 'melee']) { const option = doc.createElement('option'); option.value = value; option.textContent = value[0].toUpperCase() + value.slice(1); option.style.cssText = 'background:#111;color:#fff;'; main.appendChild(option); }
+    main.style.cssText = 'box-sizing:border-box;max-width:100%;height:28px;padding:4px 8px;border:1px solid #656565;border-radius:5px;background:#111;color:#f1f1f1;font:12px Arial,sans-serif;';
+    for (const value of ['primary', 'secondary', 'melee']) { const option = doc.createElement('option'); option.value = value; option.textContent = value[0].toUpperCase() + value.slice(1); option.style.cssText = 'background:#111;color:#f1f1f1;'; main.appendChild(option); }
     main.value = settings.mainWeapon; main.addEventListener('change', () => { settings.mainWeapon = main.value; storage.set(settings); }); row.appendChild(main);
     const space = checkbox('Space hotkey', 'spaceHotkey');
     const reset = doc.createElement('button'); reset.type = 'button'; reset.textContent = 'Reset defaults';
-    reset.style.cssText = 'box-sizing:border-box;max-width:100%;height:28px;padding:0 10px;background:#222;color:#eee;border:1px solid #111;border-radius:5px;font:12px/26px Arial,sans-serif;cursor:pointer;';
+    reset.style.cssText = 'box-sizing:border-box;max-width:100%;height:28px;padding:0 10px;background:#262626;color:#f1f1f1;border:1px solid #656565;border-radius:5px;font:12px/26px Arial,sans-serif;cursor:pointer;';
     reset.addEventListener('click', () => { settings = { ...DEFAULTS }; temporary.checked = settings.temporaryFirst; main.value = settings.mainWeapon; space.checked = settings.spaceHotkey; storage.set(settings); });
     panel.appendChild(reset); anchor.before(panel); return true;
   }
@@ -307,11 +343,18 @@
   }
 
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { action, handleInput, mount, startResizeReconciliation, validateSettings, profileAnchor, mountSettings, initializeProfile };
+    module.exports = { action, handleInput, mount, startResizeReconciliation, validateSettings, prepareStrategy, createHotkeyLifecycle, profileAnchor, mountSettings, initializeProfile };
   } else if (!document[Symbol.for('likidy.attack.controller')]) {
     document[Symbol.for('likidy.attack.controller')] = true;
-    initialize(document, location);
     const storage = { get: () => GM_getValue('profileSettings', {}), set: value => GM_setValue('profileSettings', value) };
+    const setHotkey = createHotkeyLifecycle(document, location);
+    function initializeCombat() {
+      if (location.hostname === 'www.torn.com' && location.pathname === '/page.php' && new URLSearchParams(location.search).get('sid') === 'attack') combatStrategy = prepareStrategy(storage.get());
+      else combatStrategy = DEFAULT_STRATEGY;
+      setHotkey(combatStrategy.spaceHotkey);
+      initialize(document, location);
+    }
+    initializeCombat();
     initializeProfile(document, location, window, storage);
     startResizeReconciliation(document, location, window);
     window.addEventListener('popstate', () => {
@@ -319,9 +362,8 @@
       if (button && button.dataset.attackRoute !== location.pathname + location.search) button.remove();
       const settings = document.getElementById(SETTINGS_ID);
       if (settings) settings.remove();
-      initialize(document, location);
+      initializeCombat();
       initializeProfile(document, location, window, storage);
     });
-    if (ENABLE_SPACE_HOTKEY) document.addEventListener('keydown', event => handleInput(event, document, location, 'keyboard'), true);
   }
 })();

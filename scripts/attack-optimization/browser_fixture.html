@@ -31,6 +31,31 @@ try {
   const temp = document.getElementById('weapon_temp');
   const route = { hostname: 'www.torn.com', pathname: '/page.php', search: '?sid=attack&user2ID=1' };
   function check(condition, message) { if (!condition) throw Error(message); }
+  const roleControl = document.createElement('div'); roleControl.setAttribute('role', 'button'); roleControl.innerHTML = '<span>Weapon</span>'; document.body.appendChild(roleControl);
+  let cancelled = 0;
+  const exclusionDoc = { visibilityState: 'visible', hasFocus: () => true, querySelectorAll() { throw Error('excluded target queried DOM'); } };
+  for (const target of [roleControl, roleControl.firstChild]) {
+    module.exports.handleInput({ isTrusted: true, code: 'Space', target, preventDefault() { cancelled++; }, stopImmediatePropagation() { cancelled++; } }, exclusionDoc, route, 'keyboard');
+  }
+  check(cancelled === 0, 'role button and descendant preserve native input'); roleControl.remove();
+  const { prepareStrategy } = module.exports;
+  const firearm = document.createElement('div'); firearm.id = 'weapon_main'; firearm.setAttribute('aria-describedby', 'label_attacker_primary'); firearm.setAttribute('aria-label', 'Attack with primary weapon'); firearm.className = 'weapon attackStarted___a hoverEnabled___a c-pointer';
+  firearm.innerHTML = '<div class="bottomMarker___a" role="button"><span class="markerText___a">30/30 (2)</span></div>'; melee.parentElement.appendChild(firearm);
+  const primary = prepareStrategy({ temporaryFirst: false, mainWeapon: 'primary', spaceHotkey: true });
+  check(action(root, document, primary) === firearm && primary.spaceHotkey, 'configured primary with ammunition');
+  firearm.firstChild.firstChild.textContent = '0/30 (2)'; check(!action(root, document, primary), 'empty magazine');
+  firearm.firstChild.firstChild.textContent = 'invalid'; check(!action(root, document, primary), 'invalid ammunition');
+  firearm.firstChild.firstChild.textContent = '30/30 (2)'; firearm.appendChild(firearm.firstChild.cloneNode(true)); check(!action(root, document, primary), 'ambiguous ammunition');
+  firearm.lastChild.remove(); firearm.classList.remove('c-pointer'); check(!action(root, document, primary), 'firearm unavailable'); firearm.classList.add('c-pointer');
+  firearm.parentElement.appendChild(firearm.cloneNode(true)); check(!action(root, document, primary), 'duplicate firearm'); firearm.nextElementSibling.remove();
+  check(!action(root, document, prepareStrategy({ temporaryFirst: false, mainWeapon: 'secondary' })), 'no fallback to primary');
+  const secondary = firearm.cloneNode(true); secondary.id = 'weapon_second'; secondary.setAttribute('aria-describedby', 'label_attacker_secondary'); firearm.parentElement.appendChild(secondary);
+  check(action(root, document, prepareStrategy({ temporaryFirst: false, mainWeapon: 'secondary' })) === secondary, 'configured secondary');
+  check(action(root, document, prepareStrategy({ temporaryFirst: true, mainWeapon: 'primary' })) === temp, 'temporary first');
+  check(action(root, document, prepareStrategy({ temporaryFirst: false, mainWeapon: 'melee' })) === melee, 'temporary bypass with melee');
+  temp.className = 'weapon attackStarted___a emptySlot___a'; temp.setAttribute('aria-label', 'This weapon is not available');
+  check(action(root, document, prepareStrategy({ temporaryFirst: true, mainWeapon: 'primary' })) === firearm, 'empty temporary selects primary');
+  temp.className = 'weapon attackStarted___a hoverEnabled___a c-pointer'; temp.setAttribute('aria-label', 'Attack with temporary'); secondary.remove(); firearm.remove();
   const { mountSettings } = module.exports;
   const profile = document.createElement('div');
   profile.innerHTML = '<div class="menuInfoRow___x"><a class="menuValue___x" href="https://www.torn.com/profiles.php?XID=42">Me</a></div><div id="profileroot"><div class="user-profile"><div class="medals-wrapper">Medals</div></div></div>';

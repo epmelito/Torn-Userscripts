@@ -8,7 +8,13 @@ Combined war configuration post-HTML initialization medians were 372 ms for a hi
 
 Active-combat clearance at the final button position remains pending ordinary gameplay verification. Initially unequipped temporary weapon markup and the optional Space hotkey are not fully live-verified. Bounded reconciliation may miss unusually delayed DOM replacements; resize again or reload if needed.
 
-Profile settings can be saved on your own profile. They are not yet applied to combat.
+Profile settings can be saved on your own profile and apply when the attack page is opened or refreshed. Firearm reload remains manual pending live verification.
+
+## v0.2.0 validation
+
+Thirteen unit tests and the browser fixture passed. The live pre-combat resolver measured medians of 0.2–0.3 ms and P95 of 0.3–0.4 ms across three layouts. In synthetic measurements, mounted-handler medians improved across all shared scenarios; P95 values represent batch means, not individual inputs.
+
+Startup screening produced comparable navigation-to-mount medians of 700.9 ms for the baseline and 687.9 ms for the candidate. Synchronous initialization was 0.2 ms and 0.5 ms respectively. No material performance regression was observed; these measurements do not establish a definitive live speed improvement.
 
 ## Known limitations and outstanding validation
 
@@ -16,5 +22,6 @@ Profile settings can be saved on your own profile. They are not yet applied to c
 - Reload button availability, markup, pending states, and post-reload readiness require live verification.
 - Empty magazines and exhausted reserve ammunition require live verification.
 - Automated fixtures do not establish actual Torn firearm behavior.
+- Live combat, keyboard input, and input-to-request latency remain to be verified.
 
 Collect this evidence during ordinary gameplay, without dedicated attacks or additional energy expenditure solely for testing. Keep these items outstanding across subsequent versions until actual runtime evidence supports verification.
