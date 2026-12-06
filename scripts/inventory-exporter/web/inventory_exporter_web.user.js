@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Likidy's Inventory Exporter
 // @namespace    likidyspliff-torn-tools
-// @version      1.2.0
+// @version      1.2.1
 // @description  Read-only Torn inventory exporter with item types and market values.
 // @match        https://www.torn.com/*
 // @connect      api.torn.com
@@ -77,11 +77,18 @@
         return key;
     }
 
-    function apiRequest(url) {
+    function redactCredential(message, apiKey) {
+        return String(message)
+            .split(apiKey).join('[redacted]')
+            .split(encodeURIComponent(apiKey)).join('[redacted]');
+    }
+
+    function apiRequest(url, apiKey) {
         return new Promise((resolve, reject) => {
             GM_xmlhttpRequest({
                 method: 'GET',
                 url,
+                headers: { Authorization: `ApiKey ${apiKey}` },
                 timeout: 20000,
 
                 onload: response => {
@@ -110,6 +117,8 @@
                 ontimeout: () =>
                     reject(new Error('Torn API request timed out.'))
             });
+        }).catch(error => {
+            throw new Error(redactCredential(error?.message || 'Unexpected request error.', apiKey));
         });
     }
 
@@ -126,10 +135,9 @@
                     `?cat=${encodeURIComponent(category)}` +
                     `&limit=${LIMIT}` +
                     `&offset=${offset}` +
-                    `&key=${encodeURIComponent(apiKey)}` +
                     '&comment=InvExporter';
 
-                const data = await apiRequest(url);
+                const data = await apiRequest(url, apiKey);
                 const items = data?.inventory?.items;
 
                 if (!Array.isArray(items)) {
@@ -167,10 +175,9 @@
 
         const url =
             'https://api.torn.com/v2/torn/items' +
-            `?key=${encodeURIComponent(apiKey)}` +
-            '&comment=InvExporter';
+            '?comment=InvExporter';
 
-        const data = await apiRequest(url);
+        const data = await apiRequest(url, apiKey);
 
         if (!Array.isArray(data?.items)) {
             throw new Error('Unexpected Torn item catalog response.');
@@ -327,11 +334,12 @@
             );
 
         } catch (error) {
-            console.error(error);
+            const safeMessage = String(error?.message || 'Unexpected error.');
+            console.error(safeMessage);
 
             alert(
                 'Inventory export failed:\n\n' +
-                error.message
+                safeMessage
             );
 
             if (button) {
