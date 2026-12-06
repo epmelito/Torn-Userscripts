@@ -1,5 +1,7 @@
 # Performance standards
 
+For applicable methodology, use the repository-local [userscript engineering](../.agents/skills/userscript-engineering/SKILL.md) and [userscript verification](../.agents/skills/userscript-verification/SKILL.md) skills. This standard remains authoritative.
+
 ## Performance classifications
 
 Classify functionality according to its actual runtime sensitivity, not merely its parent script.
@@ -38,7 +40,13 @@ For general-purpose functionality:
 - Prefer straightforward, maintainable implementations.
 - Optimize demonstrated bottlenecks rather than introducing speculative complexity.
 
+For active-war paths, minimize input latency, startup overhead, recurring CPU work, allocations, rendering costs and cumulative contention. Use narrowly scoped, verified selectors and targeted lookups; cache only when justified. Suspend unnecessary work when inactive or backgrounded. Avoid unnecessary global scans, repeated state reconstruction, serialization, configuration parsing, storage access, production logging, redundant DOM mutations and cosmetic animations. Restrict observers to relevant subtrees and mutation types, prevent feedback loops, and disconnect them when no longer needed. Handle stale DOM references and React replacement. Avoid synchronous layout thrashing; schedule countdowns and recurring updates against timer drift, throttling, timestamp precision and freshness requirements.
+
+Keep critical manual action paths synchronous and minimal: no artificial delays, queued inputs, unnecessary asynchronous boundaries or UI rendering before native action dispatch. Prioritize correctness, native readiness, compatibility and required data freshness over benchmark results. Measurable regressions in latency-critical functionality are defects.
+
 ## Verification requirements
+
+Select the smallest set of checks that satisfies these requirements and resolves material risks. Stop when sufficient evidence exists; avoid redundant tests, exhaustive matrices and repeated benchmarks without concrete justification. Mandatory checks and acceptance criteria remain in force.
 
 - Review affected performance-sensitive paths for every relevant change.
 - Run functional regression tests for implementation changes.
@@ -47,6 +55,7 @@ For general-purpose functionality:
 - Measure startup overhead when changing relevant initialization, permissions or dependencies.
 - Verify live input-to-request latency before releasing materially changed combat behavior.
 - Profile combined war configurations when changes may affect interactions between scripts.
+- Measure relevant hot paths and recurring workload in representative browser conditions with monotonic timing and appropriate profiling. Distinguish userscript execution, native rendering, network/server latency and human interaction; report sample sizes, median and P95 where meaningful.
 - Use comparable environments, configurations, game states and sampling methods.
 - Report measurement variability and limitations. Do not present noise as an established improvement.
 - Keep diagnostic instrumentation outside production hot paths.
