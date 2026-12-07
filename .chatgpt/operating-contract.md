@@ -1,7 +1,7 @@
 # Torn Userscripts: ChatGPT operating contract
 
-Version: 1.1
-Updated: 2026-12-04
+Version: 1.2
+Updated: 2026-12-07
 
 ## Purpose and authority
 
@@ -39,7 +39,7 @@ Routine corrections can occur on the current branch with local commits when requ
 
 Prefer existing simple patterns. No unnecessary architecture, build systems, abstractions, broad audits, or process documentation. Preserve working behavior and changes previously approved. Do not change both desktop and PDA editions unless the requested behavior requires it, and assess the companion edition whenever relevant.
 
-Owner-authored code is all rights reserved by default. Preserve applicable third-party licenses, copyright notices, and attribution; do not remove or relicense third-party material without verified authority.
+Public scripts are intended for redistribution with verified rights. Public derivatives use distinct identities and their own approved publication and update sources; version numbering does not isolate updates. Follow the version rules in `AGENTS.md` and verify manager compatibility before relying on automatic distribution. Owner-authored code is all rights reserved by default. Preserve applicable third-party licenses, copyright notices, and attribution; do not remove or relicense third-party material without verified authority.
 
 The user disables non-war scripts during active wars. Require aggressive, evidence-based optimization for scripts that execute during active wars, particularly attack initiation, combat execution, hospital timing, and target selection. General-purpose scripts retain normal efficiency, correctness, and maintainability standards. Define explicit performance acceptance criteria and feature-specific budgets within approved task scopes, not permanent feature-level instruction files.
 
