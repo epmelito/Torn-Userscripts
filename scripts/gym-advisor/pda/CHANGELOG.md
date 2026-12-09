@@ -1,5 +1,9 @@
 # Gym Advisor PDA changelog
 
+## 0.6.2
+
+- Fixed happiness detection in narrow responsive layouts where Torn displays only the current happiness value.
+
 ## 0.6.1
 
 - Aligned the userscript description across Web and PDA metadata; functionality is unchanged.

@@ -6,7 +6,7 @@ const vm = require('node:vm');
 
 // Small UI fixtures: run the real reader, renderer and autofill without a DOM dependency.
 function loadAdvisor(edition) {
-  const fixture = { energy: 100, happyText: 'Happy: 5,025 / 5,025', bars: [], writes: [] };
+  const fixture = { energy: 100, happyText: 'Happy: 5,025 / 5,025', valueText: null, bars: [], writes: [] };
   class Input {
     constructor(key) { this.key = key; this.type = 'number'; this._value = '0'; }
     get value() { return this._value; }
@@ -52,6 +52,9 @@ function loadAdvisor(edition) {
     getElementById: () => panel,
     querySelector(selector) {
       if (selector === '#gymroot') return gym;
+      if (selector === '#sidebarroot [class*="happy___"] [class*="barValue___"]') {
+        return fixture.valueText === null ? null : { textContent: fixture.valueText };
+      }
       return Object.entries(tiles).find(([key]) => selector.includes(`${key}___`))?.[1] ?? null;
     },
     querySelectorAll: selector => selector.startsWith('#barHappy') ? fixture.bars : [],
@@ -83,6 +86,43 @@ function resourceBar(text, attributes = {}) {
 }
 
 for (const edition of ['web', 'pda']) {
+  test(`${edition}: dedicated responsive value takes precedence and rejects malformed content`, () => {
+    const { fixture, advisor } = loadAdvisor(edition);
+    fixture.happyText = 'Happy: 4,000 / 5,025';
+    fixture.bars = [resourceBar('3,000 / 5,025')];
+    for (const [text, expected] of [
+      ['5025', 5025], ['5,025 / 5,025', 5025], ['0', 0],
+      ['99,999 / 5,025', 99999], [' 1,234 ', 1234]
+    ]) {
+      fixture.valueText = text;
+      assert.equal(advisor.readCurrentPage().happy, expected);
+      assert.equal(advisor.readCurrentPage().happyEstimated, false);
+    }
+    fixture.happyText = '';
+    fixture.bars = [];
+    for (const text of ['', ' ', '50%', 'Maximum: 5,025', 'level 500', '1,2', '1 / ?', '/ 5,025']) {
+      fixture.valueText = text;
+      assert.equal(advisor.readCurrentPage().happyEstimated, true, text);
+    }
+    fixture.valueText = null;
+    assert.equal(advisor.readCurrentPage().happyEstimated, true);
+  });
+
+  test(`${edition}: responsive transitions and missing values recover on refresh`, () => {
+    const { fixture, advisor, panel } = loadAdvisor(edition);
+    fixture.happyText = '';
+    for (const [text, expected, estimated] of [
+      ['2,000 / 5,025', 2000, false], ['1500', 1500, false],
+      [null, 5025, true], ['0', 0, false], ['6,000 / 5,025', 6000, false]
+    ]) {
+      fixture.valueText = text;
+      advisor.refresh();
+      assert.equal(advisor.nativeData.happy, expected);
+      assert.equal(advisor.nativeData.happyEstimated, estimated);
+      assert.equal(panel.querySelector('.tga-meta').textContent.includes('Happy unavailable'), estimated);
+    }
+  });
+
   for (const current of ['5,025', '99,999', '0']) {
     test(`${edition}: current happiness ${current} outside gymroot, not maximum`, () => {
       const { fixture, advisor } = loadAdvisor(edition);
