@@ -8,7 +8,29 @@ The user's current request defines the task. Existing source, metadata, and obse
 
 ## Working approach
 
-For userscript design, implementation or review, apply `.agents/skills/userscript-engineering/SKILL.md`; for userscript verification and performance testing, apply `.agents/skills/userscript-verification/SKILL.md`. Apply both when work includes both aspects. Skills support these instructions and do not override them.
+### Skill selection
+
+Invoke the following skills for the responsibilities actually in scope; combine them when a task spans responsibilities. A design, implementation or review does not itself imply a separate verification or compliance review, but invoke verification when performing those checks. Skill guidance supplements this file and does not override repository requirements, approved user decisions or the task scope.
+
+- [$userscript-engineering](.agents/skills/userscript-engineering/SKILL.md): designing, implementing or reviewing userscript functionality, architecture or runtime behavior.
+- [$userscript-verification](.agents/skills/userscript-verification/SKILL.md): functional verification, regression testing, compatibility testing or performance assessment.
+- [$userscript-ui](.agents/skills/userscript-ui/SKILL.md): designing, implementing or reviewing user-facing interfaces, interaction flows or analytical presentation.
+- [$frontend-design](.agents/skills/frontend-design/SKILL.md): designing a new interface or materially redesigning an existing one; not routine implementation of an approved visual direction.
+- [$web-design-guidelines](.agents/skills/web-design-guidelines/SKILL.md): explicit compliance review of implemented UI against accessibility, usability and interface standards; read its pinned local rules for that review.
+
+| Task | Skills for the described work |
+| --- | --- |
+| Calculation correction with functional checks | userscript-engineering, userscript-verification |
+| Persistence implementation with functional checks | userscript-engineering, userscript-verification |
+| New interface design | userscript-engineering, userscript-ui, frontend-design |
+| Implement approved interface with functional checks | userscript-engineering, userscript-ui, userscript-verification |
+| Explicit implemented UI compliance review | userscript-engineering, userscript-ui, web-design-guidelines; userscript-verification if testing behavior or compatibility |
+| Combat performance investigation | userscript-engineering, userscript-verification |
+| Minor UI copy or styling change with functional checks | userscript-engineering, userscript-ui, userscript-verification |
+| Documentation-only maintenance | None of these unless the task separately includes their responsibilities |
+
+Examples assume the stated scope; add or omit skills as actual responsibilities change. If scope materially changes, reassess selection and report the change. Load reference documents only under their stated conditions, not recursively. [UI standards](docs/ui-standards.md) own visual specifications; [performance standards](docs/performance-standards.md) own performance classifications and acceptance. [External design provenance](.agents/skills/EXTERNAL-DESIGN.md) records licensing and limits.
+
 
 Read and apply `docs/performance-standards.md` before implementing, reviewing or testing performance-sensitive functionality.
 

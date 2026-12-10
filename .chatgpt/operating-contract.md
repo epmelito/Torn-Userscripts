@@ -1,6 +1,6 @@
 # Torn Userscripts: ChatGPT operating contract
 
-Version: 1.3
+Version: 1.4
 Updated: 2026-12-10
 
 ## Purpose and authority
@@ -19,7 +19,7 @@ Default to Codex direct-edit mode. Avoid returning entire replacement `.user.js`
 
 ## Work cadence and scope
 
-Explicitly invoke `$userscript-engineering` in Codex work packages for userscript design, implementation or review, and `$userscript-verification` for userscript verification or performance testing; invoke both when applicable. Repository instructions and standards remain authoritative.
+For each Codex work package, ChatGPT must explicitly name the applicable skills selected using the authoritative invocation rules in `AGENTS.md`, or state that none apply. Instruct Codex explicitly to read and apply each reference document the task needs, including its relevant scope; do not rely on recursive reference loading. Reassess and report skill selection if the scope materially changes. These are instructions for ChatGPT preparing the package; Codex follows the package, `AGENTS.md` and the applicable skills and standards.
 
 Read `docs/ui-standards.md` when designing or modifying relevant UI; it is the authoritative palette and design specification for custom userscripts.
 
