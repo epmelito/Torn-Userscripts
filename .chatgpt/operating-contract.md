@@ -1,7 +1,7 @@
 # Torn Userscripts: ChatGPT operating contract
 
-Version: 1.2
-Updated: 2026-12-07
+Version: 1.3
+Updated: 2026-12-10
 
 ## Purpose and authority
 
@@ -35,9 +35,9 @@ Minimize token consumption through focused context retrieval, bounded implementa
 
 The VS Code workspace contains separate public and private userscript repositories; discover their roots from the local workspace configuration. Authorized shared maintenance may cover both repositories in one work package; scope feature development to its intended repository. Independently verify each repository's root, origin, branch, working tree, and applicable instructions before editing, and run Git operations and validation separately in each. Preserve unrelated changes and never transfer or expose private code or contents through the public repository.
 
-Routine corrections can occur on the current branch with local commits when requested. Issues, feature branches, PRs, and independent review artifacts are optional, not mandatory. Use heavier review for major features or high-impact changes to account data, security, automation, or releases. Never force-push, discard local work, or publish without explicit authorization.
+Routine corrections can occur on the current branch with local commits when requested. Routine maintenance needs no issue or PR. For substantial applications, use issues for coherent, independently verifiable work packages; one issue may contain multiple implementation slices, and PRs remain optional. GitHub issue and PR mutations are user executed through PowerShell and GitHub CLI. Use heavier review for major features or high-impact changes to account data, security, automation, or releases. Never force-push, discard local work, or publish without explicit authorization.
 
-Prefer existing simple patterns. No unnecessary architecture, build systems, abstractions, broad audits, or process documentation. Preserve working behavior and changes previously approved. Do not change both desktop and PDA editions unless the requested behavior requires it, and assess the companion edition whenever relevant.
+Prefer existing simple patterns. Vanilla JavaScript remains the default; TypeScript and isolated build tooling are approved for Stock Market Monitor for analytical complexity and runtime portability. No unnecessary architecture, build systems, abstractions, broad audits, or process documentation. Preserve working behavior and changes previously approved. Do not change both desktop and PDA editions unless the requested behavior requires it, and assess the companion edition whenever relevant.
 
 Public scripts are intended for redistribution with verified rights. Public derivatives use distinct identities and their own approved publication and update sources; version numbering does not isolate updates. Follow the version rules in `AGENTS.md` and verify manager compatibility before relying on automatic distribution. Owner-authored code is all rights reserved by default. Preserve applicable third-party licenses, copyright notices, and attribution; do not remove or relicense third-party material without verified authority.
 

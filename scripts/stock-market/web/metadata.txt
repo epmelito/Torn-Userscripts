@@ -1,0 +1,8 @@
+// ==UserScript==
+// @name         Likidy's Stock Market Monitor
+// @namespace    https://github.com/epmelito/Torn-Userscripts
+// @version      0.0.0
+// @description  Development foundation for Likidy's Stock Market Monitor.
+// @match        https://www.torn.com/page.php?sid=stocks*
+// @grant        none
+// ==/UserScript==

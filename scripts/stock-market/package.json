@@ -1,0 +1,14 @@
+{
+  "name": "likidys-stock-market-monitor",
+  "version": "0.0.0",
+  "private": true,
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "node build.cjs",
+    "test": "node --test test.cjs"
+  },
+  "devDependencies": {
+    "esbuild": "0.27.7",
+    "typescript": "5.9.3"
+  }
+}
