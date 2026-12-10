@@ -5,7 +5,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "build": "node build.cjs",
-    "test": "node --test test.cjs"
+    "test": "node --test test.cjs adapter.test.cjs history-store.test.cjs runtime.test.cjs lifecycle.test.cjs runtime-failure.test.cjs"
   },
   "devDependencies": {
     "esbuild": "0.27.7",

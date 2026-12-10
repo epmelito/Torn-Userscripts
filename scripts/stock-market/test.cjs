@@ -44,7 +44,8 @@ test('built userscript preserves metadata and runs without exposed globals', () 
   assert.match(metadata, /@name\s+Likidy's Stock Market Monitor/);
   assert.match(metadata, /@version\s+0\.0\.0/);
   assert.match(metadata, /@match\s+https:\/\/www\.torn\.com\/page\.php\?sid=stocks\*/);
-  assert.match(metadata, /@grant\s+none/);
+  assert.match(metadata, /@grant\s+GM_xmlhttpRequest/);
+  assert.match(metadata, /@connect\s+tornsy\.com/);
   assert.doesNotMatch(source, /\b(?:require|module\.exports)\s*\(/);
   const context = vm.createContext({});
   vm.runInContext(source, context);

@@ -4,5 +4,6 @@
 // @version      0.0.0
 // @description  Development foundation for Likidy's Stock Market Monitor.
 // @match        https://www.torn.com/page.php?sid=stocks*
-// @grant        none
+// @grant        GM_xmlhttpRequest
+// @connect      tornsy.com
 // ==/UserScript==

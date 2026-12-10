@@ -2,4 +2,4 @@
 
 ## 0.0.0
 
-- Unreleased development foundation; no user-facing functionality yet.
+- Unreleased development screener with route-scoped public market acquisition and independent strategy views.

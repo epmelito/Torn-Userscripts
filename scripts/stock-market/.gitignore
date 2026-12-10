@@ -1,3 +1,5 @@
 ﻿node_modules/
 .build/
 web/*.user.js
+/perf-baseline-*.json.gz
+/perf-warm-*.json.gz

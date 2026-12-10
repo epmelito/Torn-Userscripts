@@ -1,3 +1,3 @@
-﻿# Likidy's Stock Market Monitor
+# Likidy's Stock Market Monitor
 
-Development foundation only. No monitoring or analysis is implemented.
+Development edition with a read-only market opportunity screener. Observed prices and strategy qualifications are informational.

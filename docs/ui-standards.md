@@ -57,3 +57,16 @@ Repository standards, approved user decisions and task scope prevail over extern
 - Responsive sizing, isolated styling and preservation of native layouts.
 - War interfaces prioritize native Torn integration and minimal clutter.
 - Gym Advisor intentionally retains its existing theme.
+
+## User-facing language and terminology
+
+- Use plain, natural, concise English and established Torn terminology where appropriate.
+- Use sentence case for headings, labels and controls, except proper names and established acronyms.
+- Give controls specific, action-oriented labels and use consistent terms for equivalent concepts.
+- Avoid unnecessary implementation identifiers, technical jargon, redundant wording and filler.
+- Clearly distinguish loading, refreshing, stale, unavailable, empty and error states; offer actionable recovery where possible.
+- Use progressive disclosure for supplementary explanations.
+- Distinguish observed, calculated, estimated and unavailable information accurately, with meaningful units and unambiguous timestamps.
+- Do not simplify wording in ways that compromise analytical accuracy.
+
+These repository language standards override conflicting external style preferences.
