@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Likidy's Gym Advisor (PDA)
 // @namespace    local.torn.gym.ratio.pda
-// @version      0.6.1
+// @version      0.6.2
 // @description  Gym training advisor with custom stat ratios, perk-adjusted gain estimates, train-count autofill and training protection.
 // @match        https://www.torn.com/gym.php*
 // @match        https://torn.com/gym.php*
@@ -399,6 +399,11 @@
   }
  
   function readHappiness() {
+    // The dedicated value displays either current alone or current / maximum.
+    const valueText = document.querySelector('#sidebarroot [class*="happy___"] [class*="barValue___"]')?.textContent;
+    const valueMatch = valueText?.trim().match(/^((?:\d+|\d{1,3}(?:,\d{3})+))(?:\s*\/\s*(?:\d+|\d{1,3}(?:,\d{3})+))?$/);
+    if (valueMatch) return parseNumber(valueMatch[1]);
+
     // Resource bars can live outside #gymroot, including in the mobile sidebar.
     const bars = document.querySelectorAll(
       '#barHappy, #sidebarroot [class*="happy"], #sidebar [class*="happy"], ' +
