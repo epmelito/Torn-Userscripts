@@ -1,5 +1,11 @@
 # Gym Advisor PDA changelog
 
+## 0.7.0
+
+- Notify when standard gym memberships become available for purchase, including their price when available.
+- Correct gym membership discovery and ownership handling, exclude unavailable gyms from recommendations, and correct the Balboas Gym and Frontline Fitness catalogue IDs.
+- Release verification: a genuine live unlock and the native `seen___` state remain unverified; the user explicitly accepted these outstanding checks.
+
 ## 0.6.2
 
 - Fixed happiness detection in narrow responsive layouts where Torn displays only the current happiness value.

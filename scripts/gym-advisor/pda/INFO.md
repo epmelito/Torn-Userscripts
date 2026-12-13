@@ -9,6 +9,7 @@ Set target percentages for Strength, Defense, Speed, and Dexterity. Gym Advisor 
 - **Custom stat ratios:** Select the stats to train and configure your preferred percentages.
 - **Automatic train suggestions:** Calculates and fills recommended train counts directly into Torn's gym interface.
 - **Best gym recommendations:** Identifies efficient gyms for each stat based on observed unlock information.
+- **Membership notifications:** Shows when a standard gym membership is available for purchase, with its price when available.
 - **Training protection:** Prevents training excluded stats or training in a less efficient gym when a better unlocked gym is identified.
 - **Estimated stat gains:** Previews expected gains and updates estimates when train counts change.
 - **Live happiness support:** Uses current happiness for training estimates, including during happy jumps. If unavailable, uses an explicitly labeled 5,025 happiness estimate.

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Likidy's Gym Advisor (PDA)
 // @namespace    local.torn.gym.ratio.pda
-// @version      0.6.2
+// @version      0.7.0
 // @description  Gym training advisor with custom stat ratios, perk-adjusted gain estimates, train-count autofill and training protection.
 // @match        https://www.torn.com/gym.php*
 // @match        https://torn.com/gym.php*
@@ -20,7 +20,6 @@
   const ALL_STATS = ['strength', 'defense', 'speed', 'dexterity'];
   const DEFAULT_TARGET = { strength: 30, defense: 0, speed: 30, dexterity: 40 };
   const TARGET_KEY = 'likidy-gym-targets-v1';
-  const UNLOCK_KEY = 'likidy-gym-unlocked-v1';
   const ADVISOR_UNLOCK_KEY = 'likidy-gym-allow-any-training-v1';
   const PANEL_ID = 'torn-ratio-advisor';
   const API_KEY_KEY = 'likidy-gym-advisor-api-key-v1';
@@ -56,8 +55,8 @@
     ['Last Round', 10, 6.8, 6.6, 7, 6.6],
     ['The Edge', 10, 6.8, 7, 7, 6.8],
     ["George's", 10, 7.3, 7.3, 7.3, 7.3],
-    ['Frontline Fitness', 25, 7.5, 7.5, 0, 0],
     ['Balboas Gym', 25, 0, 0, 7.5, 7.5],
+    ['Frontline Fitness', 25, 7.5, 7.5, 0, 0],
     ['Gym 3000', 50, 8, 0, 0, 0],
     ['Mr. Isoyamas', 50, 0, 0, 8, 0],
     ['Total Rebound', 50, 0, 8, 0, 0],
@@ -187,38 +186,117 @@
     return best;
   }
  
-  // Only standard gyms 1-24 are sequential. Specialist gyms require explicit evidence.
+  // Legacy numeric ownership caches used an incorrect specialist catalogue and are ignored.
+  const MEMBERSHIP_KEY = 'likidy-gym-membership-alerts-v2';
+  const OWNED_STANDARD_KEY = 'likidy-gym-owned-standard-v1';
+  const PRICE_PATTERN = /^\$(?:\d+|\d{1,3}(?:,\d{3})+)$/;
   function scanUnlocked(current) {
-    if (!current) return { verified: false, gyms: new Set() };
-    let fromPage = new Set();
-    let sawLocked = false;
+    const readings = new Map();
     const root = document.querySelector('#gymroot');
-    if (root) for (const element of root.querySelectorAll('[class*="gym-"]')) {
-      const id = Number((element.className?.toString() || '').match(/(?:^|\s)gym-(\d+)(?:\s|$)/)?.[1]);
-      if (!GYM_BY_ID.has(id)) continue;
-      const classes = [...(element.parentElement?.classList || [])];
-      if (classes.some(c => /^locked/i.test(c))) { sawLocked = true; continue; }
-      if (classes.some(c => /^(available|active|purchased)/i.test(c))) fromPage.add(id);
+    if (root) for (const button of root.querySelectorAll('button[class*="gymButton___"]')) {
+      const ids = new Set();
+      for (const icon of button.querySelectorAll('[class*="gym-"]')) {
+        for (const token of (icon.className?.toString() || '').split(/\s+/)) {
+          const match = token.match(/^gym-(\d+)(?:___[\w-]+)?$/);
+          if (match && GYM_BY_ID.has(Number(match[1]))) ids.add(Number(match[1]));
+        }
+      }
+      if (ids.size !== 1) {
+        for (const id of ids) readings.set(id, { state: 'unknown', price: null });
+        continue;
+      }
+      const id = [...ids][0];
+      // Unknown generated native modifiers are ambiguous. Plain and known third-party
+      // classes are not evidence of a native membership state.
+      const modifiers = [...button.classList].filter(c => /^[a-zA-Z][\w-]*___[\w-]+$/.test(c) &&
+        !/^(?:gymButton___|tt-|tga-)/i.test(c)).map(c => c.split('___')[0]);
+      const states = { active: 'purchased', inProgress: 'unlocking', locked: 'locked', new: 'purchasable', seen: 'purchasable' };
+      const state = modifiers.length === 0 ? (id <= 24 ? 'purchased' : 'unknown') :
+        modifiers.length === 1 ? (states[modifiers[0]] || 'unknown') : 'unknown';
+      const token = button.getAttribute('aria-label')?.match(/\bMembership cost\s*-\s*(.+?)(?:\.\s+Energy usage\b|\.\s*$|$)/i)?.[1]?.trim();
+      const price = token && PRICE_PATTERN.test(token) ? token : null;
+      const previous = readings.get(id);
+      readings.set(id, previous && (previous.state !== state || previous.price !== price)
+        ? { state: 'unknown', price: null } : { state, price });
     }
-    // Active gym proves earlier standard gyms were already purchased.
-    let known = new Set();
-    if (current.id <= 24) for (let i = 1; i <= current.id; i++) known.add(i);
-    if (fromPage.has(current.id) && (fromPage.size >= 2 || sawLocked)) {
-      for (const id of fromPage) known.add(id);
-    } else {
-      // Only reuse already observed gyms. Never infer that a future gym is unlocked.
-      try {
-        const saved = JSON.parse(localStorage.getItem(UNLOCK_KEY));
-        if (Array.isArray(saved)) for (const id of saved) if (GYM_BY_ID.has(id)) known.add(id);
-      } catch (_) { /* No prior observations. */ }
+    let alerts = {};
+    try {
+      const saved = JSON.parse(localStorage.getItem(MEMBERSHIP_KEY));
+      if (saved && typeof saved === 'object' && !Array.isArray(saved)) {
+        for (const [id, price] of Object.entries(saved)) {
+          if (/^(?:[1-9]|1\d|2[0-4])$/.test(id) && (price === null || typeof price === 'string' && PRICE_PATTERN.test(price))) alerts[id] = price;
+        }
+      }
+    } catch (_) { /* No valid saved alerts. */ }
+    const before = JSON.stringify(alerts);
+    if (current) for (const id of Object.keys(alerts).map(Number)) {
+      if (!readings.has(id) && (id === current.id || current.id <= 24 && id < current.id)) delete alerts[id];
     }
-    known.add(current.id);
-    if (known.size && current.id <= 24) {
-      try { localStorage.setItem(UNLOCK_KEY, JSON.stringify([...known])); } catch (_) {}
+    for (const [id, reading] of readings) {
+      if (id > 24) continue;
+      if (reading.state === 'purchasable') alerts[id] = reading.price;
+      else if (reading.state !== 'unknown') delete alerts[id];
     }
-    return { verified: current.id <= 24 || fromPage.has(current.id), gyms: known };
+    if (JSON.stringify(alerts) !== before) {
+      try { localStorage.setItem(MEMBERSHIP_KEY, JSON.stringify(alerts)); } catch (_) {}
+    }
+    let cached = [];
+    try {
+      const saved = JSON.parse(localStorage.getItem(OWNED_STANDARD_KEY));
+      if (Array.isArray(saved)) cached = [...new Set(saved.filter(id => Number.isInteger(id) && id >= 1 && id <= 24))].sort((a, b) => a - b);
+    } catch (_) { /* No prior standard ownership. */ }
+    const owned = new Set(cached);
+    if (current && current.id <= 24) for (let id = 1; id <= current.id; id++) owned.add(id);
+    for (const [id, reading] of readings) {
+      if (id > 24) continue;
+      if (reading.state === 'purchased') owned.add(id);
+      else if (reading.state !== 'unknown' || !cached.includes(id)) owned.delete(id);
+    }
+    // Alerts are explicit evidence that an absent membership was not purchased.
+    for (const id of Object.keys(alerts).map(Number)) owned.delete(id);
+    const nextOwned = [...owned].sort((a, b) => a - b);
+    if (JSON.stringify(nextOwned) !== JSON.stringify(cached)) {
+      try { localStorage.setItem(OWNED_STANDARD_KEY, JSON.stringify(nextOwned)); } catch (_) {}
+    }
+    const known = new Set(owned);
+    if (current) known.add(current.id);
+    for (const [id, reading] of readings) {
+      if (reading.state === 'purchased') known.add(id);
+      else known.delete(id);
+    }
+    const currentConflict = !!current && readings.has(current.id) && readings.get(current.id).state !== 'purchased';
+    const verified = !!current && !currentConflict &&
+      (current.id <= 24 || readings.get(current.id)?.state === 'purchased');
+    return { verified, currentConflict, gyms: known, alerts };
   }
- 
+
+  function renderMembershipAlerts(panel, alerts) {
+    const list = panel?.parentElement?.querySelector('ul[class*="properties_"]');
+    if (!list) return;
+    let notice = document.getElementById('tga-membership-alert');
+    const entries = Object.entries(alerts);
+    if (!entries.length) { notice?.remove(); return; }
+    const signature = JSON.stringify(entries);
+    if (!notice) {
+      notice = document.createElement('section');
+      notice.id = 'tga-membership-alert';
+      notice.setAttribute('aria-label', 'New gym memberships');
+    }
+    if (notice.dataset.signature !== signature) {
+      notice.replaceChildren();
+      const title = document.createElement('strong');
+      title.textContent = entries.length === 1 ? 'New gym unlocked!' : 'New gyms unlocked!';
+      notice.appendChild(title);
+      for (const [id, price] of entries) {
+        const row = document.createElement('div');
+        row.textContent = GYM_BY_ID.get(Number(id)).name + (price ? ` - Membership: ${price}` : '');
+        notice.appendChild(row);
+      }
+      notice.dataset.signature = signature;
+    }
+    if (notice.nextElementSibling !== list) list.insertAdjacentElement('beforebegin', notice);
+  }
+
   // Train recommendations can span gyms, so the ratio stays balanced without bad-gym trains.
   function planTrains(stats, happy, energy, gymByStat, factors = ZERO_PERKS, completed = new Set()) {
     const keys = selected();
@@ -797,17 +875,17 @@
       } else if (buttonsDisabledByAdvisor.has(button) || button.dataset.tgaOwned === '1') {
         const owned = buttonsDisabledByAdvisor.get(button);
         const wasDisabled = owned ? owned.wasDisabled : button.dataset.tgaWasDisabled === '1';
-        buttonsDisabledByAdvisor.delete(button);
-        delete button.dataset.tgaOwned;
-        delete button.dataset.tgaWasDisabled;
         const ttLocked = tile.classList.contains('tt-gym-locked') ||
           tile.querySelector('.tt-stat-checkbox')?.checked === true;
         const nativeLocked = [...tile.classList].some(name => /^locked___/.test(name));
         const canTrain = page.gym && page.gym.dots[key] > 0 &&
           Number.isFinite(page.energy) && page.energy >= page.gym.energy;
         // Restore only buttons that were enabled before *we* disabled them.
-        if (!wasDisabled && !ttLocked && !nativeLocked && canTrain && button.disabled) {
-          button.disabled = false;
+        if (wasDisabled || !ttLocked && !nativeLocked && canTrain) {
+          if (!wasDisabled && button.disabled) button.disabled = false;
+          buttonsDisabledByAdvisor.delete(button);
+          delete button.dataset.tgaOwned;
+          delete button.dataset.tgaWasDisabled;
         }
       }
     }
@@ -838,7 +916,7 @@
   document.addEventListener('click', guardTrainEvent, true);
   document.addEventListener('touchstart', guardTrainEvent, { capture: true, passive: false });
  
-  function paint(panel, data, best, verified) {
+  function paint(panel, data, best, verified, currentConflict) {
     const { stats, energy, happy, gym } = data;
     const keys = selected();
     panel.querySelector('.tga-meta').innerHTML = `${gym ? `${gym.name} · ${gym.energy} E/train` : 'Gym not recognized'} · <b>${Number.isFinite(energy) ? energy : '?'} E available</b>`;
@@ -865,7 +943,7 @@
       return `<div class="tga-stat"><div>${k[0].toUpperCase() + k.slice(1)}</div>
         <strong>${pct.toFixed(2)}%</strong><div class="tga-track"><div style="background:${COLORS[k]};width:${Math.min(100, pct / target[k] * 100)}%"></div></div></div>`;
     }).join('');
-    if (!gym) {
+    if (!gym || currentConflict) {
       alloc.textContent = 'Training recommendation unavailable.';
       updateNativeCounts(data, null, null);
       return;
@@ -896,18 +974,19 @@
     const data = readCurrentPage();
     trackTrainingCompletion(data);
     const scan = scanUnlocked(data.gym);
+    renderMembershipAlerts(panel, scan.alerts);
     const best = scan.verified ? bestGyms(scan.gyms) : {};
     const signature = JSON.stringify({ data, target,
       perkFactors: perks?.factors ?? null, perkError,
       completed: [...completedThisBatch].sort(), allowAnyTraining,
-      unlocked: scan.verified ? [...scan.gyms].sort((a,b) => a-b) : null });
+      unlocked: scan.verified ? [...scan.gyms].sort((a,b) => a-b) : null, currentConflict: scan.currentConflict });
     protectTrainControls(data, best, scan.verified);
     if (signature === previousSignature && panel.querySelector('.tga-targets').textContent) {
       updateNativeCounts(data, lastNativePlan, lastNativePicks);
       return;
     }
     previousSignature = signature;
-    paint(panel, data, best, scan.verified);
+    paint(panel, data, best, scan.verified, scan.currentConflict);
   }
  
   function scheduleRefresh() {
@@ -917,6 +996,9 @@
  
   const style = document.createElement('style');
   style.textContent = `
+    #tga-membership-alert{box-sizing:border-box;background:#292217;color:#ffe4a3;border:1px solid #aa7927;
+      border-radius:5px;padding:8px 12px;margin:7px 0;font:13px/1.4 Arial,sans-serif;overflow-wrap:anywhere}
+    #tga-membership-alert strong{display:block;color:#ffca66}
     #${PANEL_ID}{box-sizing:border-box;background:#202224;color:#ececec;border:1px solid #3a3d40;
       border-radius:5px;padding:9px 12px;margin:7px 0;font:13px/1.4 Arial,sans-serif}
     #${PANEL_ID} *{box-sizing:border-box}
@@ -977,13 +1059,28 @@
   setInterval(() => {
     if (!document.hidden && /^[a-z0-9]{16}$/i.test(activeKey())) loadPerks();
   }, PERK_REFRESH_MS);
-  new MutationObserver(records => {
+  let observedGymRoot;
+  const observer = new MutationObserver(records => {
     if (records.some(record => {
       const node = record.target.nodeType === 1 ? record.target : record.target.parentElement;
-      return !node?.closest?.(`#${PANEL_ID}`);
+      if (node?.closest?.(`#${PANEL_ID}, #tga-membership-alert`)) return false;
+      if (record.type === 'attributes' && record.attributeName === 'class')
+        return !!node?.matches?.('button[class*="gymButton___"]');
+      return true;
     })) scheduleRefresh();
-  }).observe(document.body, { childList: true, characterData: true, subtree: true,
-    attributes: true, attributeFilter: ['aria-valuenow', 'aria-valuemax', 'aria-valuetext', 'aria-label', 'title'] });
+    observeGymRoot();
+  });
+  function observeGymRoot() {
+    const root = document.querySelector('#gymroot');
+    if (root === observedGymRoot) return;
+    observedGymRoot = root;
+    observer.disconnect();
+    const options = { childList: true, characterData: true, subtree: true, attributes: true,
+      attributeFilter: ['aria-valuenow', 'aria-valuemax', 'aria-valuetext', 'aria-label', 'title'] };
+    observer.observe(document.body, options);
+    if (root) observer.observe(root, { ...options, attributeFilter: [...options.attributeFilter, 'class'] });
+  }
+  observeGymRoot();
   document.addEventListener('visibilitychange', scheduleRefresh);
   window.addEventListener('pageshow', scheduleRefresh);
 })();

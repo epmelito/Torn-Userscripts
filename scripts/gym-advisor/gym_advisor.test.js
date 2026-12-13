@@ -6,7 +6,7 @@ const vm = require('node:vm');
 
 // Small UI fixtures: run the real reader, renderer and autofill without a DOM dependency.
 function loadAdvisor(edition) {
-  const fixture = { energy: 100, happyText: 'Happy: 5,025 / 5,025', valueText: null, bars: [], writes: [] };
+  const fixture = { energy: 100, happyText: 'Happy: 5,025 / 5,025', valueText: null, bars: [], writes: [], gymButtons: [] };
   class Input {
     constructor(key) { this.key = key; this.type = 'number'; this._value = '0'; }
     get value() { return this._value; }
@@ -20,10 +20,14 @@ function loadAdvisor(edition) {
   const listeners = new Map();
   const tiles = Object.fromEntries(['strength', 'defense', 'speed', 'dexterity'].map((key, i) => {
     const input = new Input(key);
+    const button = { textContent: 'Train', disabled: false, dataset: {} };
+    const classes = new Set();
     return [key, {
-      input, value: [300, 100, 300, 400][i], className: `${key}___fixture`,
-      classList: { toggle() {} }, attributes: new Map(),
+      input, button, value: [300, 100, 300, 400][i], className: `${key}___fixture`,
+      classList: { toggle(name, on) { if (on) classes.add(name); else classes.delete(name); },
+        contains: name => classes.has(name), [Symbol.iterator]: () => classes[Symbol.iterator]() }, attributes: new Map(),
       querySelector(selector) {
+        if (selector === 'button.torn-btn') return button;
         return selector.includes('propertyValue') ? { textContent: this.value === null ? '' : String(this.value) } : null;
       },
       querySelectorAll: selector => selector === 'input' ? [input] : [],
@@ -44,7 +48,7 @@ function loadAdvisor(edition) {
     get innerText() {
       return `Welcome to George's!\nYou have ${fixture.energy ?? '?'} / 150 energy available`;
     },
-    querySelectorAll: () => []
+    querySelectorAll: () => fixture.gymButtons
   };
   const document = {
     hidden: false, activeElement: null,
@@ -162,6 +166,37 @@ for (const edition of ['web', 'pda']) {
     advisor.refresh();
     assert.equal(advisor.nativeData.happyEstimated, false);
     assert.doesNotMatch(panel.querySelector('.tga-meta').textContent, /Happy|estimating/);
+  });
+
+  test(`${edition}: conflicting membership and incomplete energy retain button ownership until safe recovery`, () => {
+    const { fixture, advisor, tiles } = loadAdvisor(edition);
+    const membership = (id, state) => ({
+      classList: ['gymButton___abc', `${state}___xyz`],
+      querySelectorAll: () => [{ className: `gym-${id}___abc` }],
+      getAttribute: () => ''
+    });
+    fixture.gymButtons = [membership(24, 'active'), membership(32, 'active')];
+    advisor.refresh();
+    assert.equal(tiles.strength.button.disabled, true);
+    fixture.gymButtons = [membership(24, 'new')];
+    fixture.energy = null;
+    advisor.refresh();
+    assert.equal(tiles.strength.button.disabled, true);
+    fixture.energy = 100;
+    tiles.strength.classList.toggle('tt-gym-locked', true);
+    advisor.refresh();
+    assert.equal(advisor.nativePlan, null);
+    assert.equal(tiles.strength.button.disabled, true);
+    fixture.gymButtons = [membership(24, 'active')];
+    advisor.refresh();
+    assert.equal(tiles.strength.button.disabled, true);
+    tiles.strength.classList.toggle('tt-gym-locked', false);
+    tiles.strength.classList.toggle('locked___native', true);
+    advisor.refresh();
+    assert.equal(tiles.strength.button.disabled, true);
+    tiles.strength.classList.toggle('locked___native', false);
+    advisor.refresh();
+    assert.equal(tiles.strength.button.disabled, false);
   });
 
   test(`${edition}: happiness changes recalculate plans and gain previews`, () => {
