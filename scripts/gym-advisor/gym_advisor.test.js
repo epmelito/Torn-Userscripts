@@ -5,7 +5,7 @@ const { test } = require('node:test');
 const vm = require('node:vm');
 
 // Small UI fixtures: run the real reader, renderer and autofill without a DOM dependency.
-function loadAdvisor(edition) {
+function loadAdvisor(edition, saved = {}) {
   const fixture = { energy: 100, happyText: 'Happy: 5,025 / 5,025', valueText: null, bars: [], writes: [], gymButtons: [] };
   class Input {
     constructor(key) { this.key = key; this.type = 'number'; this._value = '0'; }
@@ -27,7 +27,7 @@ function loadAdvisor(edition) {
       classList: { toggle(name, on) { if (on) classes.add(name); else classes.delete(name); },
         contains: name => classes.has(name), [Symbol.iterator]: () => classes[Symbol.iterator]() }, attributes: new Map(),
       querySelector(selector) {
-        if (selector === 'button.torn-btn') return button;
+        if (selector === 'button.torn-btn') return this.button;
         return selector.includes('propertyValue') ? { textContent: this.value === null ? '' : String(this.value) } : null;
       },
       querySelectorAll: selector => selector === 'input' ? [input] : [],
@@ -68,13 +68,17 @@ function loadAdvisor(edition) {
   // Expose closure state only in this VM; stop before mounting styles, observers or timers.
   const hooks = `globalThis.advisor = {
     readCurrentPage, refresh, trackTrainingCompletion, updateNativeCounts, pageContext,
+    renderMembershipAlerts, renderWarStackingNotice,
     completedThisBatch, pendingTraining, manualEdits, autoAttempts,
+    get stacking() { return warStacking; },
+    set stacking(value) { warStacking = value; previousSignature = ''; },
+    set override(value) { allowAnyTraining = value; previousSignature = ''; },
     get nativeData() { return lastNativeData; },
     get nativePlan() { return lastNativePlan; },
     get nativePicks() { return lastNativePicks; }
   }; return;`;
   const context = { document, window: {}, module: { exports: {} },
-    localStorage: { getItem: () => null }, HTMLInputElement: Input,
+    localStorage: { getItem: key => saved[key] ?? null }, HTMLInputElement: Input,
     Event: class { constructor(type) { this.type = type; } } };
   vm.runInNewContext(source.replace("  const style = document.createElement('style');", hooks), context);
   return { fixture, advisor: context.advisor, panel, tiles, document, listeners };
@@ -197,6 +201,66 @@ for (const edition of ['web', 'pda']) {
     tiles.strength.classList.toggle('locked___native', false);
     advisor.refresh();
     assert.equal(tiles.strength.button.disabled, false);
+  });
+
+  test(`${edition}: stacking blocks controls, survives replacement, and restores recommendations`, () => {
+    const { fixture, advisor, tiles, listeners } = loadAdvisor(edition);
+    assert.equal(advisor.stacking, false);
+    advisor.override = true;
+    tiles.defense.button.disabled = true;
+    tiles.speed.classList.toggle('tt-gym-locked', true);
+    advisor.refresh();
+    assert.ok(advisor.nativePlan);
+    advisor.stacking = true;
+    const writes = fixture.writes.length;
+    advisor.refresh();
+    assert.ok(Object.values(tiles).every(tile => tile.button.disabled));
+    assert.equal(advisor.nativePlan, null);
+    assert.equal(fixture.writes.length, writes);
+    assert.ok(Object.values(tiles).every(tile => !tile.attributes.has('data-tga-gain')));
+    const replacement = { textContent: 'Train', value: '', tagName: 'BUTTON', disabled: false, dataset: {},
+      closest: () => tiles.strength };
+    tiles.strength.button = replacement;
+    // Model a new native button before the observer's scheduled refresh.
+    let prevented = false;
+    const event = { type: edition === 'pda' ? 'touchstart' : 'click',
+      target: { closest: () => replacement }, preventDefault() { prevented = true; }, stopImmediatePropagation() {} };
+    listeners.get(event.type)(event);
+    assert.equal(prevented, true);
+    advisor.stacking = false;
+    advisor.refresh();
+    assert.equal(tiles.defense.button.disabled, true);
+    assert.equal(tiles.speed.button.disabled, true);
+    assert.ok(advisor.nativePlan);
+    assert.equal(loadAdvisor(edition, { 'likidy-gym-war-stacking-v1': 'true' }).advisor.stacking, true);
+  });
+
+  test(`${edition}: stacking and membership notices coexist and stacking notice is removed`, () => {
+    const { advisor, panel, document } = loadAdvisor(edition);
+    const order = [];
+    function element(tag) {
+      return { tag, id: '', dataset: {}, children: [], textContent: '',
+        setAttribute() {}, appendChild(child) { this.children.push(child); },
+        replaceChildren() { this.children = []; },
+        remove() { const i = order.indexOf(this); if (i >= 0) order.splice(i, 1); },
+        get nextElementSibling() { const i = order.indexOf(this); return i < 0 ? null : order[i + 1] ?? null; },
+        insertAdjacentElement(_where, child) { child.remove(); order.splice(order.indexOf(this), 0, child); }
+      };
+    }
+    const list = element('ul');
+    order.push(list);
+    panel.parentElement = { querySelector: () => list };
+    document.createElement = element;
+    document.getElementById = id => order.find(node => node.id === id) ?? null;
+    advisor.stacking = true;
+    advisor.renderMembershipAlerts(panel, { 15: '$3,000,000' });
+    advisor.renderWarStackingNotice(panel);
+    advisor.renderMembershipAlerts(panel, { 15: '$3,000,000' });
+    advisor.renderWarStackingNotice(panel);
+    assert.deepEqual(order.map(node => node.id), ['tga-war-stacking-alert', 'tga-membership-alert', '']);
+    advisor.stacking = false;
+    advisor.renderWarStackingNotice(panel);
+    assert.deepEqual(order.map(node => node.id), ['tga-membership-alert', '']);
   });
 
   test(`${edition}: happiness changes recalculate plans and gain previews`, () => {

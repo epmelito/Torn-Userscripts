@@ -21,6 +21,7 @@
   const DEFAULT_TARGET = { strength: 30, defense: 0, speed: 30, dexterity: 40 };
   const TARGET_KEY = 'likidy-gym-targets-v1';
   const ADVISOR_UNLOCK_KEY = 'likidy-gym-allow-any-training-v1';
+  const WAR_STACKING_KEY = 'likidy-gym-war-stacking-v1';
   const PANEL_ID = 'torn-ratio-advisor';
   const API_KEY_KEY = 'likidy-gym-advisor-api-key-v1';
   const PDA_KEY = '###PDA-APIKEY###';
@@ -90,6 +91,8 @@
   let target = loadTarget();
   let allowAnyTraining = false;
   try { allowAnyTraining = localStorage.getItem(ADVISOR_UNLOCK_KEY) === 'true'; } catch (_) {}
+  let warStacking = false;
+  try { warStacking = localStorage.getItem(WAR_STACKING_KEY) === 'true'; } catch (_) {}
   const selected = () => ALL_STATS.filter(k => target[k] > 0);
  
   function parseNumber(text) {
@@ -295,6 +298,22 @@
       notice.dataset.signature = signature;
     }
     if (notice.nextElementSibling !== list) list.insertAdjacentElement('beforebegin', notice);
+  }
+
+  function renderWarStackingNotice(panel) {
+    const list = panel?.parentElement?.querySelector('ul[class*="properties_"]');
+    if (!list) return;
+    let notice = document.getElementById('tga-war-stacking-alert');
+    if (!warStacking) { notice?.remove(); return; }
+    if (!notice) {
+      notice = document.createElement('section');
+      notice.id = 'tga-war-stacking-alert';
+      const title = document.createElement('strong');
+      title.textContent = 'War stacking mode active';
+      notice.appendChild(title);
+    }
+    const next = document.getElementById('tga-membership-alert') || list;
+    if (notice.nextElementSibling !== next) next.insertAdjacentElement('beforebegin', notice);
   }
 
   // Train recommendations can span gyms, so the ratio stays balanced without bad-gym trains.
@@ -571,6 +590,8 @@
       <label class="tga-override"><input type="checkbox" class="tga-allow-any" ${allowAnyTraining ? 'checked' : ''}>
         Unlock all stats / gyms</label>
       <small class="tga-override-note">Applies immediately. Allows manual training in any owned gym; only Advisor restrictions are lifted. Torn and TornTools restrictions remain.</small>
+      <label class="tga-override"><input type="checkbox" class="tga-war-stacking" ${warStacking ? 'checked' : ''}>
+        War stacking mode</label>
       <div class="tga-key-row"><label>Torn API key for perk estimates<br><input type="password" class="tga-api-key" autocomplete="off" placeholder="16-character key" value=""></label>
       <button type="button" class="tga-perks-refresh">Load perks</button><button type="button" class="tga-key-clear">Clear key</button></div>
       <div class="tga-actions"><button type="button" class="tga-save">Save</button><span role="status" class="tga-error"></span></div>`;
@@ -585,6 +606,12 @@
       allowAnyTraining = event.target.checked;
       if (!allowAnyTraining) manualEdits.clear();
       try { localStorage.setItem(ADVISOR_UNLOCK_KEY, String(allowAnyTraining)); } catch (_) {}
+      previousSignature = '';
+      refresh();
+    });
+    form.querySelector('.tga-war-stacking').addEventListener('change', event => {
+      warStacking = event.target.checked;
+      try { localStorage.setItem(WAR_STACKING_KEY, String(warStacking)); } catch (_) {}
       previousSignature = '';
       refresh();
     });
@@ -738,6 +765,7 @@
   function updateGainLabel(key, page) {
     const tile = statTile(key);
     if (!tile) return;
+    if (warStacking) { tile.removeAttribute('data-tga-gain'); return; }
     const input = findNativeCount(tile);
     const count = nativeCountValue(input);
     const gain = count === null ? null : previewGain(
@@ -757,7 +785,7 @@
   }
 
   function updateNativeCounts(page, plan, picks) {
-    if (!hasTrainingData(page)) {
+    if (warStacking || !hasTrainingData(page)) {
       lastNativeData = lastNativePlan = lastNativePicks = null;
       autoAttempts.clear();
       nativeCounts = new WeakMap();
@@ -855,7 +883,7 @@
       const excluded = target[key] === 0;
       const betterElsewhere = canVerify && page.gym && best[key] &&
         best[key].dots[key] > page.gym.dots[key] + 0.00001;
-      const block = !allowAnyTraining && !!(excluded || betterElsewhere);
+      const block = warStacking || (!allowAnyTraining && !!(excluded || betterElsewhere));
       tile.classList.toggle('tga-blocked', block);
       if (block) restricted.add(key);
  
@@ -902,7 +930,7 @@
     if (!key) return;
     const label = (control.textContent || control.value || '').trim();
     if (!/^train$/i.test(label)) return;
-    if (restricted.has(key)) {
+    if (warStacking || restricted.has(key)) {
       event.preventDefault();
       event.stopImmediatePropagation();
       return;
@@ -943,6 +971,11 @@
       return `<div class="tga-stat"><div>${k[0].toUpperCase() + k.slice(1)}</div>
         <strong>${pct.toFixed(2)}%</strong><div class="tga-track"><div style="background:${COLORS[k]};width:${Math.min(100, pct / target[k] * 100)}%"></div></div></div>`;
     }).join('');
+    if (warStacking) {
+      alloc.textContent = '';
+      updateNativeCounts(data, null, null);
+      return;
+    }
     if (!gym || currentConflict) {
       alloc.textContent = 'Training recommendation unavailable.';
       updateNativeCounts(data, null, null);
@@ -975,10 +1008,11 @@
     trackTrainingCompletion(data);
     const scan = scanUnlocked(data.gym);
     renderMembershipAlerts(panel, scan.alerts);
+    renderWarStackingNotice(panel);
     const best = scan.verified ? bestGyms(scan.gyms) : {};
     const signature = JSON.stringify({ data, target,
       perkFactors: perks?.factors ?? null, perkError,
-      completed: [...completedThisBatch].sort(), allowAnyTraining,
+      completed: [...completedThisBatch].sort(), allowAnyTraining, warStacking,
       unlocked: scan.verified ? [...scan.gyms].sort((a,b) => a-b) : null, currentConflict: scan.currentConflict });
     protectTrainControls(data, best, scan.verified);
     if (signature === previousSignature && panel.querySelector('.tga-targets').textContent) {
@@ -996,9 +1030,9 @@
  
   const style = document.createElement('style');
   style.textContent = `
-    #tga-membership-alert{box-sizing:border-box;background:#292217;color:#ffe4a3;border:1px solid #aa7927;
+    #tga-membership-alert,#tga-war-stacking-alert{box-sizing:border-box;background:#292217;color:#ffe4a3;border:1px solid #aa7927;
       border-radius:5px;padding:8px 12px;margin:7px 0;font:13px/1.4 Arial,sans-serif;overflow-wrap:anywhere}
-    #tga-membership-alert strong{display:block;color:#ffca66}
+    #tga-membership-alert strong,#tga-war-stacking-alert strong{display:block;color:#ffca66}
     #${PANEL_ID}{box-sizing:border-box;background:#202224;color:#ececec;border:1px solid #3a3d40;
       border-radius:5px;padding:9px 12px;margin:7px 0;font:13px/1.4 Arial,sans-serif}
     #${PANEL_ID} *{box-sizing:border-box}
@@ -1063,7 +1097,7 @@
   const observer = new MutationObserver(records => {
     if (records.some(record => {
       const node = record.target.nodeType === 1 ? record.target : record.target.parentElement;
-      if (node?.closest?.(`#${PANEL_ID}, #tga-membership-alert`)) return false;
+      if (node?.closest?.(`#${PANEL_ID}, #tga-membership-alert, #tga-war-stacking-alert`)) return false;
       if (record.type === 'attributes' && record.attributeName === 'class')
         return !!node?.matches?.('button[class*="gymButton___"]');
       return true;
