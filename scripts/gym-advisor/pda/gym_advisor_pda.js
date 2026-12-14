@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Likidy's Gym Advisor (PDA)
 // @namespace    local.torn.gym.ratio.pda
-// @version      0.8.0
+// @version      0.8.1
 // @description  Gym training advisor with stat ratios, gain estimates, membership alerts, train-count autofill and war stacking protection.
 // @match        https://www.torn.com/gym.php*
 // @match        https://torn.com/gym.php*
@@ -1080,7 +1080,7 @@
     #${PANEL_ID} .tga-alloc small{font-size:11px;color:#a9b2bd}
     /* CSS-generated previews avoid replacing any React-managed gym children. */
     #gymroot li[data-tga-gain]{position:relative;padding-bottom:23px!important}
-    #gymroot li[data-tga-gain]::after{
+    #gymroot li[data-tga-gain]:not(.tt-gym-locked):not(.tga-blocked)::after{
       content:attr(data-tga-gain);position:absolute;left:9px;right:9px;bottom:4px;
       color:#b2dfba;font:11px/1.3 Arial,sans-serif;text-align:center;pointer-events:none;
       white-space:nowrap;overflow:hidden;text-overflow:ellipsis

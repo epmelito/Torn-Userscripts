@@ -94,6 +94,12 @@ function resourceBar(text, attributes = {}) {
 }
 
 for (const edition of ['web', 'pda']) {
+  test(`${edition}: gain preview styling excludes both restricted tile classes`, () => {
+    const source = readFileSync(join(__dirname, edition, `gym_advisor_${edition}.js`), 'utf8');
+    const selector = source.match(/([^\n{}]+)::after\s*\{\s*content:attr\(data-tga-gain\)/)?.[1].trim();
+    assert.equal(selector, '#gymroot li[data-tga-gain]:not(.tt-gym-locked):not(.tga-blocked)');
+  });
+
   test(`${edition}: dedicated responsive value takes precedence and rejects malformed content`, () => {
     const { fixture, advisor } = loadAdvisor(edition);
     fixture.happyText = 'Happy: 4,000 / 5,025';

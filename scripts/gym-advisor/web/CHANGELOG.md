@@ -1,5 +1,10 @@
 # Gym Advisor Web changelog
 
+## 0.8.1
+
+- Fix overlapping gain previews on locked stat tiles.
+- Hide gain previews while a stat is restricted by Gym Advisor or locked by TornTools.
+
 ## 0.8.0
 
 - Includes the standard gym membership notifications and membership discovery corrections documented in 0.7.0.
