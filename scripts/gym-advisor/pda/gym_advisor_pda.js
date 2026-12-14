@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Likidy's Gym Advisor (PDA)
 // @namespace    local.torn.gym.ratio.pda
-// @version      0.7.0
-// @description  Gym training advisor with custom stat ratios, perk-adjusted gain estimates, train-count autofill and training protection.
+// @version      0.8.0
+// @description  Gym training advisor with stat ratios, gain estimates, membership alerts, train-count autofill and war stacking protection.
 // @match        https://www.torn.com/gym.php*
 // @match        https://torn.com/gym.php*
 // @match        https://www.torn.com/loader.php?sid=gym*

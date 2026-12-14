@@ -1,5 +1,13 @@
 # Gym Advisor Web changelog
 
+## 0.8.0
+
+- Includes the standard gym membership notifications and membership discovery corrections documented in 0.7.0.
+- Add War stacking mode to block training and suspend recommendations, automatic count updates and gain previews until the mode is turned off.
+- Refine stat gain and multi-train estimates, and display gain previews to two decimal places.
+- Correct gym catalogue multipliers for Pioneer Fitness, Anabolic Anomalies and Jail Gym.
+- Gain scaling above 50 million remains provisional and has not been independently confirmed against the revised spreadsheet.
+
 ## 0.7.0
 
 - Notify when standard gym memberships become available for purchase, including their price when available.
