@@ -41,8 +41,8 @@
     ['Davies Den', 5, 3.7, 0, 3.7, 3.7],
     ['Global Gym', 5, 4, 4, 4, 4],
     ['Knuckle Heads', 10, 4.8, 4.4, 4, 4.2],
-    ['Pioneer Fitness', 10, 4.4, 4.5, 4.8, 4.4],
-    ['Anabolic Anomalies', 10, 5, 4.5, 5.2, 4.5],
+    ['Pioneer Fitness', 10, 4.4, 4.6, 4.8, 4.4],
+    ['Anabolic Anomalies', 10, 5, 4.6, 5.2, 4.6],
     ['Core', 10, 5, 5.2, 5, 5],
     ['Racing Fitness', 10, 5, 5.4, 4.8, 5.2],
     ['Complete Cardio', 10, 5.5, 5.8, 5.5, 5.2],
@@ -64,7 +64,7 @@
     ['Elites', 50, 0, 0, 0, 8],
     ['The Sports Science Lab', 25, 9, 9, 9, 9],
     ['Fight Club', 10, 10, 10, 10, 10],
-    ['Jail Gym', 5, 3.4, 3.4, 4.5, 0]
+    ['Jail Gym', 5, 3.4, 3.4, 4.6, 0]
   ];
   const GYM_BY_NAME = new Map(GYMS.map(([name, energy, strength, speed, defense, dexterity], i) => [
     name.toLowerCase(), { id: i + 1, name, energy, dots: { strength, speed, defense, dexterity } }
@@ -106,12 +106,25 @@
     return Object.fromEntries(keys.map(key => [key, total ? stats[key] / total : 0]));
   }
  
-  function estimatedGain(stat, happy, dots, energy) {
-    const h = happy + 250;
-    return Math.max(0, dots * energy * (((3.480061091e-7 * Math.log(h) + 3.091619094e-6) * stat) +
-      6.82775184551527e-5 * h - 0.0301431777));
+  // Vladar's Training Formula V2.0; post-50m scaling is a provisional
+  // community interpretation pending confirmation against the revised spreadsheet.
+  const GAIN_CONSTANTS = {
+    strength: [1600, 1700], speed: [1600, 2000],
+    defense: [2100, -600], dexterity: [1800, 1500]
+  };
+  function estimatedGain(stat, happy, dots, energy, key) {
+    const [a, b] = GAIN_CONSTANTS[key];
+    const scaled = stat > 50e6 ? 50e6 + (stat - 50e6) / (8.77635 * Math.log10(stat)) : stat;
+    const roundedLog = Math.round(Math.log(1 + happy / 250) * 10000) / 10000;
+    const multiplier = Math.round((1 + 0.07 * roundedLog) * 10000) / 10000;
+    return Math.max(0, (scaled * multiplier + 8 * happy ** 1.05 +
+      (1 - (happy / 99999) ** 2) * a + b) * dots * energy / 200000);
   }
- 
+
+  function expectedHappyLoss(energy) {
+    return [4, 5, 6].reduce((sum, n) => sum + Math.round(energy * n / 10), 0) / 3;
+  }
+
   // Perks in API v2 are nested under { perks: { faction: [...], ... } }.
   // A perk applies multiplicatively, and can be specific to a battle stat.
   function parseGymPerks(payload) {
@@ -157,25 +170,23 @@
     return { factors, recognized, unknown };
   }
  
-  // Retain the original Torn gym formula, adding the relevant perk multiplier.
-  // Happiness falls by approximately 50% of energy spent per train.
+  // Compound expected gains and the mean of the three rounded happiness losses.
   function previewGain(stat, happy, gym, key, count, factors = ZERO_PERKS) {
     if (!gym || !Number.isFinite(stat) || !Number.isFinite(happy) ||
         !Number.isInteger(count) || count < 0 || count > 1500 || gym.dots[key] <= 0) return null;
     let current = stat;
     let currentHappy = happy;
     const multiplier = factors[key] ?? 1;
+    const happyLoss = expectedHappyLoss(gym.energy);
     for (let i = 0; i < count; i++) {
-      current += estimatedGain(current, currentHappy, gym.dots[key], gym.energy) * multiplier;
-      currentHappy = Math.max(0, currentHappy - gym.energy * 0.5);
+      current += estimatedGain(current, currentHappy, gym.dots[key], gym.energy, key) * multiplier;
+      currentHappy = Math.max(0, currentHappy - happyLoss);
     }
     return Math.max(0, current - stat);
   }
  
   function formatGain(value) {
-    return value === 0 ? '0' : value < 1 ? value.toFixed(2) :
-      value < 100 ? value.toFixed(1) :
-      Math.round(value).toLocaleString('en-US');
+    return value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   }
  
   function bestGyms(unlocked) {
@@ -331,7 +342,7 @@
       const gym = gymByStat[k];
       const values = [stats[k]];
       for (let n = 1; n <= (completed.has(k) ? 0 : Math.floor(energy / gym.energy)); n++) {
-        values.push(values[n - 1] + estimatedGain(values[n - 1], averageHappy, gym.dots[k], gym.energy) * (factors[k] ?? 1));
+        values.push(values[n - 1] + estimatedGain(values[n - 1], averageHappy, gym.dots[k], gym.energy, k) * (factors[k] ?? 1));
       }
       return values;
     });
@@ -498,7 +509,7 @@
   function readHappiness() {
     // The dedicated value displays either current alone or current / maximum.
     const valueText = document.querySelector('#sidebarroot [class*="happy___"] [class*="barValue___"]')?.textContent;
-    const valueMatch = valueText?.trim().match(/^((?:\d+|\d{1,3}(?:,\d{3})+))(?:\s*\/\s*(?:\d+|\d{1,3}(?:,\d{3})+))?$/);
+    const valueMatch = valueText?.trim().match(/^((?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?)(?:\s*\/\s*(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?)?$/);
     if (valueMatch) return parseNumber(valueMatch[1]);
 
     // Resource bars can live outside #gymroot, including in the mobile sidebar.
@@ -512,7 +523,7 @@
       if (bar.closest(`#${PANEL_ID}`)) continue;
       for (const text of [bar.textContent, bar.getAttribute('aria-label'),
         bar.getAttribute('title'), bar.getAttribute('aria-valuetext')]) {
-        const pair = text?.match(/([\d,]+)\s*\/\s*[\d,]+/);
+        const pair = text?.match(/([\d,]+(?:\.\d+)?)\s*\/\s*[\d,]+(?:\.\d+)?/);
         if (pair) return parseNumber(pair[1]); // Always the current value, never the maximum.
       }
       const current = bar.matches('[aria-valuenow]') ? bar : bar.querySelector('[aria-valuenow]');
@@ -520,7 +531,7 @@
       // Some progress bars expose percentages instead of resource quantities.
       if (Number.isFinite(value) && parseNumber(current.getAttribute('aria-valuemax')) > 100) return value;
     }
-    const labelled = document.body.innerText?.match(/\bHapp(?:y|iness)\s*:?\s*([\d,]+)\s*\/\s*[\d,]+/i);
+    const labelled = document.body.innerText?.match(/\bHapp(?:y|iness)\s*:?\s*([\d,]+(?:\.\d+)?)\s*\/\s*[\d,]+(?:\.\d+)?/i);
     return parseNumber(labelled?.[1]);
   }
 

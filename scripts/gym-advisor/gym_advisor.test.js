@@ -263,6 +263,16 @@ for (const edition of ['web', 'pda']) {
     assert.deepEqual(order.map(node => node.id), ['tga-membership-alert', '']);
   });
 
+  test(`${edition}: decimal readings and gain preview retain precision`, () => {
+    const { fixture, advisor, tiles } = loadAdvisor(edition);
+    fixture.valueText = '5,025.75 / 9,999.5';
+    tiles.strength.value = 1234.56;
+    advisor.refresh();
+    assert.equal(advisor.nativeData.happy, 5025.75);
+    assert.equal(advisor.nativeData.stats.strength, 1234.56);
+    assert.match(tiles.strength.attributes.get('data-tga-gain'), /Est\. \+[\d,]+\.\d{2} STR/);
+  });
+
   test(`${edition}: happiness changes recalculate plans and gain previews`, () => {
     const { fixture, advisor, tiles } = loadAdvisor(edition);
     advisor.refresh();
