@@ -145,3 +145,11 @@ Accepted at local baseline `9f376e1` after independent ChatGPT verification and 
 Allocation forecasts carry expected happiness and bounds across stages, preserve persistent stress scenarios, and compose bounded continuations with explicit exhaustion and unvisited alternatives. Results remain conditional forecasts. Numerical horizons reserve energy for planning while actual expenditure and recovery costs remain separate. Allocation coverage is incomplete, and bulk progression validation and computational feasibility remain open.
 
 WP03.2d must run the matched N06.2 recovery comparison using the actual recommendation policy. Web and PDA performance verification remains outstanding.
+
+### WP03.2d acceptance checkpoint
+
+The global recommendation and recovery policy in `nice-recommendation.js` is accepted, including corrected optimistic-bound pruning. The increment started from `59130f4` and is recorded in `6b67696`. The repository run passed 135 Gym Advisor tests, and independent ChatGPT verification passed 40 focused and dependency tests.
+
+Independent review reproduced the matched N06.2 nominal comparison and all 96 trajectories across the four modeled scenarios. Nine trajectories were unsuccessful. Completion estimates remain conditional forecasts under the modeled assumptions, and computational limits can leave global coverage incomplete. Game probabilities remain unverified.
+
+The WP03 calculation engine is accepted for integration. WP04 integration and WP05 validation remain outstanding, including browser and Torn PDA feasibility and live validation.
