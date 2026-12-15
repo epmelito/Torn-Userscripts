@@ -5,7 +5,7 @@ const { test } = require('node:test');
 const vm = require('node:vm');
 
 // Small UI fixtures: run the real reader, renderer and autofill without a DOM dependency.
-function loadAdvisor(edition, saved = {}) {
+function loadAdvisor(edition, saved = {}, pdaBridge = false) {
   const fixture = { energy: 100, happyText: 'Happy: 5,025 / 5,025', valueText: null, bars: [], writes: [], gymButtons: [] };
   class Input {
     constructor(key) { this.key = key; this.type = 'number'; this._value = '0'; }
@@ -67,7 +67,8 @@ function loadAdvisor(edition, saved = {}) {
   const source = readFileSync(join(__dirname, edition, `gym_advisor_${edition}.js`), 'utf8');
   // Expose closure state only in this VM; stop before mounting styles, observers or timers.
   const hooks = `globalThis.advisor = {
-    readCurrentPage, refresh, trackTrainingCompletion, updateNativeCounts, pageContext,
+    readCurrentPage, refresh, trackTrainingCompletion, updateNativeCounts, pageContext, loadPerks,
+    get storedKey() { return apiKey; }, get currentPerks() { return perks; },
     renderMembershipAlerts, renderWarStackingNotice,
     completedThisBatch, pendingTraining, manualEdits, autoAttempts,
     get stacking() { return warStacking; },
@@ -78,8 +79,10 @@ function loadAdvisor(edition, saved = {}) {
     get nativePicks() { return lastNativePicks; }
   }; return;`;
   const context = { document, window: {}, module: { exports: {} },
-    localStorage: { getItem: key => saved[key] ?? null }, HTMLInputElement: Input,
+    localStorage: { getItem: key => saved[key] ?? null, setItem: (key, value) => { saved[key] = value; }, removeItem: key => { delete saved[key]; } },
+    GM_xmlhttpRequest: options => fixture.transport(options), HTMLInputElement: Input,
     Event: class { constructor(type) { this.type = type; } } };
+  if (pdaBridge) context.PDA_httpGet = (url, headers) => new Promise(resolve => fixture.transport({ url, headers, onload: resolve }));
   vm.runInNewContext(source.replace("  const style = document.createElement('style');", hooks), context);
   return { fixture, advisor: context.advisor, panel, tiles, document, listeners };
 }
@@ -94,6 +97,16 @@ function resourceBar(text, attributes = {}) {
 }
 
 for (const edition of ['web', 'pda']) {
+  test(`${edition}: nested resource text does not concatenate separate numbers`, () => {
+    const { fixture, advisor } = loadAdvisor(edition);
+    fixture.valueText = null;
+    fixture.happyText = 'Happy: 5,025 / 5,025';
+    const bar = resourceBar('502513 / 502513');
+    bar.childElementCount = 2;
+    fixture.bars = [bar];
+    assert.equal(advisor.readCurrentPage().happy, 5025);
+  });
+
   test(`${edition}: gain preview styling excludes both restricted tile classes`, () => {
     const source = readFileSync(join(__dirname, edition, `gym_advisor_${edition}.js`), 'utf8');
     const selector = source.match(/([^\n{}]+)::after\s*\{\s*content:attr\(data-tga-gain\)/)?.[1].trim();
@@ -399,5 +412,46 @@ for (const edition of ['web', 'pda']) {
     advisor.refresh();
     assert.equal(tiles.strength.input.value, '7');
     assert.equal(advisor.manualEdits.get('strength'), advisor.pageContext(advisor.nativeData));
+  });
+}
+
+for (const edition of ['web', 'pda']) {
+  test(`${edition}: key replacement validates before saving and rejects obsolete responses`, async () => {
+    const oldKey = 'abcdefghijklmnop', newKey = 'ponmlkjihgfedcba', badKey = 'abcdefghijkl1234';
+    const saved = { 'likidy-gym-advisor-api-key-v1': oldKey };
+    const { fixture, advisor } = loadAdvisor(edition, saved, edition === 'pda');
+    const requests = [];
+    fixture.transport = options => { requests.push(options); return { abort() {} }; };
+    const reply = (request, payload) => request.onload({ status: 200, responseText: JSON.stringify(payload) });
+    const info = { info: { selections: { user: ['perks'] } } };
+    const perks = text => ({ perks: { faction: [text], job: [], property: [], education: [], enhancer: [], book: [], stock: [], merit: [] } });
+    const oldRequest = advisor.loadPerks(true);
+    reply(requests[0], info); await new Promise(resolve => setImmediate(resolve));
+    assert.equal(requests.length, 2);
+    const replacement = advisor.loadPerks(true, newKey);
+    assert.equal(requests.length, 3);
+    assert.equal(saved['likidy-gym-advisor-api-key-v1'], oldKey);
+    reply(requests[2], info); await new Promise(resolve => setImmediate(resolve));
+    assert.equal(requests.length, 4);
+    reply(requests[3], perks('+7% gym gains'));
+    assert.equal((await replacement).status, 'loaded');
+    assert.equal(saved['likidy-gym-advisor-api-key-v1'], newKey);
+    assert.equal(advisor.currentPerks.factors.strength, 1.07);
+    reply(requests[1], perks('+15% gym gains'));
+    assert.equal((await oldRequest).status, 'obsolete');
+    assert.equal(requests.length, 4);
+    assert.equal(advisor.currentPerks.factors.strength, 1.07);
+    const failed = advisor.loadPerks(true, badKey);
+    reply(requests[4], { info: { selections: { user: [] } } });
+    assert.equal((await failed).status, 'failed');
+    assert.equal(saved['likidy-gym-advisor-api-key-v1'], newKey);
+    assert.equal(advisor.storedKey, newKey);
+    assert.equal(advisor.currentPerks.factors.strength, 1.07);
+    const incomplete = advisor.loadPerks(true, badKey);
+    reply(requests[5], info); await new Promise(resolve => setImmediate(resolve));
+    reply(requests[6], { perks: { faction: [] } });
+    assert.equal((await incomplete).status, 'failed');
+    assert.equal(saved['likidy-gym-advisor-api-key-v1'], newKey);
+    assert.equal(advisor.currentPerks.factors.strength, 1.07);
   });
 }
