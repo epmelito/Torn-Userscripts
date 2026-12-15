@@ -125,7 +125,8 @@ test('historical matching log supplies precision only on demand', async () => {
   assert.equal(h.calls.length, 5);
   h.page = { ...h.page, energy: 5 };
   await h.runtime.calculate({ horizon: 10, preciseStat: 'strength' });
-  assert.equal(h.calls.length, 6);
+  assert.equal(h.calls.length, 5);
+  assert.equal(h.planned.at(-1).stats.strength.value, '69.25');
   const wrongAccount = harness(session, { request: async url => url === '/v2/key/info' ? { info: { selections: { user: ['basic','gym','perks','log'] }, access: { log: { custom_permissions: false } } } } : ({ profile: { id: 2 } }) });
   wrongAccount.runtime.enable();
   assert.equal((await wrongAccount.runtime.calculate({})).status, 'account-unverified');

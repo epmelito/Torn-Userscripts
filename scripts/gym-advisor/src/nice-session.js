@@ -150,7 +150,10 @@ function createNiceSession({ read, readKey, request, parsePerks, plan, now = Dat
       snapshot.energy, snapshot.energyMax, snapshot.gyms, snapshot.activeGym]);
     if (signature !== current?.signature) {
       pending?.abort();
-      pending = precision = undefined;
+      pending = undefined;
+      if (!current || JSON.stringify([snapshot.stats, snapshot.success, snapshot.happiness, snapshot.naturalHappinessMax,
+        snapshot.energyMax, snapshot.gyms, snapshot.activeGym]) !== JSON.stringify([current.stats, current.success,
+        current.happiness, current.naturalHappinessMax, current.energyMax, current.gyms, current.activeGym])) precision = undefined;
       current = { ...snapshot, signature, membership };
       currentKey = key;
     }
@@ -159,6 +162,7 @@ function createNiceSession({ read, readKey, request, parsePerks, plan, now = Dat
   function trainingStarted(stat) {
     const snapshot = observe();
     if (!snapshot?.stats[stat]) return;
+    planner.invalidateResults();
     pending?.abort();
     const at = Math.floor(now() / 1000);
     const barrierKey = snapshot.account + ':' + stat;

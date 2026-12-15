@@ -2305,15 +2305,15 @@
         const STATS = ['strength', 'speed', 'defense', 'dexterity'];
         const DEFAULTS = {
           budget: { targetWork: 400000, estimatorWork: 1000000, assignments: 5000,
-            transitionWork: 1000000, localWork: 100000000, localBytes: 256000000, handoffs: 4 },
+            transitionWork: 1000000, localWork: 1000000, localBytes: 8000000, handoffs: 4 },
           selection: { targetWork: 400000, maxSessions: 1000000, maxAssignments: 5000, perStat: 6 },
-          local: { maxWork: 100000000, maxBytes: 256000000 }
+          local: { maxWork: 1000000, maxBytes: 8000000 }
         };
 
         // Session-owned state: only energy and precise fractional readings may change
         // without refreshing the assignment. No plan survives an identity reset.
         function createPlanner() {
-          let retained, signature, selection, globalPlan;
+          let retained, signature, selection, globalPlan, globalCache, localCache;
           function plan({ stats, gyms, perks, happiness, naturalHappinessMax, sessionEnergy, available,
             activeGym, limits = DEFAULTS, budgetLedger, recalculate = false }) {
             const account = inspectAccount(stats);
@@ -2341,14 +2341,22 @@
             if (retained.estimatedEnergy <= Math.max(sessionEnergy, available)) {
               const work = Math.min(500000, Math.floor(ledger.available('localWork') / 2));
               const bytes = Math.min(4000000, Math.floor(ledger.available('localBytes') / 2));
-              if (!work || !bytes || !ledger.charge('handoffs', 1))
-                return { ...base, status: 'limit', budget: ledger.snapshot() };
               const caps = { maxWork: work, maxBytes: bytes, maxBlocks: 100000, maxIntervals: 100000,
                 maxProfiles: 10000, maxAllocations: 100000 };
               // The estimate guides the search horizon; it is not evidence that the
               // route can actually be completed for that amount. Affordability is
               // evaluated separately against the current energy.
               const horizon = Math.min(Math.max(sessionEnergy, retained.estimatedEnergy), retained.estimatedEnergy * 2);
+              const cacheKey = JSON.stringify([stats, gyms, perks, happiness, horizon, limits, activeGym]);
+              if (!recalculate && globalCache?.key === cacheKey) {
+                const saved = globalCache.result;
+                const affordable = saved.recommendation.action.cost <= available;
+                return { ...base, ...saved, status: affordable ? 'candidate' : 'insufficient-energy',
+                  recommendation: { ...saved.recommendation, affordable }, longTermPlan: retained,
+                  phase: 'global', budget: ledger.snapshot() };
+              }
+              if (!work || !bytes || !ledger.charge('handoffs', 1))
+                return { ...base, status: 'limit', budget: ledger.snapshot() };
               const global = recommendNice({ stats, gyms, perks, happiness,
                 energyBudget: horizon, available, activeGym,
                 previousPlan: globalPlan, recalculate,
@@ -2362,6 +2370,8 @@
               if (!ledger.charge('localWork', actualWork) || !ledger.charge('localBytes', actualBytes))
                 throw Error('Global accounting exceeded budget');
               globalPlan = global.plan || null;
+              globalCache = ['candidate', 'insufficient-energy'].includes(global.status) && !global.search?.exhausted
+                ? { key: cacheKey, result: global } : undefined;
               if (['candidate', 'insufficient-energy', 'precision-required', 'search-limit'].includes(global.status))
                 return { ...base, ...global, longTermPlan: retained, phase: 'global', budget: ledger.snapshot() };
             }
@@ -2379,11 +2389,29 @@
             const batchEnergy = Math.max(sessionEnergy, available);
             const cheapest = Math.min(...gyms.filter(g => g.available && g.dots?.[stat] > 0).map(g => g.energy));
             if (!Number.isFinite(cheapest)) return { ...base, status: 'unavailable', budget: ledger.snapshot() };
+            const localKey = JSON.stringify([stats, gyms, perks, happiness, naturalHappinessMax, sessionEnergy,
+              batchEnergy, limits, activeGym, target, stat]);
+            if (!recalculate && localCache?.key === localKey) {
+              const saved = localCache.result;
+              const affordable = saved.recommendation.action.cost <= available;
+              return { ...saved, ...base, status: affordable ? 'candidate' : 'insufficient-energy',
+                recommendation: { ...saved.recommendation, affordable }, budget: ledger.snapshot() };
+            }
             const result = progression({ stat, current: stats[stat], target, recoveryGroups: target.recoveryGroups ?? [], gyms,
               perk: perks[stat], happiness, ...(naturalHappinessMax == null ? {} : { naturalHappinessMax }),
               transitionWindow: 700, available: Math.max(available, cheapest), maxTrains: Math.max(1, Math.floor(batchEnergy / cheapest)),
               localEnergyBudget: 700 + batchEnergy, localLimits: limits.local, budgetLedger: ledger });
-            const finish = extra => ({ ...base, ...extra, budget: ledger.snapshot() });
+            const finish = extra => {
+              const output = { ...base, ...extra, budget: ledger.snapshot() };
+              // Reuse only when the handoff is required even with no batch buffer.
+              // Preserve the complete original evidence, including any search limit.
+              if (extra.phase === 'precision' && extra.recommendation &&
+                  result.status === 'precision-handoff' &&
+                  (!result.transition || result.transition.lowerBound === null || result.transition.lowerBound <= 700))
+                localCache = { key: localKey, result: output };
+              else localCache = undefined;
+              return output;
+            };
             if (result.status === 'progression') return finish({ status: result.action.cost <= available ? 'candidate' : 'insufficient-energy',
               phase: 'progression', recommendation: recommendation(stat, result.action, available, activeGym, result) });
             if (result.status !== 'precision-handoff') return finish({ status: result.status, detail: result });
@@ -2411,7 +2439,8 @@
               return finish({ status: 'precision-required', phase: 'precision', precision: { stat }, detail: result });
             return finish({ status: local.status === 'limit' ? 'search-limit' : 'unresolved', phase: 'precision', detail: result });
           }
-          return { plan, reset: () => { retained = signature = selection = globalPlan = undefined; } };
+          return { plan, invalidateResults: () => { globalCache = localCache = undefined; },
+            reset: () => { retained = signature = selection = globalPlan = globalCache = localCache = undefined; } };
         }
 
         function recommendation(stat, action, available, activeGym, evidence) {
@@ -2574,7 +2603,10 @@
               snapshot.energy, snapshot.energyMax, snapshot.gyms, snapshot.activeGym]);
             if (signature !== current?.signature) {
               pending?.abort();
-              pending = precision = undefined;
+              pending = undefined;
+              if (!current || JSON.stringify([snapshot.stats, snapshot.success, snapshot.happiness, snapshot.naturalHappinessMax,
+                snapshot.energyMax, snapshot.gyms, snapshot.activeGym]) !== JSON.stringify([current.stats, current.success,
+                current.happiness, current.naturalHappinessMax, current.energyMax, current.gyms, current.activeGym])) precision = undefined;
               current = { ...snapshot, signature, membership };
               currentKey = key;
             }
@@ -2583,6 +2615,7 @@
           function trainingStarted(stat) {
             const snapshot = observe();
             if (!snapshot?.stats[stat]) return;
+            planner.invalidateResults();
             pending?.abort();
             const at = Math.floor(now() / 1000);
             const barrierKey = snapshot.account + ':' + stat;

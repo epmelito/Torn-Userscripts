@@ -177,3 +177,11 @@ Production integration of the two-level planner is accepted for the dormant Nice
 Independent verification passed 195 Gym Advisor tests, including private fixture replays. The 40 E model-covered route, 690 E recovery candidate and affordable progression on the estimated 53,500 E route are preserved. Estimates remain conditional and are not completion guarantees.
 
 Computational budget calibration, local-result reuse, precision-cache retention and browser scheduling remain outstanding. Nice remains dormant pending its interface and training protection.
+
+### WP04.2b.2 acceptance checkpoint
+
+Global and local calculation reuse and precision-cache retention are accepted. Consequential state changes invalidate cached results, and cached results preserve search-limit evidence. Provisional production limits are 1 million local-work units and 8 MB of estimated local memory, not measured peak heap.
+
+Browser benchmark medians were 35.3 ms for the recorded-account fixture and 30.3 ms for recovery; cached calculations took at most 0.2 ms, with one 53 ms long task. Independent verification passed all 195 Gym Advisor tests and 26 cached-versus-fresh recommendation comparisons. Synchronous execution is retained provisionally; workers and cooperative scheduling are deferred.
+
+Live Torn performance, peak memory, high-stat search coverage and PDA verification remain outstanding. The interface must use current top-level affordability, not historical affordability in cached supporting evidence. Nice remains dormant pending its interface and training protection.

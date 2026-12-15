@@ -85,12 +85,25 @@ test('private recorded benchmarks retain the accepted covered route and recovery
         assert.equal(near.recommendation.action.count, 2);
         assert.equal(near.recommendation.action.cost, 10);
         assert.equal(near.recommendation.supportingEvidence.path.fixedEnergy, 40);
-        if (available !== 5) assert.equal(near.budget.used.targetWork, 0);
+        if (available !== 5) {
+          assert.equal(near.budget.used.targetWork, 0);
+          assert.equal(near.budget.used.localWork, 0);
+        }
       }
       const far = createPlanner().plan({ ...recovery.input, available: 50, sessionEnergy: 150,
         naturalHappinessMax: 5025, limits });
       assert.equal(far.status, 'insufficient-energy');
       assert.equal(far.recommendation.action.cost, 690);
+      const recoveryPlanner = createPlanner();
+      const first = recoveryPlanner.plan({ ...recovery.input, available: 50, sessionEnergy: 150, naturalHappinessMax: 5025, limits });
+      const cached = recoveryPlanner.plan({ ...recovery.input, available: 40, sessionEnergy: 150, naturalHappinessMax: 5025, limits });
+      assert.equal(cached.recommendation.action.cost, 690);
+      assert.equal(cached.budget.used.localWork, 0);
+      assert.equal(cached.detail.local.status, first.detail.local.status);
+      assert.deepEqual(cached.detail.local.limit, first.detail.local.limit);
+      const changed = recoveryPlanner.plan({ ...recovery.input, happiness: recovery.input.happiness - 1,
+        available: 40, sessionEnergy: 150, naturalHappinessMax: 5025, limits });
+      assert(changed.budget.used.localWork > 0);
     }
   });
 
