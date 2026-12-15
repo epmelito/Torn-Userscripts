@@ -159,3 +159,11 @@ The WP03 calculation engine is accepted for integration. WP04 integration and WP
 At local baseline `f1c8b39`, the state acquisition, embedded Web/PDA engine, API validation, gym eligibility and session lifecycle are accepted. The unified custom key was verified with `user/basic`, `user/gym`, `user/perks`, `user/log` and gym log category 125; generate it with the [Torn custom key URL](https://www.torn.com/preferences.php#tab=api?step=addNewKey&user=basic,gym,perks,log&logIds=125&title=gym-advisor). The automatic precision policy in section 5 is approved, including its residual uncertainty about undetected fractional changes. The repository run passed 162 tests; independent verification passed 99 calculation/session tests.
 
 Live PDA behavior, gym-log delivery latency, same-second ambiguity, specialist eligibility and browser performance remain outstanding. WP04.2 must include permanent, opt-in diagnostic logging and export. WP04.1 acceptance does not accept the final Nice interface or WP05 validation.
+
+### WP04.2a acceptance checkpoint
+
+The standalone two-level planner is accepted: selective target generation, multi-session energy estimates, recovery-aware assignment ranking and retention separate long-term selection and coarse progression from local precision and recovery. The provisional transition window is 700 E plus the next batch, with earlier consequential-boundary safeguards. Immediate decisions use observed happiness and the natural maximum when known, accounting for observed boosts; missing bounds retain the conservative fallback. A shared planning ledger separates work counters and strictly enforces estimator budgets.
+
+The repository run passed 186 tests, and independent verification passed 123 tests. The recorded-account 40 E estimate and retained recovery result remain preserved; estimates and model-covered execution are distinct. Selective coverage is incomplete, forecasts depend on happiness and gain assumptions, and numerical preflight limits can leave local evaluation unresolved.
+
+Production integration, browser scheduling and performance verification remain outstanding. The standalone planner is accepted but is not yet authorized to control live training.
