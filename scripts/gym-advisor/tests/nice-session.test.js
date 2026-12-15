@@ -6,10 +6,10 @@ const { execFileSync } = require('node:child_process');
 const path = require('node:path');
 const fs = require('node:fs');
 const vm = require('node:vm');
-const session = require('./nice-session');
+const session = require('../src/nice-session');
 const pda = { window: {}, module: { exports: {} }, AbortController };
-vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'pda/gym_advisor_pda.js'), 'utf8'), pda);
-const editions = [require('./web/gym_advisor_web'), pda.module.exports];
+vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../pda/gym_advisor_pda.js'), 'utf8'), pda);
+const editions = [require('../web/gym_advisor_web'), pda.module.exports];
 
 const key = 'abcdefghijklmnop';
 const stats = { strength: { kind: 'native', value: '66', protected: false },
@@ -51,7 +51,7 @@ function harness(api = session, overrides = {}) {
 }
 
 test('standalone Web/PDA generated engines match their maintained sources and session interface', async () => {
-  execFileSync(process.execPath, [path.join(__dirname, 'embed-nice.js'), '--check']);
+  execFileSync(process.execPath, [path.join(__dirname, '../embed-nice.js'), '--check']);
   for (const edition of editions) {
     const api = edition.createNiceRuntime();
     const h = harness(api);

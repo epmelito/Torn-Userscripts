@@ -2,7 +2,7 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { recommendNice } = require('./nice-recommendation');
+const { recommendNice } = require('../src/nice-recommendation');
 
 const caps = { maxWork: 10e6, maxBytes: 32e6, maxBlocks: 100000, maxIntervals: 100000,
   maxProfiles: 10000, maxAllocations: 100000 };

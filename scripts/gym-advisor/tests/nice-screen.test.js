@@ -1,8 +1,8 @@
 ﻿'use strict';
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { gain } = require('./nice-solver');
-const { envelope, screen } = require('./nice-screen');
+const { gain } = require('../src/nice-solver');
+const { envelope, screen } = require('../src/nice-screen');
 const names = ['strength','speed','defense','dexterity'];
 const gym = (energy, dots) => ({ available:true, energy, dots:Object.fromEntries(names.map(n=>[n,dots])) });
 const gyms = [gym(5,3),gym(10,5)];

@@ -1,7 +1,7 @@
 'use strict';
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const solver = require('./nice-solver.js');
+const solver = require('../src/nice-solver.js');
 const { prefix, expectation, uniformGain } = solver;
 const limits = { maxCells: 1000000, maxWork: 5000000, maxBytes: 64 * 1024 * 1024 };
 const solve = opts => solver.solve({ ...limits, ...opts });
@@ -168,7 +168,7 @@ for (const edition of ['web', 'pda']) {
     let model;
     try {
       if (edition === 'pda') global.window = {};
-      model = require(`./${edition}/gym_advisor_${edition}.js`);
+      model = require(`../${edition}/gym_advisor_${edition}.js`);
     } finally {
       if (hadWindow) global.window = previousWindow;
       else delete global.window;

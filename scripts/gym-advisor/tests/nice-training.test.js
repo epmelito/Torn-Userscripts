@@ -2,10 +2,10 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const solver = require('./nice-solver');
-const { screen } = require('./nice-screen');
-const { currentStat } = require('./nice-targets');
-const { projectBulk, evaluateProfile } = require('./nice-training');
+const solver = require('../src/nice-solver');
+const { screen } = require('../src/nice-screen');
+const { currentStat } = require('../src/nice-targets');
+const { projectBulk, evaluateProfile } = require('../src/nice-training');
 
 const gym = (energy, dots, available = true) => ({ energy, dots: { strength: dots }, available });
 const happy = { expected: 5025, bounds: [5025, 5025] };

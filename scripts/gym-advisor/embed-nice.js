@@ -10,7 +10,7 @@ const end = '  // END GENERATED NICE ENGINE';
 const read = file => fs.readFileSync(file, 'utf8');
 const lf = text => text.replace(/\r\n/g, '\n');
 const factories = names.map(name => {
-  const source = lf(read(path.join(root, name + '.js'))).trimEnd();
+  const source = lf(read(path.join(root, 'src', name + '.js'))).trimEnd();
   return `      './${name}': (module, require) => {\n${source.split('\n').map(line => line && '        ' + line).join('\n')}\n      }`;
 }).join(',\n');
 const block = `${begin}

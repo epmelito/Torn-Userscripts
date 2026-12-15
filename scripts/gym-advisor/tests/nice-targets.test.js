@@ -1,7 +1,7 @@
 ﻿'use strict';
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { digitProfile, currentStat, inspectAccount, generateIntervals, generateStatIntervals } = require('./nice-targets');
+const { digitProfile, currentStat, inspectAccount, generateIntervals, generateStatIntervals } = require('../src/nice-targets');
 const limits = { maxBlocks: 100000, maxWork: 10000000, maxIntervals: 200000 };
 const gen = (lower, upper, extra = {}) => generateIntervals({ lower, upper, ...limits, ...extra });
 const native = (value, locked = false) => ({ kind: 'native', value, protected: locked });

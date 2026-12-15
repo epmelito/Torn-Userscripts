@@ -1,8 +1,8 @@
 ﻿'use strict';
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { digitProfile } = require('./nice-targets');
-const { nextPattern, generateTargets, estimateEnergy } = require('./nice-long-term');
+const { digitProfile } = require('../src/nice-targets');
+const { nextPattern, generateTargets, estimateEnergy } = require('../src/nice-long-term');
 
 test('selective digit search agrees with direct enumeration for small ranges', () => {
   for (const lower of [0, 68, 420, 688, 3999, 6900]) for (const [a,b] of [[1,0],[0,1],[1,1],[2,0]]) {
@@ -43,7 +43,7 @@ test('session estimates represent hundreds, thousands, and tens of thousands of 
 });
 
 test('assignment selection preserves useful current patterns without forcing protection', () => {
-  const { selectLongTerm } = require('./nice-long-term');
+  const { selectLongTerm } = require('../src/nice-long-term');
   const names = ['strength','speed','defense','dexterity'];
   const stats = Object.fromEntries(names.map((s,i) => [s, { kind:'native', value:['60','416','696969','0'][i], protected:i===3 }]));
   const g = { id:1, available:true, energy:5, dots:{strength:4,speed:4,defense:0,dexterity:4} };
@@ -58,7 +58,7 @@ test('assignment selection preserves useful current patterns without forcing pro
 });
 
 test('progression stays affordable and strictly below a target; close targets hand off', () => {
-  const { progression } = require('./nice-long-term');
+  const { progression } = require('../src/nice-long-term');
   const base = { stat:'strength', current:{kind:'native',value:'100',protected:false}, target:{lower:200,upper:201},
     gyms:[{id:1,available:true,energy:5,dots:{strength:4}}], perk:1, happiness:5000, available:50, maxTrains:100 };
   const result = progression(base);
@@ -70,14 +70,14 @@ test('progression stays affordable and strictly below a target; close targets ha
 });
 
 test('a cheap narrow target is not treated as a safe first batch', () => {
-  const { progression } = require('./nice-long-term');
+  const { progression } = require('../src/nice-long-term');
   const near = { stat:'strength', current:{kind:'native',value:'68',protected:false}, target:{lower:69,upper:70},
     gyms:[{id:1,available:true,energy:5,dots:{strength:4}}], perk:1, happiness:5000, available:100, maxTrains:20 };
   assert.equal(progression(near).status, 'precision-handoff');
 });
 
 test('closed-form restored sessions match a session-by-session recurrence', () => {
-  const solver = require('./nice-solver');
+  const solver = require('../src/nice-solver');
   const cfg = { start: 100, target: 20000, stat: 'strength', perk: 1, gym: { energy: 5, dots: { strength: 4 } }, happiness: 5000, restoredHappiness: 5000, sessionEnergy: 100, maxSessions: 1000 };
   const result = estimateEnergy(cfg); let x = cfg.start, energy = 0;
   while (x < cfg.target) {
@@ -89,7 +89,7 @@ test('closed-form restored sessions match a session-by-session recurrence', () =
 });
 
 test('qualifying selective assignments can require thousands and tens of thousands of energy', () => {
-  const { selectLongTerm } = require('./nice-long-term');
+  const { selectLongTerm } = require('../src/nice-long-term');
   const stats = { strength:{kind:'native',value:'60',protected:false}, speed:{kind:'native',value:'420',protected:true},
     defense:{kind:'native',value:'696969',protected:true}, dexterity:{kind:'native',value:'0',protected:true} };
   for (const [dots, min, max] of [[.1,1000,10000],[.01,10000,100000]]) {
@@ -103,7 +103,7 @@ test('qualifying selective assignments can require thousands and tens of thousan
 });
 
 test('previous viable assignment survives truncation and assignment exhaustion is explicit', () => {
-  const { selectLongTerm } = require('./nice-long-term');
+  const { selectLongTerm } = require('../src/nice-long-term');
   const names=['strength','speed','defense','dexterity'];
   const stats=Object.fromEntries(names.map((s,i)=>[s,{kind:'native',value:['60','416','696969','0'][i],protected:i>1}]));
   const input={stats,gyms:[{id:1,available:true,energy:5,dots:{strength:4,speed:4}}], perks:Object.fromEntries(names.map(s=>[s,1])),
@@ -115,7 +115,7 @@ test('previous viable assignment survives truncation and assignment exhaustion i
 });
 
 test('proven first-train overshoot is excluded and handoff invokes the maintained local evaluator', () => {
-  const { selectLongTerm, progression } = require('./nice-long-term');
+  const { selectLongTerm, progression } = require('../src/nice-long-term');
   const stats={strength:{kind:'native',value:'6969',protected:true},speed:{kind:'native',value:'420',protected:true},
     defense:{kind:'native',value:'0',protected:true},dexterity:{kind:'native',value:'136960',protected:false}};
   const gyms=[{id:1,available:true,energy:10,dots:{dexterity:4}}];
@@ -129,8 +129,8 @@ test('proven first-train overshoot is excluded and handoff invokes the maintaine
 });
 
 test('synthetic qualifying routes progress through the maintained local handoff', () => {
-  const { selectLongTerm, progression } = require('./nice-long-term');
-  const { gain } = require('./nice-solver'), { inspectAccount } = require('./nice-targets');
+  const { selectLongTerm, progression } = require('../src/nice-long-term');
+  const { gain } = require('../src/nice-solver'), { inspectAccount } = require('../src/nice-targets');
   for (const [dots, minimum] of [[1,100],[.1,1000],[.01,10000]]) {
     const stats={strength:{kind:'precise',value:'60',protected:false},speed:{kind:'native',value:'420',protected:true},
       defense:{kind:'native',value:'696969',protected:true},dexterity:{kind:'native',value:'0',protected:true}};
@@ -159,8 +159,8 @@ test('synthetic qualifying routes progress through the maintained local handoff'
 });
 
 test('progression hands off before losing the recorded two-train continuation', () => {
-  const { progression } = require('./nice-long-term');
-  const { GYM_BY_NAME } = require('./web/gym_advisor_web');
+  const { progression } = require('../src/nice-long-term');
+  const { GYM_BY_NAME } = require('../web/gym_advisor_web');
   const gyms = [...new Map([...GYM_BY_NAME.values()].filter(g=>g.id<=15).map(g=>[g.id,{...g,available:true}])).values()];
   const result = progression({ stat:'strength', current:{kind:'precise',value:'101603.45',protected:false},
     target:{lower:101669,upper:101670}, gyms, perk:1.1016000000000001, happiness:4970, available:150, maxTrains:15,
@@ -172,8 +172,8 @@ test('progression hands off before losing the recorded two-train continuation', 
 });
 
 test('local handoff includes certified equivalent intervals and recovery groups', () => {
-  const { progression } = require('./nice-long-term');
-  const { GYM_BY_NAME } = require('./web/gym_advisor_web');
+  const { progression } = require('../src/nice-long-term');
+  const { GYM_BY_NAME } = require('../web/gym_advisor_web');
   const gyms = [...new Map([...GYM_BY_NAME.values()].filter(g=>g.id<=15).map(g=>[g.id,{...g,available:true}])).values()];
   const result=progression({ stat:'strength',current:{kind:'precise',value:'101668.9',protected:false},
     target:{lower:101669,upper:101670},equivalentTargets:[{lower:101690,upper:101700}],
@@ -185,14 +185,14 @@ test('local handoff includes certified equivalent intervals and recovery groups'
 });
 
 test('assignment comparison gives recovery evidence weight beyond an energy tie', () => {
-  const { compareAssignments } = require('./nice-long-term');
+  const { compareAssignments } = require('../src/nice-long-term');
   const unresolved={unresolvedRecovery:1,estimatedEnergy:10,uncertainTargets:1};
   const alternative={unresolvedRecovery:0,estimatedEnergy:20,uncertainTargets:1};
   assert(compareAssignments(alternative,unresolved)<0);
 });
 
 test('optional transition window uses a conservative per-target bound and batch buffer', () => {
-  const { progression } = require('./nice-long-term');
+  const { progression } = require('../src/nice-long-term');
   const base={stat:'strength',current:{kind:'native',value:'100',protected:false},target:{lower:10000,upper:10001},
     gyms:[{id:1,available:true,energy:5,dots:{strength:4}}],perk:1,happiness:5000,available:50,maxTrains:10,transitionWindow:700};
   const unknownFuture=progression(base);
@@ -206,7 +206,7 @@ test('optional transition window uses a conservative per-target bound and batch 
 });
 
 test('window is evaluated independently for each selected stat target', () => {
-  const { progression } = require('./nice-long-term');
+  const { progression } = require('../src/nice-long-term');
   const gym={id:1,available:true,energy:5,dots:{strength:4,speed:4}};
   const base={current:{kind:'native',value:'100',protected:false},gyms:[gym],perk:1,happiness:5000,happinessUpper:5000,
     available:50,maxTrains:10,transitionWindow:700};
@@ -215,7 +215,7 @@ test('window is evaluated independently for each selected stat target', () => {
 });
 
 test('one planning ledger bounds selection and repeated precision handoffs without combining counters', () => {
-  const { createPlanningBudget, selectLongTerm, progression } = require('./nice-long-term');
+  const { createPlanningBudget, selectLongTerm, progression } = require('../src/nice-long-term');
   const names=['strength','speed','defense','dexterity'];
   const stats=Object.fromEntries(names.map((s,i)=>[s,{kind:'native',value:['60','416','696969','0'][i],protected:i>1}]));
   const gym={id:1,available:true,energy:5,dots:{strength:4,speed:4}};
@@ -238,7 +238,7 @@ test('one planning ledger bounds selection and repeated precision handoffs witho
 });
 
 test('target-layer exhaustion prevents additional searches without affecting the local budget', () => {
-  const { createPlanningBudget, selectLongTerm }=require('./nice-long-term');
+  const { createPlanningBudget, selectLongTerm }=require('../src/nice-long-term');
   const ledger=createPlanningBudget({targetWork:0,estimatorWork:100,assignments:100,transitionWork:100,localWork:100,localBytes:100,handoffs:1});
   const stats={strength:{kind:'native',value:'1',protected:false},speed:{kind:'native',value:'1',protected:false},
     defense:{kind:'native',value:'1',protected:false},dexterity:{kind:'native',value:'1',protected:false}};
@@ -249,7 +249,7 @@ test('target-layer exhaustion prevents additional searches without affecting the
 });
 
 test('recovery alternatives are deferred until explicitly requested', () => {
-  const { progression }=require('./nice-long-term');
+  const { progression }=require('../src/nice-long-term');
   const recoveryGroups=[{profile:{count69:0,count420:0},candidates:[{kind:'interval',lower:60,upper:61}]}];
   const target={lower:69,upper:70,recoveryGroups};
   const args={stat:'strength',current:{kind:'precise',value:'68',protected:false},target,
@@ -265,7 +265,7 @@ test('recovery alternatives are deferred until explicitly requested', () => {
 });
 
 test('transition-work exhaustion returns a limit without authorizing progression', () => {
-  const { createPlanningBudget, progression }=require('./nice-long-term');
+  const { createPlanningBudget, progression }=require('../src/nice-long-term');
   const ledger=createPlanningBudget({targetWork:1,estimatorWork:1,assignments:1,transitionWork:1,localWork:100,localBytes:100,handoffs:1});
   const result=progression({stat:'strength',current:{kind:'native',value:'100',protected:false},target:{lower:200,upper:201},
     gyms:[{id:1,available:true,energy:5,dots:{strength:4}}],perk:1,happiness:5000,available:50,maxTrains:10,budgetLedger:ledger});
@@ -279,8 +279,8 @@ test('estimator stops internally at its remaining work allowance', () => {
 });
 
 test('immediate transition uses natural maximum and observed boosted happiness', () => {
-  const { progression }=require('./nice-long-term');
-  const { GYM_BY_NAME }=require('./web/gym_advisor_web');
+  const { progression }=require('../src/nice-long-term');
+  const { GYM_BY_NAME }=require('../web/gym_advisor_web');
   const gyms=[...new Map([...GYM_BY_NAME.values()].filter(g=>g.id<=15).map(g=>[g.id,{...g,available:true}])).values()];
   const args={stat:'strength',current:{kind:'precise',value:'100',protected:false},target:{lower:6969,upper:6970},
     gyms,perk:1.1016000000000001,happiness:4970,naturalHappinessMax:5025,available:150,maxTrains:15,transitionWindow:700};
@@ -290,7 +290,7 @@ test('immediate transition uses natural maximum and observed boosted happiness',
 });
 
 test('selection cannot exceed a one-unit estimator ledger or authorize an incomplete estimate', () => {
-  const { createPlanningBudget, selectLongTerm }=require('./nice-long-term');
+  const { createPlanningBudget, selectLongTerm }=require('../src/nice-long-term');
   const ledger=createPlanningBudget({targetWork:400000,estimatorWork:1,assignments:100,transitionWork:100,localWork:100,localBytes:100,handoffs:1});
   const stats={strength:{kind:'native',value:'60',protected:false},speed:{kind:'native',value:'416',protected:false},
     defense:{kind:'native',value:'696969',protected:true},dexterity:{kind:'native',value:'0',protected:true}};

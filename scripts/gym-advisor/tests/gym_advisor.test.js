@@ -64,7 +64,7 @@ function loadAdvisor(edition, saved = {}, pdaBridge = false) {
     querySelectorAll: selector => selector.startsWith('#barHappy') ? fixture.bars : [],
     addEventListener: (type, handler) => listeners.set(type, handler)
   };
-  const source = readFileSync(join(__dirname, edition, `gym_advisor_${edition}.js`), 'utf8');
+  const source = readFileSync(join(__dirname, '..', edition, `gym_advisor_${edition}.js`), 'utf8');
   // Expose closure state only in this VM; stop before mounting styles, observers or timers.
   const hooks = `globalThis.advisor = {
     readCurrentPage, refresh, trackTrainingCompletion, updateNativeCounts, pageContext, loadPerks,
@@ -108,7 +108,7 @@ for (const edition of ['web', 'pda']) {
   });
 
   test(`${edition}: gain preview styling excludes both restricted tile classes`, () => {
-    const source = readFileSync(join(__dirname, edition, `gym_advisor_${edition}.js`), 'utf8');
+    const source = readFileSync(join(__dirname, '..', edition, `gym_advisor_${edition}.js`), 'utf8');
     const selector = source.match(/([^\n{}]+)::after\s*\{\s*content:attr\(data-tga-gain\)/)?.[1].trim();
     assert.equal(selector, '#gymroot li[data-tga-gain]:not(.tt-gym-locked):not(.tga-blocked)');
   });

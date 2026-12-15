@@ -2,8 +2,8 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { screen } = require('./nice-screen');
-const { evaluateAllocations } = require('./nice-allocation');
+const { screen } = require('../src/nice-screen');
+const { evaluateAllocations } = require('../src/nice-allocation');
 
 const limits = { maxWork: 20_000_000, maxBytes: 32_000_000, maxProfileWork: 5_000_000,
   maxProfileBytes: 10_000_000, maxPathsPerOrder: 4, maxBlocks: 100_000, maxIntervals: 100_000,

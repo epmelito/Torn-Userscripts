@@ -10,7 +10,7 @@ for (const edition of ['web', 'pda']) {
     let buttons = [];
     const document = { querySelector: () => ({ querySelectorAll: () => buttons }) };
     const localStorage = { getItem: key => store.get(key) ?? null, setItem: (key, value) => store.set(key, value) };
-    const source = readFileSync(join(__dirname, edition, `gym_advisor_${edition}.js`), 'utf8')
+    const source = readFileSync(join(__dirname, '..', edition, `gym_advisor_${edition}.js`), 'utf8')
       .replace("  if (typeof document === 'undefined') return;", '  return;');
     const context = { module: { exports: {} }, document, localStorage, window: {} };
     vm.runInNewContext(source, context);
@@ -59,7 +59,7 @@ for (const edition of ['web', 'pda']) {
     const document = { querySelector: () => ({ querySelectorAll: () => buttons }) };
     const localStorage = { getItem: key => store.get(key) ?? null,
       setItem: (key, value) => { writes++; store.set(key, value); } };
-    const source = readFileSync(join(__dirname, edition, `gym_advisor_${edition}.js`), 'utf8')
+    const source = readFileSync(join(__dirname, '..', edition, `gym_advisor_${edition}.js`), 'utf8')
       .replace("  if (typeof document === 'undefined') return;", '  return;');
     const context = { module: { exports: {} }, document, localStorage, window: {} };
     vm.runInNewContext(source, context);

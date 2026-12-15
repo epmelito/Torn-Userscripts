@@ -1,8 +1,8 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const web = require('./web/gym_advisor_web.js');
+const web = require('../web/gym_advisor_web.js');
 global.window = {};
-const pda = require('./pda/gym_advisor_pda.js');
+const pda = require('../pda/gym_advisor_pda.js');
 delete global.window;
 const expected = {
   strength: [2.558152414238066, 4410.46444679689, 22170.04661, 22485.47351],
