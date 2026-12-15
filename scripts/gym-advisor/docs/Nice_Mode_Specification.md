@@ -185,3 +185,31 @@ Global and local calculation reuse and precision-cache retention are accepted. C
 Browser benchmark medians were 35.3 ms for the recorded-account fixture and 30.3 ms for recovery; cached calculations took at most 0.2 ms, with one 53 ms long task. Independent verification passed all 195 Gym Advisor tests and 26 cached-versus-fresh recommendation comparisons. Synchronous execution is retained provisionally; workers and cooperative scheduling are deferred.
 
 Live Torn performance, peak memory, high-stat search coverage and PDA verification remain outstanding. The interface must use current top-level affordability, not historical affordability in cached supporting evidence. Nice remains dormant pending its interface and training protection.
+
+### WP04.3 integrated verification checkpoint
+
+WP04 implementation is provisionally accepted at source level for Web and PDA: the integrated Nice planner and session, current recommendation and training protection, opt-in bounded diagnostics with Settings and JSON export, and unified API onboarding and key validation are implemented. Independent verification reported 348 passing tests; one private benchmark test was skipped because its fixture paths were unavailable. This checkpoint does not claim that skipped replay or live platform verification passed.
+
+API lifecycle corrections A01 and A02 are accepted: returning to normal mode resumes missing or expired acquisition while reusing valid evidence; shared requests have a 12-second deadline, independent consumer cancellation and explicit retry after expiry. Late responses must not replace newer evidence. These are source-level and fixture findings, not proof of device behavior.
+
+Diagnostic history is in memory only, limited to 500 events and 512 KiB of charged size, and lost on a full reload or new document. FIFO eviction can separate correlated events. Fresh-planner replay is supported for captured normalized inputs, but retained assignments, caches, prior ledger usage and asynchronous acquisition are not fully reconstructed. Exports can contain private battle stats and gameplay information; review them before sharing. See [Diagnostics](Diagnostics.md) for recording and export details.
+
+Live verification remains open for Tampermonkey and Torn PDA, including actual API and key behavior, dynamic navigation and remounts, specialist gym eligibility, log delivery latency and same-second ambiguity, precision continuity, export fallback, browser responsiveness and peak memory. Conditional planning estimates and selective coverage remain subject to model uncertainty and computational limits. This provisional checkpoint does not establish a completion guarantee or final WP05 acceptance.
+
+### Personal UAT and controlled beta acceptance
+
+Personal UAT is acceptable when the applicable checklist below is completed on the user's actual Web and PDA environments during ordinary use, with observed failures recorded and consequential defects resolved or explicitly accepted. Personal verification does not require spending energy specifically to test Nice: inspect recommendations and protection without training, and use ordinary gameplay only when the user independently chooses to train.
+
+Controlled beta is acceptable when consenting testers genuinely pursuing the Nice merit can use the supported editions, understand that recommendations are conditional, and voluntarily provide reviewed diagnostic exports for representative recommendations, manual training outcomes, precision acquisition and replanning. Review evidence for safety, correctness, actionable failures, responsiveness and privacy; investigate consequential discrepancies and resolve them or explicitly record their limitations before broader acceptance. Beta participation does not require extra training solely for testing. Record platform, app/browser version, relevant state, observed versus expected behavior and any missing or evicted evidence without collecting credentials or raw API responses.
+
+### Live verification checklist
+
+Use ordinary gameplay and no extra energy solely for verification. Check Web/Tampermonkey and Torn PDA separately where available; record platform versions and outcomes.
+
+- **Normal mode:** Check current stats, energy, happiness, selected gyms, gain estimates and allocations; observe refresh and remount behavior during ordinary navigation.
+- **Nice mode:** Without training, inspect conditional targets, recommended action, affordability, wrong-gym/count protection, locks, stale evidence and recovery/limit messages. Confirm mode exit and re-entry restore the expected controls.
+- **Manual override and war stacking:** Toggle each mode and confirm its intended controls, restrictions and restoration across mode changes and rerenders.
+- **API onboarding:** Verify normal-only and Nice-compatible keys, guidance for unverified and insufficient permissions, replacement failure preserving the working key, PDA key fallback, automatic acquisition and return to normal mode. Check timeouts and retry behavior when naturally encountered; do not generate unnecessary requests.
+- **Diagnostics:** Opt in, confirm context and event count, disable and re-enable, export and clear. Check local download or selectable JSON fallback, eviction notice when applicable, credential exclusion and privacy before sharing. Confirm reload clears in-memory history.
+- **Performance:** During representative ordinary use, observe startup, recommendation and control responsiveness, rerenders, long tasks and memory on each platform. Capture comparable browser traces and request counts when practical; record device, workload and limitations. Do not infer a performance guarantee from synthetic results.
+- **Consenting merit beta:** During genuine attempts, compare advice with manually observed training outcomes, subsequent precision and replanning, including delayed or ambiguous logs and recovery. Export evidence before eviction or reload and document unresolved cases without overstating model certainty.

@@ -14,7 +14,7 @@ const DEFAULTS = {
 
 // Session-owned state: only energy and precise fractional readings may change
 // without refreshing the assignment. No plan survives an identity reset.
-function createPlanner() {
+function createPlanner({ onDiagnostic } = {}) {
   let retained, signature, selection, globalPlan, globalCache, localCache;
   function plan({ stats, gyms, perks, happiness, naturalHappinessMax, sessionEnergy, available,
     activeGym, limits = DEFAULTS, budgetLedger, recalculate = false }) {
@@ -25,16 +25,29 @@ function createPlanner() {
         !Number.isFinite(happiness) || happiness < 0 || happiness > 99999 || !Array.isArray(gyms) || !perks ||
         (naturalHappinessMax != null && (!Number.isFinite(naturalHappinessMax) || naturalHappinessMax < 0 || naturalHappinessMax > 99999)))
       return { status: 'unavailable', account };
+    // Native discovery inserts the active gym first. Canonical catalogue order
+    // is a stable tie-break, not a preference for the currently active gym.
+    const gymOrder = gym => JSON.stringify([gym?.id ?? null, gym?.name ?? '', gym?.energy ?? null,
+      gym?.available ?? null, STATS.map(stat => gym?.dots?.[stat] ?? null)]);
+    gyms = [...gyms].sort((a, b) => {
+      const aId = Number.isSafeInteger(a?.id) ? a.id : Infinity;
+      const bId = Number.isSafeInteger(b?.id) ? b.id : Infinity;
+      if (aId !== bId) return aId < bId ? -1 : 1;
+      const aKey = gymOrder(a), bKey = gymOrder(b);
+      return aKey < bKey ? -1 : aKey > bKey ? 1 : 0;
+    });
     const ledger = budgetLedger || createPlanningBudget(limits.budget);
     const key = JSON.stringify([STATS.map(s => [account.stats[s].integer, account.stats[s].protected, perks[s]]),
       gyms, happiness, naturalHappinessMax ?? null, sessionEnergy, limits.selection]);
     if (recalculate || !retained || signature !== key) {
+      onDiagnostic?.('fresh');
       selection = selectLongTerm({ stats, gyms, perks, happiness,
         restoredHappiness: naturalHappinessMax ?? happiness, sessionEnergy, limits: limits.selection,
         previousPlan: recalculate ? null : retained, budgetLedger: ledger });
       retained = selection.plan || null;
       signature = retained ? key : null;
     }
+    else onDiagnostic?.('retained');
     if (!retained) return { ...selection, budget: ledger.snapshot() };
     const base = { account, plan: retained, selection, estimatedRemainingEnergy: retained.estimatedEnergy };
     // Compare complete near-term allocations using the accepted global policy.
@@ -49,12 +62,14 @@ function createPlanner() {
       // route can actually be completed for that amount. Affordability is
       // evaluated separately against the current energy.
       const horizon = Math.min(Math.max(sessionEnergy, retained.estimatedEnergy), retained.estimatedEnergy * 2);
-      const cacheKey = JSON.stringify([stats, gyms, perks, happiness, horizon, limits, activeGym]);
+      const cacheKey = JSON.stringify([stats, gyms, perks, happiness, horizon, limits]);
       if (!recalculate && globalCache?.key === cacheKey) {
+        onDiagnostic?.('global');
         const saved = globalCache.result;
         const affordable = saved.recommendation.action.cost <= available;
         return { ...base, ...saved, status: affordable ? 'candidate' : 'insufficient-energy',
-          recommendation: { ...saved.recommendation, affordable }, longTermPlan: retained,
+          recommendation: { ...saved.recommendation, affordable,
+            gymMatches: activeGym === undefined ? null : saved.recommendation.action.gym.id === activeGym }, longTermPlan: retained,
           phase: 'global', budget: ledger.snapshot() };
       }
       if (!work || !bytes || !ledger.charge('handoffs', 1))
@@ -92,12 +107,13 @@ function createPlanner() {
     const cheapest = Math.min(...gyms.filter(g => g.available && g.dots?.[stat] > 0).map(g => g.energy));
     if (!Number.isFinite(cheapest)) return { ...base, status: 'unavailable', budget: ledger.snapshot() };
     const localKey = JSON.stringify([stats, gyms, perks, happiness, naturalHappinessMax, sessionEnergy,
-      batchEnergy, limits, activeGym, target, stat]);
+      batchEnergy, limits, target, stat]);
     if (!recalculate && localCache?.key === localKey) {
+      onDiagnostic?.('local');
       const saved = localCache.result;
       const affordable = saved.recommendation.action.cost <= available;
       return { ...saved, ...base, status: affordable ? 'candidate' : 'insufficient-energy',
-        recommendation: { ...saved.recommendation, affordable }, budget: ledger.snapshot() };
+        recommendation: { ...saved.recommendation, affordable, gymMatches: saved.recommendation.action.gym.id === activeGym }, budget: ledger.snapshot() };
     }
     const result = progression({ stat, current: stats[stat], target, recoveryGroups: target.recoveryGroups ?? [], gyms,
       perk: perks[stat], happiness, ...(naturalHappinessMax == null ? {} : { naturalHappinessMax }),

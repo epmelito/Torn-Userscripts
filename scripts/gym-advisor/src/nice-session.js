@@ -2,7 +2,10 @@
 
 const { createPlanner, DEFAULTS } = require('./nice-orchestration');
 const { createPlanningBudget } = require('./nice-long-term');
+const { permitsTraining } = require('./nice-protection');
 const { inspectAccount } = require('./nice-targets');
+const { project } = require('./nice-solver');
+const { recordPlannerDecision } = require('./diagnostics');
 
 const LOG_TYPES = { strength: 5300, defense: 5301, speed: 5302, dexterity: 5303 };
 const STATS = Object.keys(LOG_TYPES);
@@ -63,15 +66,19 @@ function readNativeGym({ document, location, catalogue, disabledByAdvisor, accou
   };
   const happiness = resource(happyText), energy = resource(energyText);
   if (happiness === null || happiness > 99999 || energy === null) return null;
-  const stats = {}, success = {};
+  const stats = {}, success = {}, restrictions = {};
   for (const stat of STATS) {
     const tile = root.querySelector(`li[class*="${stat}___"]`);
     const value = nativeDigits(tile?.querySelector('[class*="propertyValue"], .stat-value')?.textContent);
     if (value === null) return null;
-    const train = [...tile.querySelectorAll('button')].find(button => /^train$/i.test(button.textContent.trim()));
+    const train = [...tile.querySelectorAll('button, input[type=button], [role=button], a')]
+      .find(control => /^train$/i.test((control.textContent || control.value || '').trim()));
     if (!train) return null;
     const protectedStat = tile.classList.contains('tt-gym-locked') &&
       tile.querySelector('.tt-stat-checkbox')?.checked === true;
+    restrictions[stat] = { tornTools: tile.classList.contains('tt-gym-locked'),
+      checked: tile.querySelector('.tt-stat-checkbox')?.checked === true,
+      native: [...tile.classList].some(name => /^locked___/.test(name)) };
     success[stat] = [...tile.classList].some(name => /^success__/.test(name));
     stats[stat] = { kind: 'native', value, protected: protectedStat };
   }
@@ -96,9 +103,9 @@ function readNativeGym({ document, location, catalogue, disabledByAdvisor, accou
     else { gyms.delete(id); if (id === entry.id) return null; }
   }
   const energyMax = resource(energyMatch?.[2]), naturalHappinessMax = happyParts?.length === 2 ? resource(happyParts[1]) : null;
-  return { account, view: root, route: location.href, stats, success, happiness, energy, energyMax,
+  return { account, view: root, route: location.href, stats, success, restrictions, happiness, energy, energyMax,
     naturalHappinessMax: naturalHappinessMax !== null && naturalHappinessMax <= 99999 ? naturalHappinessMax : null,
-    gyms: [...gyms.values()], activeGym: entry.id };
+    gyms: [...gyms.values()].sort((a, b) => a.id - b.id), activeGym: entry.id };
 }
 
 function validateGymLog(payload, stat, snapshot, barrier, nowSeconds) {
@@ -121,47 +128,81 @@ function validateGymLog(payload, stat, snapshot, barrier, nowSeconds) {
   return { id: log.id, at: log.timestamp, stat, value: String(end) };
 }
 
-function createNiceSession({ read, readKey, request, parsePerks, plan, now = Date.now }) {
-  const planner = createPlanner();
+function createNiceSession({ read, readKey, request, parsePerks, plan, diagnostics, readAcquisition, now = Date.now, isActive = () => true }) {
+  let cacheKind, correlation, lastTrainingCorrelation, lastResult, lastInput;
+  const recording = () => diagnostics?.isEnabled();
+  const emit = (type, data, id = correlation) => diagnostics.record(type, data, id);
+  const planner = createPlanner({ onDiagnostic: kind => { if (recording()) cacheKind = kind; } });
   const runPlanner = plan || planner.plan;
-  let enabled = false, current, currentKey, previousPlan, precision, perks, verifiedAccount, permissions, gymData, intent, pending;
-  let lastGymRequestStamp = 0, lastLogRequestStamp = 0;
-  const trainingBarriers = new Map();
+  let enabled = false, suspended = false, current, currentKey, previousPlan, precision, perks, verifiedAccount, permissions, gymData, intent, pending;
+  let lastGymRequestStamp = 0, lastLogRequestStamp = 0, account;
+  const trainingBarriers = new Map(), suspendedIntents = new Map();
   function reset() {
+    if (recording()) emit('lifecycle', { status: 'reset' });
     pending?.abort();
     pending = undefined;
-    current = currentKey = previousPlan = precision = perks = verifiedAccount = permissions = gymData = intent = undefined;
+    current = currentKey = previousPlan = precision = perks = verifiedAccount = permissions = gymData = lastResult = lastInput = undefined;
     planner.reset();
   }
+  function suspend() {
+    if (!suspended && recording()) emit('lifecycle', { status: 'suspended' });
+    suspended = true;
+    pending?.abort();
+    pending = undefined;
+  }
+  function resume() { if (suspended && recording()) emit('lifecycle', { status: 'resumed' }); suspended = false; }
   function observe() {
     if (!enabled) return null;
+    if (suspended || !isActive()) { suspend(); return null; }
     const snapshot = read();
     const key = readKey();
     if (!snapshot) {
       reset();
       return null;
     }
+    if (account !== undefined && account !== snapshot.account) {
+      if (recording()) emit('lifecycle', { status: 'invalidated', reason: 'identity' });
+      if (intent) suspendedIntents.set(account, intent);
+      intent = suspendedIntents.get(snapshot.account);
+      suspendedIntents.delete(snapshot.account);
+      reset();
+      if (intent && recording() && intent.correlation === undefined) {
+        correlation = diagnostics.nextCorrelationId();
+        recordExistingIntent();
+      }
+    }
+    account = snapshot.account;
     const identityChanged = current && (current.account !== snapshot.account || current.view !== snapshot.view ||
       current.route !== snapshot.route || currentKey !== key);
-    if (identityChanged) reset();
+    if (identityChanged) { if (recording()) emit('lifecycle', { status: 'invalidated', reason: 'identity' }); reset(); }
     const membership = JSON.stringify(snapshot.gyms.map(gym => gym.id).sort((a, b) => a - b));
-    if (current && membership !== current.membership) gymData = undefined;
-    const signature = JSON.stringify([snapshot.stats, snapshot.success, snapshot.happiness, snapshot.naturalHappinessMax,
+    if (current && membership !== current.membership) { if (recording()) emit('lifecycle', { status: 'invalidated', reason: 'membership' }); gymData = undefined; }
+    const signature = JSON.stringify([snapshot.stats, snapshot.success, snapshot.restrictions, snapshot.happiness, snapshot.naturalHappinessMax,
       snapshot.energy, snapshot.energyMax, snapshot.gyms, snapshot.activeGym]);
     if (signature !== current?.signature) {
+      if (current && recording()) emit('lifecycle', { status: 'invalidated', reason: 'snapshot' });
       pending?.abort();
       pending = undefined;
       if (!current || JSON.stringify([snapshot.stats, snapshot.success, snapshot.happiness, snapshot.naturalHappinessMax,
         snapshot.energyMax, snapshot.gyms, snapshot.activeGym]) !== JSON.stringify([current.stats, current.success,
-        current.happiness, current.naturalHappinessMax, current.energyMax, current.gyms, current.activeGym])) precision = undefined;
+        current.happiness, current.naturalHappinessMax, current.energyMax, current.gyms, current.activeGym])) {
+        if (precision && recording()) emit('precision', { stage: 'invalidation', status: 'invalidated', reason: 'snapshot' });
+        precision = undefined;
+      }
       current = { ...snapshot, signature, membership };
       currentKey = key;
     }
     return current;
   }
-  function trainingStarted(stat) {
+  function evidenceExpiresAt() {
+    if (!enabled || suspended || !isActive() || !current || !permissions || !verifiedAccount || !perks || !gymData ||
+        gymData.activeGym !== current.activeGym) return 0;
+    return Math.min(perks.at, gymData.at) + 15 * 60 * 1000;
+  }
+  function evidenceFresh() { return evidenceExpiresAt() > now(); }
+  function trainingStarted(stat, action) {
     const snapshot = observe();
-    if (!snapshot?.stats[stat]) return;
+    if (!snapshot?.stats[stat] || intent) return false;
     planner.invalidateResults();
     pending?.abort();
     const at = Math.floor(now() / 1000);
@@ -169,36 +210,63 @@ function createNiceSession({ read, readKey, request, parsePerks, plan, now = Dat
     const prior = trainingBarriers.get(barrierKey);
     trainingBarriers.set(barrierKey, { at, previousId: precision?.[stat]?.id ?? null, outcome: prior?.outcome });
     pending = precision = undefined;
-    intent = { snapshot, stat, at };
+    if (recording()) emit('training', { stage: 'dispatch', status: 'started', action: { ...action, stat }, statsBefore: snapshot.stats, energyBefore: snapshot.energy, happinessBefore: snapshot.happiness });
+    intent = { snapshot, stat, at, correlation, action, expectedCost: action?.cost, startedAt: now(), seenClear: snapshot.success?.[stat] === false };
+    return true;
   }
-  function recordTraining(stat) {
-    if (!intent || intent.stat !== stat) return;
+  function recordTraining(stat = intent?.stat) {
+    if (!intent || intent.stat !== stat) return false;
     const snapshot = observe();
     const manual = intent;
-    if (!snapshot || manual?.stat !== stat || manual.snapshot.activeGym !== snapshot.activeGym ||
-        snapshot.success?.[stat] !== true) return;
+    if (!snapshot || manual?.stat !== stat || manual.snapshot.account !== snapshot.account) return false;
+    if (snapshot.success?.[stat] === false) manual.seenClear = true;
+    if (!manual.seenClear || manual.snapshot.activeGym !== snapshot.activeGym ||
+        snapshot.success?.[stat] !== true) return false;
     const before = manual.snapshot.stats[stat].value, after = snapshot.stats[stat].value;
     const energyUsed = manual.snapshot.energy - snapshot.energy;
-    const count = energyUsed / snapshot.gyms[0].energy;
+    const energyPerTrain = manual.snapshot.gyms.find(gym => gym.id === manual.snapshot.activeGym)?.energy;
+    const count = energyUsed / energyPerTrain;
     if (BigInt(after) < BigInt(before) || !integer(count) || !count ||
-        STATS.some(key => key !== stat && manual.snapshot.stats[key].value !== snapshot.stats[key].value)) return;
+        (manual.expectedCost !== undefined && energyUsed !== manual.expectedCost) ||
+        STATS.some(key => key !== stat && manual.snapshot.stats[key].value !== snapshot.stats[key].value)) return false;
+    if (recording()) lastTrainingCorrelation = manual.correlation;
+    if (recording()) emit('training', { stage: 'outcome', status: 'confirmed', action: { stat, gym: { id: snapshot.activeGym }, count, cost: energyUsed }, statsBefore: manual.snapshot.stats, statsAfter: snapshot.stats, energyBefore: manual.snapshot.energy, energyAfter: snapshot.energy, happinessBefore: manual.snapshot.happiness, happinessAfter: snapshot.happiness }, manual.correlation);
     intent = undefined;
-    if (manual.snapshot.success?.[stat] !== false) return;
     const barrier = trainingBarriers.get(snapshot.account + ':' + stat);
     if (barrier) barrier.outcome = { stat, account: snapshot.account, gym: snapshot.activeGym, before, after, count, energyUsed,
       from: manual.at, to: Math.floor(now() / 1000) };
+    return true;
+  }
+  function acknowledgeTraining() {
+    if (!intent || now() - intent.startedAt < 30000 || !observe() || !intent) return false;
+    if (recording()) emit('training', { stage: 'outcome', status: 'manual' }, intent.correlation);
+    intent = undefined;
+    reset();
+    return true;
   }
   async function calculate({ horizon, limits, preciseStat, recalculate = false }) {
+    if (recording() && !intent) {
+      correlation = diagnostics.nextCorrelationId();
+      if (lastTrainingCorrelation !== undefined) { emit('lifecycle', { status: 'active', reason: 'training', previousCorrelationId: lastTrainingCorrelation }); lastTrainingCorrelation = undefined; }
+    }
     const snapshot = observe();
     if (!snapshot) return { status: enabled ? 'missing-live-state' : 'disabled' };
-    if (intent) return { status: 'awaiting-training-outcome' };
+    if (intent) {
+      recordTraining();
+      if (intent) {
+        if (recording() && now() - intent.startedAt >= 30000 && !intent.reportedUnresolved) { emit('training', { stage: 'outcome', status: 'unresolved' }, intent.correlation); intent.reportedUnresolved = true; }
+        return { status: now() - intent.startedAt >= 30000 ? 'training-outcome-unresolved' : 'awaiting-training-outcome' };
+      }
+    }
     const qualification = inspectAccount(snapshot.stats);
     if (qualification.qualification === 'detected') return { status: 'qualified', account: qualification };
     const key = currentKey;
     if (!/^[a-z0-9]{16}$/i.test(key)) return { status: 'missing-api-key' };
     pending?.abort();
     const controller = new AbortController();
+    controller.diagnosticCorrelation = correlation;
     pending = controller;
+    const calculationId = () => controller.diagnosticCorrelation ?? (controller.diagnosticCorrelation = diagnostics?.nextCorrelationId());
     const live = () => observe() === snapshot && pending === controller && !controller.signal.aborted;
     async function get(path) {
       // PDA's promise-based bridge may have no transport abort handle.
@@ -210,12 +278,19 @@ function createNiceSession({ read, readKey, request, parsePerks, plan, now = Dat
         signal.addEventListener('abort', cancel, { once: true });
       });
       try {
-        return await Promise.race([request(path, key, signal), cancelled]);
+        return await Promise.race([request(path, key, signal, calculationId()), cancelled]);
+      } catch (error) {
+        if (signal.aborted && recording()) emit('lifecycle', { status: 'obsolete', reason: 'snapshot' }, calculationId());
+        throw error;
       } finally {
         signal.removeEventListener('abort', cancel);
       }
     }
     try {
+      const existing = readAcquisition?.(key);
+      if (existing?.permissions === true) permissions = true;
+      if (existing?.perks && now() - existing.perks.at < 15 * 60 * 1000 && !existing.perks.unknown?.length)
+        perks = { at: existing.perks.at, factors: existing.perks.factors };
       if (!permissions) {
         const info = await get('/v2/key/info');
         if (!live()) return { status: 'obsolete' };
@@ -228,6 +303,11 @@ function createNiceSession({ read, readKey, request, parsePerks, plan, now = Dat
         if (profile?.profile?.id !== snapshot.account) return { status: 'account-unverified' };
         verifiedAccount = true;
       }
+      const latestPerks = readAcquisition?.(key)?.perks;
+      if ((!perks || now() - perks.at >= 15 * 60 * 1000) && latestPerks &&
+          now() - latestPerks.at < 15 * 60 * 1000 && !latestPerks.unknown?.length)
+        perks = { at: latestPerks.at, factors: latestPerks.factors };
+      if (recording()) emit('api', { selection: 'perks', cache: !perks ? 'miss' : now() - perks.at >= 15 * 60 * 1000 ? 'stale' : 'hit' }, calculationId());
       if (!perks || now() - perks.at >= 15 * 60 * 1000) {
         const payload = await get(`/v2/user/perks?timestamp=${now()}`);
         const categories = ['faction', 'job', 'property', 'education', 'enhancer', 'book', 'stock', 'merit'];
@@ -238,6 +318,7 @@ function createNiceSession({ read, readKey, request, parsePerks, plan, now = Dat
         if (parsed.unknown.length) return { status: 'perks-unverified' };
         perks = { at: now(), factors: parsed.factors };
       }
+      if (recording()) emit('api', { selection: 'gym', cache: !gymData ? 'miss' : gymData.activeGym !== snapshot.activeGym || now() - gymData.at >= 15 * 60 * 1000 ? 'stale' : 'hit' }, calculationId());
       if (!gymData || gymData.activeGym !== snapshot.activeGym || now() - gymData.at >= 15 * 60 * 1000) {
         lastGymRequestStamp = Math.max(now(), lastGymRequestStamp + 1);
         const payload = await get(`/v2/user/gym?timestamp=${lastGymRequestStamp}`);
@@ -261,10 +342,24 @@ function createNiceSession({ read, readKey, request, parsePerks, plan, now = Dat
       const ledger = plan ? undefined : createPlanningBudget(planningLimits.budget);
       let firstPass = true;
       const runPlan = () => {
-        const result = runPlanner({ stats, gyms, activeGym: snapshot.activeGym, perks: perks.factors,
+        const input = { stats, gyms, activeGym: snapshot.activeGym, perks: perks.factors,
           happiness: snapshot.happiness, naturalHappinessMax: snapshot.naturalHappinessMax,
           sessionEnergy: snapshot.energyMax, available: snapshot.energy, energyBudget: horizon,
-          limits: planningLimits, budgetLedger: ledger, previousPlan, recalculate: firstPass && recalculate });
+          limits: planningLimits, budgetLedger: ledger, previousPlan, recalculate: firstPass && recalculate };
+        const tracing = recording();
+        let started;
+        if (tracing) { cacheKind = undefined; emit('planner_input', { ...input, source: 'calculated' }, calculationId()); started = performance.now(); }
+        const result = runPlanner(input);
+        if (tracing) {
+          const recommendation = result.recommendation;
+          const action = recommendation?.action, stat = recommendation?.stat;
+          const start = Number(stats[stat]?.value);
+          const projection = action && Number.isFinite(start) && Number.isInteger(action.count) && action.count <= 1500
+            ? project([start, start], snapshot.happiness, action.gym, stat, perks.factors[stat], action.count, 0, 0) : null;
+          recordPlannerDecision(diagnostics, result, input, calculationId(), 'calculated', cacheKind,
+            performance.now() - started, projection ? projection.range[0] - start : undefined);
+        }
+        lastInput = input; lastResult = result;
         firstPass = false;
         return result;
       };
@@ -278,28 +373,47 @@ function createNiceSession({ read, readKey, request, parsePerks, plan, now = Dat
           if (!live()) return { status: 'obsolete' };
           const barrier = trainingBarriers.get(snapshot.account + ':' + wanted);
           const reading = validateGymLog(log, wanted, snapshot, barrier, Math.floor(now() / 1000));
-          if (!reading) break;
+          if (!reading) { if (recording()) emit('precision', { stage: 'acquisition', status: 'rejected' }, calculationId()); break; }
           precision = { ...precision, [wanted]: reading };
+          if (recording()) emit('precision', { stage: 'acquisition', status: 'accepted', stats: { [wanted]: { kind: 'precise', value: reading.value } } }, calculationId());
           stats[wanted] = { ...stats[wanted], kind: 'precise', value: reading.value };
           result = runPlan();
           wanted = result.status === 'precision-required' ? result.precision?.stat : null;
         } catch (_) {
           if (!live()) return { status: 'obsolete' };
+          if (recording()) emit('precision', { stage: 'acquisition', status: 'failure' }, calculationId());
           // A failed scoped lookup leaves the native interval in use.
           break;
         }
       }
       if (!live()) return { status: 'obsolete' };
+      if (!evidenceFresh()) return { status: 'evidence-expired' };
       previousPlan = result.plan;
       return result;
     } catch (error) {
+      if (recording()) emit('lifecycle', { status: live() ? 'acquisition-failed' : 'obsolete' }, calculationId());
       return live() ? { status: 'acquisition-failed', apiCode: error.apiCode ?? null } : { status: 'obsolete' };
     } finally {
       if (pending === controller) pending = undefined;
     }
   }
-  return { enable: () => { enabled = true; }, disable: () => { enabled = false; reset(); },
-    invalidate: reset, observe, trainingStarted, recordTraining, calculate, get enabled() { return enabled; } };
+  function beginDiagnostics(result) {
+    if (!recording() || !enabled) return;
+    correlation = diagnostics.nextCorrelationId();
+    if (pending) pending.diagnosticCorrelation = correlation;
+    if (result && result === lastResult && lastInput) {
+      emit('planner_input', { ...lastInput, source: 'previously-calculated' });
+      recordPlannerDecision(diagnostics, result, lastInput, correlation, 'previously-calculated');
+    }
+    if (intent) recordExistingIntent();
+  }
+  function recordExistingIntent() {
+    intent.correlation = correlation;
+    emit('training', { stage: 'dispatch', status: 'pending', source: 'previously-observed', statsBefore: intent.snapshot.stats,
+      action: { ...intent.action, stat: intent.stat }, energyBefore: intent.snapshot.energy, happinessBefore: intent.snapshot.happiness });
+  }
+  return { enable: () => { enabled = true; suspended = false; }, disable: () => { enabled = false; reset(); },
+    suspend, resume, invalidate: reset, observe, beginDiagnostics, trainingStarted, recordTraining, acknowledgeTraining, calculate, evidenceFresh, evidenceExpiresAt, get correlationId() { return correlation; }, get hasTrainingIntent() { return !!intent; }, get enabled() { return enabled; } };
 }
 
-module.exports = { createNiceSession, readNativeGym, nativeDigits, validateGymLog, validatePermissions, readSelfAccount, KEY_URL };
+module.exports = { createNiceSession, readNativeGym, nativeDigits, validateGymLog, validatePermissions, readSelfAccount, KEY_URL, permitsTraining };

@@ -1,4 +1,4 @@
-﻿'use strict';
+'use strict';
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -7,7 +7,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const session = require('../src/nice-session');
-const pda = { window: {}, module: { exports: {} }, AbortController };
+const pda = { window: {}, module: { exports: {} }, AbortController, performance };
 vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../pda/gym_advisor_pda.js'), 'utf8'), pda);
 const editions = [require('../web/gym_advisor_web'), pda.module.exports];
 
@@ -88,6 +88,11 @@ test('native normalization accepts exact digits and only the active usable catal
   assert.equal(normalized.naturalHappinessMax, 5025);
   assert.equal(normalized.energyMax, 100);
   assert.equal(normalized.stats.strength.value, '1001');
+  control.textContent = ''; control.value = 'Train';
+  assert.ok(session.readNativeGym(input));
+  control.value = 'Other';
+  assert.equal(session.readNativeGym(input), null);
+  control.textContent = 'Train';
   assert.equal(normalized.stats.strength.protected, false);
   assert.deepEqual(normalized.gyms.map(g => [g.id, g.available]), [[1, true]]);
   assert.equal(session.readNativeGym({ ...input, disabledByAdvisor: new WeakMap() }).stats.strength.protected, false);
@@ -219,6 +224,12 @@ test('native gym and protection signals do not confuse affordability, advisor lo
   let result = session.readNativeGym(args);
   assert.deepEqual(result.gyms.map(g => g.id), [1, 2]);
   assert.equal(result.stats.strength.protected, false);
+  assert.equal(result.restrictions.strength.native, true);
+  root.innerText = 'Welcome to Other! You have 0 / 100 energy available';
+  result = session.readNativeGym(args);
+  assert.equal(result.activeGym, 2);
+  assert.deepEqual(result.gyms.map(g => g.id), [1, 2]);
+  root.innerText = 'Welcome to Example! You have 0 / 100 energy available';
   lock = true; checked = true; result = session.readNativeGym(args);
   assert.equal(result.stats.strength.protected, true);
   checked = false; result = session.readNativeGym(args);
@@ -249,8 +260,7 @@ test('a previous success class cannot establish a fresh manual outcome', async (
   const h = harness(session, { proveContinuity: () => true });
   h.page.stats.speed.value = '6969'; h.page.success.strength = true;
   h.runtime.enable(); h.train();
-  assert.equal((await h.runtime.calculate({ preciseStat: 'strength', horizon: 10 })).status, 'candidate');
-  assert.equal(h.planned.at(-1).stats.strength.kind, 'native');
+  assert.equal((await h.runtime.calculate({ preciseStat: 'strength', horizon: 10 })).status, 'awaiting-training-outcome');
 });
 
 test('native membership changes refresh only gym availability with a fresh request', async () => {
@@ -389,4 +399,329 @@ test('training another stat does not erase the first observed outcome', async ()
     data: { ...log.data, gym: 2, strength_before: '66.10000000', strength_after: 66.2 } };
   await h.runtime.calculate({ preciseStat: 'strength', horizon: 10 });
   assert.equal(h.planned.at(-1).stats.strength.kind, 'native');
+});
+
+
+test('unresolved training survives invalidation, suspension and same-account remount', async () => {
+  const h = harness(); h.page.stats.speed.value = '6969'; h.runtime.enable();
+  await h.runtime.calculate({});
+  assert.equal(h.runtime.trainingStarted('strength'), true);
+  assert.equal(h.runtime.trainingStarted('strength'), false);
+  h.runtime.invalidate();
+  assert.equal((await h.runtime.calculate({})).status, 'awaiting-training-outcome');
+  h.runtime.disable(); h.page = { ...h.page, view: {} }; h.runtime.enable();
+  assert.equal((await h.runtime.calculate({})).status, 'awaiting-training-outcome');
+  h.page = { ...h.page, energy: 10, stats: { ...h.page.stats, strength: { ...h.page.stats.strength, value: '69' } } };
+  assert.equal(h.runtime.recordTraining(), false);
+  assert.equal((await h.runtime.calculate({})).status, 'awaiting-training-outcome');
+  h.page = { ...h.page, success: { strength: true } };
+  assert.equal(h.runtime.recordTraining(), true);
+  assert.equal((await h.runtime.calculate({})).status, 'candidate');
+});
+
+test('unconfirmed actions require explicit recovery after a bounded wait and remain account isolated', async () => {
+  const h = harness(); h.page.stats.speed.value = '6969'; h.runtime.enable();
+  h.runtime.trainingStarted('strength'); h.runtime.invalidate();
+  assert.equal(h.runtime.acknowledgeTraining(), false);
+  h.advance(30000);
+  assert.equal((await h.runtime.calculate({})).status, 'training-outcome-unresolved');
+  assert.equal(h.runtime.acknowledgeTraining(), true);
+  assert.equal((await h.runtime.calculate({})).status, 'candidate');
+  h.runtime.trainingStarted('strength'); h.runtime.invalidate();
+  h.page = { ...h.page, account: 2 };
+  assert.notEqual((await h.runtime.calculate({})).status, 'awaiting-training-outcome');
+  h.page = { ...h.page, account: 1 };
+  assert.equal((await h.runtime.calculate({})).status, 'awaiting-training-outcome');
+});
+
+
+test('a different energy expenditure cannot confirm the authorized action', async () => {
+  const h = harness(); h.page.stats.speed.value = '6969'; h.runtime.enable();
+  h.runtime.trainingStarted('strength', { cost: 10 });
+  h.page = { ...h.page, energy: 10, success: { strength: true } };
+  assert.equal(h.runtime.recordTraining(), false);
+  assert.equal((await h.runtime.calculate({})).status, 'awaiting-training-outcome');
+});
+
+
+test('expired evidence blocks authorization until both consequential caches refresh', async () => {
+  let failRefresh = false;
+  const h = harness(session, { request: async url => {
+    if (url === '/v2/key/info') return { info: { selections: { user: ['basic','gym','perks','log'] }, access: { log: { custom_permissions: false } } } };
+    if (url === '/v2/user/basic') return { profile: { id: 1 } };
+    if (url.startsWith('/v2/user/perks')) {
+      if (failRefresh) throw Error('unavailable');
+      return { perks: Object.fromEntries(['faction','job','property','education','enhancer','book','stock','merit'].map(x => [x, []])) };
+    }
+    if (url.startsWith('/v2/user/gym')) return { gym: { id: 1, unlocked_gyms: [{ id: 1, available: true }] } };
+    throw Error('unexpected request');
+  } });
+  h.page.stats.speed.value = '6969'; h.runtime.enable();
+  assert.equal((await h.runtime.calculate({})).status, 'candidate');
+  assert.equal(h.runtime.evidenceFresh(), true);
+  h.advance(15 * 60 * 1000);
+  assert.equal(h.runtime.evidenceFresh(), false);
+  failRefresh = true;
+  assert.equal((await h.runtime.calculate({})).status, 'acquisition-failed');
+  assert.equal(h.runtime.evidenceFresh(), false);
+  failRefresh = false;
+  assert.equal((await h.runtime.calculate({})).status, 'candidate');
+  assert.equal(h.runtime.evidenceFresh(), true);
+  h.runtime.invalidate();
+  assert.equal(h.runtime.evidenceFresh(), false);
+});
+
+test('restriction-only state changes invalidate the observed snapshot', () => {
+  const h = harness(); h.runtime.enable();
+  h.page = { ...h.page, restrictions: { strength: { tornTools: false, checked: false, native: false } } };
+  const before = h.runtime.observe();
+  h.page = { ...h.page, restrictions: { strength: { tornTools: true, checked: false, native: false } } };
+  const locked = h.runtime.observe();
+  assert.notEqual(locked, before);
+  h.page = { ...h.page, restrictions: { strength: { tornTools: false, checked: false, native: false } } };
+  assert.notEqual(h.runtime.observe(), locked);
+});
+
+
+test('superseded evidence refresh cannot make an old session fresh', async () => {
+  let delay = false, finish;
+  const perksPayload = { perks: Object.fromEntries(['faction','job','property','education','enhancer','book','stock','merit'].map(x => [x, []])) };
+  const h = harness(session, { request: async url => {
+    if (url === '/v2/key/info') return { info: { selections: { user: ['basic','gym','perks','log'] }, access: { log: { custom_permissions: false } } } };
+    if (url === '/v2/user/basic') return { profile: { id: 1 } };
+    if (url.startsWith('/v2/user/perks')) return delay ? new Promise(resolve => { finish = resolve; }) : perksPayload;
+    return { gym: { id: 1, unlocked_gyms: [{ id: 1, available: true }] } };
+  } });
+  h.page.stats.speed.value = '6969'; h.runtime.enable();
+  assert.equal((await h.runtime.calculate({})).status, 'candidate');
+  h.advance(15 * 60 * 1000); delay = true;
+  const pending = h.runtime.calculate({});
+  assert.equal(typeof finish, 'function');
+  h.runtime.invalidate(); finish(perksPayload);
+  assert.equal((await pending).status, 'obsolete');
+  assert.equal(h.runtime.evidenceFresh(), false);
+});
+
+
+test('Beach Bods native Dexterity lock remains eligible in planner inputs', async () => {
+  const beach = editions[0].GYM_BY_NAME.get('beach bods');
+  assert.equal(beach.dots.dexterity, 0);
+  const tile = stat => ({ classList: Object.assign(stat === 'dexterity' ? ['locked___gym'] : [], { contains: () => false }),
+    querySelector: selector => selector === '.tt-stat-checkbox' ? null : { textContent: stat === 'strength' ? '69' : '100' },
+    querySelectorAll: () => [{ textContent: 'Train' }] });
+  const root = { innerText: 'Welcome to Beach Bods! You have 100 / 150 energy available',
+    querySelector: selector => tile(['strength','defense','speed','dexterity'].find(stat => selector.includes(stat))), querySelectorAll: () => [] };
+  const doc = { visibilityState: 'visible', hasFocus: () => true, querySelector: selector => selector === '#gymroot' ? root : { textContent: '5,025 / 5,025' } };
+  const native = session.readNativeGym({ document: doc, location: { pathname: '/gym.php', href: '/gym.php' },
+    catalogue: editions[0].GYM_BY_NAME, account: 1 });
+  assert.equal(native.restrictions.dexterity.native, true);
+  assert.equal(native.stats.dexterity.protected, false);
+  const h = harness(session, { read: () => native, request: async url => {
+    if (url === '/v2/key/info') return { info: { selections: { user: ['basic','gym','perks','log'] }, access: { log: { custom_permissions: false } } } };
+    if (url === '/v2/user/basic') return { profile: { id: 1 } };
+    if (url.startsWith('/v2/user/perks')) return { perks: Object.fromEntries(['faction','job','property','education','enhancer','book','stock','merit'].map(x => [x, []])) };
+    return { gym: { id: beach.id, unlocked_gyms: [{ id: beach.id, available: true }] } };
+  } });
+  h.runtime.enable();
+  assert.equal((await h.runtime.calculate({})).status, 'candidate');
+  assert.equal(h.planned[0].stats.dexterity.protected, false);
+});
+
+test('embedded sessions correlate planner, observed training and replan evidence', async () => {
+  for (const edition of editions) {
+    const api = edition.createNiceRuntime(), d = api.createDiagnostics(); d.enable();
+    const h = harness(api, { diagnostics: d, plan: input => ({ status: 'candidate', phase: 'progression',
+      plan: { targets: { strength: { lower: 69, upper: 70, energy: 5 } } }, estimatedRemainingEnergy: 5,
+      recommendation: { stat: 'strength', action: { gym: input.gyms[0], count: 1, cost: 5 }, immediateEnergy: 5, recovery: { status: 'unresolved-on-miss', optimisticAllocationLowerBound: 20 } },
+      budget: { used: { targetWork: 10 } } }) });
+    h.page.energyMax = 150; h.runtime.enable(); await h.runtime.calculate({ horizon: 10 });
+    await h.runtime.calculate({ horizon: 10 });
+    const first = h.runtime.correlationId;
+    h.runtime.trainingStarted('strength', { gym, count: 1, cost: 5 });
+    h.page = { ...h.page, energy: 10, success: { strength: true }, stats: { ...h.page.stats, strength: { ...h.page.stats.strength, value: '69' } } };
+    assert.equal(h.runtime.recordTraining(), true);
+    await h.runtime.calculate({ horizon: 10 });
+    const events = JSON.parse(d.exportJSON()).events;
+    assert(events.some(e => e.type === 'planner_input' && e.correlationId === first));
+    assert(events.some(e => e.type === 'decision' && e.data.action?.cost === 5 && e.correlationId === first));
+    assert(events.some(e => e.type === 'training' && e.data.status === 'confirmed' && e.correlationId === first));
+    assert(events.some(e => e.type === 'recovery' && e.data.status === 'unresolved-on-miss' && e.data.optimisticAllocationLowerBound === 20));
+    assert(events.some(e => e.type === 'lifecycle' && e.data.reason === 'snapshot'));
+    assert(events.some(e => e.type === 'lifecycle' && e.data.previousCorrelationId === first));
+    assert(events.some(e => e.type === 'api' && e.data.cache === 'hit'));
+  }
+});
+
+test('real embedded planner records bounded inputs, cache behavior and exhausted limits', async () => {
+  const { createPlanner, DEFAULTS } = require('../src/nice-orchestration');
+  for (const edition of editions) {
+    const api = edition.createNiceRuntime(), d = api.createDiagnostics(); d.enable();
+    const h = harness(api, { diagnostics: d, plan: undefined });
+    h.page.energyMax = 150; h.page.gyms = [{ ...gym, name: 'Premier Fitness' }]; h.runtime.enable();
+    const first = await h.runtime.calculate({ horizon: 10 });
+    await h.runtime.calculate({ horizon: 10 });
+    const events = JSON.parse(d.exportJSON()).events;
+    const captured = events.find(e => e.type === 'planner_input').data;
+    assert.deepEqual(JSON.parse(JSON.stringify(createPlanner().plan(captured))), JSON.parse(JSON.stringify(first)));
+    assert(events.some(e => e.type === 'decision' && ['retained', 'global', 'local'].includes(e.data.cache)));
+    const limited = harness(api, { diagnostics: d, plan: undefined }); limited.page.energyMax = 150; limited.runtime.enable();
+    const limits = { ...DEFAULTS, budget: { ...DEFAULTS.budget, targetWork: 0 } };
+    await limited.runtime.calculate({ horizon: 10, limits });
+    assert(JSON.parse(d.exportJSON()).events.some(e => e.type === 'decision' && e.data.exhausted));
+  }
+});
+
+
+test('representative repeated session calculations stay within retention and report eventual eviction', async () => {
+  const api = editions[0].createNiceRuntime(), d = api.createDiagnostics(); d.enable();
+  const h = harness(api, { diagnostics: d }); h.page.energyMax = 150; h.runtime.enable();
+  for (let i = 0; i < 25; i++) await h.runtime.calculate({ horizon: 10 });
+  let out = JSON.parse(d.exportJSON());
+  assert.equal(out.retention.evicted, 0);
+  assert(out.events.some(e => e.type === 'planner_input'));
+  for (let i = 0; i < 150; i++) await h.runtime.calculate({ horizon: 10 });
+  out = JSON.parse(d.exportJSON());
+  assert(out.retention.evicted > 0); assert(out.events.length <= 500);
+  assert(out.retention.chargedBytes <= out.retention.maxBytes);
+});
+
+test('decision evidence reports local exhaustion separately from selective coverage', async () => {
+  for (const edition of editions) {
+    const api = edition.createNiceRuntime(), d = api.createDiagnostics(); d.enable();
+    const result = { status: 'insufficient-energy', phase: 'precision',
+      selection: { status: 'estimated', coverage: { targetGeneration: 'selective', exhausted: false, targetWorkUsed: 15 } },
+      plan: { targets: { strength: { lower: 69, upper: 70, count69: 1, count420: 0 } } },
+      recommendation: { stat: 'strength', action: { gym, count: 138, cost: 690 }, immediateEnergy: 690 },
+      detail: { local: { status: 'limit', limit: { reason: 'work', attemptedWork: 7 }, work: 100, estimatedBytes: 200 } } };
+    const h = harness(api, { diagnostics: d, plan: () => result }); h.page.energyMax = 150; h.runtime.enable();
+    await h.runtime.calculate({});
+    const events = JSON.parse(d.exportJSON()).events, decision = events.find(e => e.type === 'decision').data;
+    assert.equal(decision.exhausted, true); assert.equal(decision.selectiveCoverage, true);
+    assert.equal(decision.selectionLimit.exhausted, false); assert.equal(decision.localLimit.reason, 'work');
+    assert.equal(decision.localLimit.work, 100); assert.equal(decision.localLimit.attemptedWork, 7);
+    assert.equal(events.find(e => e.type === 'recovery').data.status, 'limit');
+    result.detail.local = { status: 'evaluated', work: 1 }; d.clear(); await h.runtime.calculate({});
+    assert.equal(JSON.parse(d.exportJSON()).events.find(e => e.type === 'decision').data.exhausted, false);
+  }
+});
+
+test('global decision exports the actual assignment and supported route', async () => {
+  const { createPlanner } = require('../src/nice-orchestration');
+  const input = { stats: { strength: { kind: 'precise', value: '696969', protected: true },
+    speed: { kind: 'precise', value: '65', protected: false }, defense: { kind: 'precise', value: '0', protected: true },
+    dexterity: { kind: 'precise', value: '416', protected: false } },
+    gyms: [{ id: 1, energy: 5, available: true, dots: { speed: 2.8, dexterity: 2.8 } }],
+    perks: { strength: 1, speed: 1, defense: 1, dexterity: 1 }, happiness: 5025,
+    naturalHappinessMax: 5025, sessionEnergy: 100, available: 10, activeGym: 1 };
+  const actual = createPlanner().plan(input); assert.equal(actual.phase, 'global');
+  for (const edition of editions) {
+    const api = edition.createNiceRuntime(), d = api.createDiagnostics(); d.enable();
+    const h = harness(api, { diagnostics: d, plan: () => actual }); h.page.energyMax = 150; h.runtime.enable();
+    await h.runtime.calculate({});
+    const decision = JSON.parse(d.exportJSON()).events.find(e => e.type === 'decision').data;
+    assert.equal(decision.targets, undefined);
+    assert.deepEqual(decision.assignment.profiles.map(p => [p.count69,p.count420]), [[3,0],[1,0],[0,0],[0,1]]);
+    assert.deepEqual(decision.assignment.order.map(x => x.stat), ['speed','dexterity']);
+    assert.equal(decision.assignment.target, undefined);
+    assert.equal(decision.assignment.fixedEnergy, 10); assert.equal(decision.assignment.routeStatus, 'supported');
+    assert.equal(decision.globalLimit.exhausted, false);
+  }
+});
+
+test('enabling recording after recommendation correlates existing evidence and the subsequent outcome', async () => {
+  for (const edition of editions) {
+    const api = edition.createNiceRuntime(), d = api.createDiagnostics();
+    const h = harness(api, { diagnostics: d, plan: input => ({ status: 'candidate', phase: 'progression',
+      plan: { targets: { strength: { lower: 69, upper: 70 } } },
+      recommendation: { stat: 'strength', action: { gym: input.gyms[0], count: 1, cost: 5 } } }) });
+    h.page.energyMax = 150; h.runtime.enable(); const result = await h.runtime.calculate({});
+    const requestCount = h.calls.length; d.enable(); h.runtime.beginDiagnostics(result);
+    assert.equal(h.calls.length, requestCount);
+    const id = h.runtime.correlationId; assert(Number.isSafeInteger(id));
+    assert(h.runtime.trainingStarted('strength', result.recommendation.action));
+    h.page = { ...h.page, energy: 10, success: { strength: true }, stats: { ...h.page.stats, strength: { ...h.page.stats.strength, value: '69' } } };
+    assert(h.runtime.recordTraining()); await h.runtime.calculate({});
+    const events = JSON.parse(d.exportJSON()).events;
+    assert(events.some(e => e.type === 'planner_input' && e.data.source === 'previously-calculated' && e.correlationId === id));
+    assert(events.some(e => e.type === 'decision' && e.data.source === 'previously-calculated' && e.correlationId === id));
+    assert(events.some(e => e.type === 'training' && e.data.status === 'confirmed' && e.correlationId === id));
+    assert(events.some(e => e.type === 'lifecycle' && e.data.previousCorrelationId === id));
+  }
+});
+
+test('enabling during an unresolved intent records the prior dispatch under a new correlation', async () => {
+  for (const edition of editions) {
+    const api = edition.createNiceRuntime(), d = api.createDiagnostics();
+    const h = harness(api, { diagnostics: d }); h.page.energyMax = 150; h.runtime.enable();
+    await h.runtime.calculate({}); assert(h.runtime.trainingStarted('strength', { gym, count: 1, cost: 5 }));
+    d.enable(); h.runtime.beginDiagnostics(); const id = h.runtime.correlationId;
+    h.page = { ...h.page, energy: 10, success: { strength: true }, stats: { ...h.page.stats, strength: { ...h.page.stats.strength, value: '69' } } };
+    assert(h.runtime.recordTraining());
+    const events = JSON.parse(d.exportJSON()).events;
+    assert(events.some(e => e.type === 'training' && e.data.source === 'previously-observed' && e.data.action.cost === 5 && e.correlationId === id));
+    assert(events.some(e => e.type === 'training' && e.data.status === 'confirmed' && e.correlationId === id));
+  }
+});
+
+test('enabling during an in-flight acquisition binds its later plan to the new correlation', async () => {
+  const categories = ['faction','job','property','education','enhancer','book','stock','merit'];
+  for (const edition of editions) {
+    const api = edition.createNiceRuntime(), d = api.createDiagnostics(); let resolveInfo, requests = 0;
+    const h = harness(api, { diagnostics: d, request: async path => {
+      requests++;
+      if (path === '/v2/key/info') return new Promise(resolve => { resolveInfo = resolve; });
+      if (path === '/v2/user/basic') return { profile: { id: 1 } };
+      if (path.startsWith('/v2/user/perks')) return { perks: Object.fromEntries(categories.map(x => [x, []])) };
+      return { gym: { id: 1, unlocked_gyms: [{ id: 1, available: true }] } };
+    } });
+    h.page.energyMax = 150; h.runtime.enable(); const pending = h.runtime.calculate({});
+    assert.equal(requests, 1); d.enable(); h.runtime.beginDiagnostics(); const id = h.runtime.correlationId;
+    resolveInfo({ info: { selections: { user: ['basic','gym','perks','log'] }, access: { log: { custom_permissions: false } } } });
+    assert.equal((await pending).status, 'candidate');
+    const events = JSON.parse(d.exportJSON()).events;
+    assert(events.some(e => e.type === 'planner_input' && e.correlationId === id));
+    assert(events.some(e => e.type === 'decision' && e.correlationId === id));
+  }
+});
+
+test('superseded asynchronous calculations keep separate diagnostic correlations', async () => {
+  const categories = ['faction','job','property','education','enhancer','book','stock','merit'];
+  for (const edition of editions) {
+    const api = edition.createNiceRuntime(), d = api.createDiagnostics(); d.enable(); let calls = 0;
+    const info = { info: { selections: { user: ['basic','gym','perks','log'] }, access: { log: { custom_permissions: false } } } };
+    const h = harness(api, { diagnostics: d, request: async path => {
+      if (path === '/v2/key/info' && ++calls === 1) return new Promise(() => {});
+      if (path === '/v2/key/info') return info;
+      if (path === '/v2/user/basic') return { profile: { id: 1 } };
+      if (path.startsWith('/v2/user/perks')) return { perks: Object.fromEntries(categories.map(x => [x, []])) };
+      return { gym: { id: 1, unlocked_gyms: [{ id: 1, available: true }] } };
+    } });
+    h.page.energyMax = 150; h.runtime.enable(); const first = h.runtime.calculate({}); const firstId = h.runtime.correlationId;
+    const second = h.runtime.calculate({}); const secondId = h.runtime.correlationId;
+    assert.notEqual(firstId, secondId); assert.equal((await first).status, 'obsolete'); assert.equal((await second).status, 'candidate');
+    const events = JSON.parse(d.exportJSON()).events;
+    assert(events.some(e => e.type === 'lifecycle' && e.data.status === 'obsolete' && e.correlationId === firstId));
+    assert(events.some(e => e.type === 'decision' && e.correlationId === secondId));
+  }
+});
+
+test('session reuses verified Nice permission and fresh parsed perks without duplicate requests', async () => {
+  for (const edition of editions) {
+    const api = edition.createNiceRuntime();
+    const h = harness(api, { readAcquisition: () => ({ permissions: true, perks: { at: 100250, factors, unknown: [] } }) });
+    h.page.energyMax = 150; h.runtime.enable(); assert.equal((await h.runtime.calculate({})).status, 'candidate');
+    assert.deepEqual(h.calls.map(url => url.split('?')[0]), ['/v2/user/basic','/v2/user/gym']);
+  }
+});
+
+test('session adopts perks acquired while its account request is in flight', async () => {
+  for (const edition of editions) {
+    const api = edition.createNiceRuntime(); let ready = false, finishBasic;
+    const h = harness(api, { readAcquisition: () => ({ permissions: true, perks: ready ? { at: 100250, factors, unknown: [] } : null }),
+      request: async path => path === '/v2/user/basic' ? new Promise(resolve => { finishBasic = resolve; }) :
+        path.startsWith('/v2/user/gym') ? { gym: { id: 1, unlocked_gyms: [{ id: 1, available: true }] } } : (() => { throw Error('unexpected request'); })() });
+    h.page.energyMax = 150; h.runtime.enable(); const pending = h.runtime.calculate({});
+    ready = true; finishBasic({ profile: { id: 1 } });
+    assert.equal((await pending).status, 'candidate');
+  }
 });

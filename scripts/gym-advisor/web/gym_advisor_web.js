@@ -16,6 +16,161 @@
   // BEGIN GENERATED NICE ENGINE
   function createNiceRuntime() {
     const factories = {
+      './diagnostics': (module, require) => {
+        'use strict';
+
+        // Contracts intentionally contain no free-form messages, URLs, headers or API bodies.
+        const number = 'number', bool = 'boolean';
+        const enumOf = (...values) => values;
+        const stat = { kind: enumOf('native', 'precise'), value: 'decimal', protected: bool };
+        const stats = { strength: stat, speed: stat, defense: stat, dexterity: stat };
+        const numbers = { strength: number, speed: number, defense: number, dexterity: number };
+        const gymNames = enumOf('Premier Fitness', 'Average Joes', "Woody's Workout", 'Beach Bods', 'Silver Gym',
+          'Pour Femme', 'Davies Den', 'Global Gym', 'Knuckle Heads', 'Pioneer Fitness', 'Anabolic Anomalies',
+          'Core', 'Racing Fitness', 'Complete Cardio', 'Legs, Bums and Tums', 'Deep Burn', 'Apollo Gym',
+          'Gun Shop', 'Force Training', "Cha Cha's", 'Atlas', 'Last Round', 'The Edge', "George's", 'Balboas Gym',
+          'Frontline Fitness', 'Gym 3000', 'Mr. Isoyamas', 'Total Rebound', 'Elites', 'The Sports Science Lab',
+          'Fight Club', 'Jail Gym');
+        const gym = { id: number, name: gymNames, energy: number, available: bool, dots: numbers };
+        const limits = { maxWork: number, maxBytes: number, maxSessions: number, maxAssignments: number,
+          targetWork: number, estimatorWork: number, assignments: number, transitionWork: number,
+          localWork: number, localBytes: number, handoffs: number, perStat: number };
+        const plannerInput = { source: enumOf('calculated', 'previously-calculated'), stats, gyms: [gym], perks: numbers, happiness: number, naturalHappinessMax: number,
+          sessionEnergy: number, available: number, activeGym: number, recalculate: bool,
+          limits: { budget: limits, selection: limits, local: limits } };
+        const target = { lower: number, upper: number, count69: number, count420: number, energy: number, unchanged: bool };
+        const scenario = { scenario: enumOf('nominal', 'negative-bias', 'positive-bias', 'increased-variation'), p: number, score: number, spent: number, outsideProbability: number };
+        const statName = enumOf('strength', 'speed', 'defense', 'dexterity');
+        const profile = { stat: statName, count69: number, count420: number };
+        const limitEvidence = { solverStatus: enumOf('limit', 'search-limit', 'unresolved', 'unavailable'), status: enumOf('limit', 'search-limit', 'partial', 'complete', 'evaluated', 'estimated', 'selective'), reason: enumOf('work', 'memory', 'solver', 'planning-budget', 'transition-work', 'local-budget', 'allocations', 'profiles', 'intervals', 'blocks', 'group-limit', 'eligibility-limit', 'envelope-limit', 'target-blocks', 'target-work', 'target-intervals', 'target-limit', 'allocation-limit'), screenWork: number, screenBytes: number, unvisitedAllocations: number, prunedCandidates: number, rejectedFirstTrain: number, work: number, estimatedBytes: number, numericalWork: number, numericalBytes: number, attemptedWork: number, attemptedBytes: number, limitedPasses: number, evaluated: number, allocationCount: number, targetWorkUsed: number, estimatorWorkUsed: number, assignmentsVisited: number, exhausted: bool };
+        const action = { stat: enumOf('strength', 'speed', 'defense', 'dexterity'), gym, count: number, cost: number };
+        const contracts = {
+          environment: { version: 'version', platform: enumOf('web', 'pda'), mode: enumOf('normal', 'nice') },
+          settings: { mode: enumOf('normal', 'nice'), enabled: bool, manualOverride: bool, warStacking: bool, sessionEnergy: number, targets: numbers },
+          planner_input: plannerInput,
+          state: { stats: numbers, happiness: number, happinessEstimated: bool, energy: number, gym },
+          normal_input: { stats: numbers, happiness: number, happinessEstimated: bool, energy: number, targets: numbers, perks: numbers, gyms: { strength: gym, speed: gym, defense: gym, dexterity: gym } },
+          decision: { status: 'code', phase: 'code', action, targets: { strength: target, speed: target, defense: target, dexterity: target },
+            estimatedRemainingEnergy: number, estimatedGain: number, observedGain: number, durationMs: number, cache: enumOf('fresh', 'retained', 'global', 'local'), immediateEnergy: number, conditionalModeledSpend: number, localConditionalModeledSpend: number,
+            evidenceKind: enumOf('covered', 'covered-continuation', 'numerical', 'precision-handoff', 'progression'),
+            gainBasis: enumOf('nominal-lower-input'), scenarios: [scenario], source: enumOf('calculated', 'previously-calculated'),
+            assignment: { profiles: [profile], order: [{ stat: statName }], stat: statName, target: { lower: number, upper: number }, complete: bool, tier: number, routeStatus: enumOf('supported', 'conditional', 'partial'), fixedEnergy: number, reservedEnergy: number },
+            localLimit: limitEvidence, globalLimit: limitEvidence, selectionLimit: limitEvidence, detailLimit: limitEvidence, selectiveCoverage: bool,
+            budgetUsed: limits, budgetLimit: limits, exhausted: bool, conditional: bool },
+          training: { stage: enumOf('authorization', 'dispatch', 'outcome'), status: 'code', reason: 'code', source: enumOf('previously-observed'), action, statsBefore: stats, statsAfter: stats,
+            estimatedGain: number, observedGain: number, energyBefore: number, energyAfter: number, valuesBefore: numbers, valuesAfter: numbers, happinessBefore: number, happinessAfter: number },
+          precision: { stage: enumOf('acquisition', 'invalidation'), status: 'code', reason: 'code', stats },
+          lifecycle: { status: 'code', reason: 'code', previousCorrelationId: number },
+          recovery: { status: enumOf('covered-in-model', 'observed-precision-required-after-batch', 'conditional-continuation', 'unresolved-on-miss', 'candidate', 'insufficient-energy', 'limit', 'search-limit', 'unresolved', 'evaluated', 'already-qualified', 'protected', 'outside-model', 'precision-needed', 'unknown-perk', 'no-eligible-action', 'horizon-exhausted', 'no-target-intervals'), localStatus: enumOf('limit', 'evaluated', 'unresolved', 'already-qualified', 'protected', 'outside-model', 'precision-needed', 'unknown-perk', 'no-eligible-action', 'horizon-exhausted', 'no-target-intervals'), limit: limitEvidence, optimisticAllocationLowerBound: number, outOfGrid: number, action, targets: { strength: target, speed: target, defense: target, dexterity: target }, conditional: bool },
+          api: { selection: enumOf('key', 'basic', 'gym', 'perks', 'log'), durationMs: number,
+            cache: enumOf('hit', 'miss', 'stale', 'none'), status: enumOf('success', 'failure'),
+            error: enumOf('network', 'timeout', 'abort', 'http', 'api', 'invalid', 'unknown'), httpStatus: number, apiCode: number },
+          onboarding: { status: enumOf('unverified', 'validating', 'compatible', 'insufficient', 'invalid', 'temporary', 'obsolete'), mode: enumOf('normal', 'nice'), replacement: bool },
+          calculation: { durationMs: number, budgetUsed: limits, budgetLimit: limits, exhausted: bool, status: 'code' }
+        };
+
+        function copy(value, schema) {
+          if (value == null) return undefined;
+          if (schema === number) return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+          if (schema === bool) return typeof value === 'boolean' ? value : undefined;
+          if (schema === 'decimal') return typeof value === 'string' && /^\d{1,20}(?:\.\d{1,20})?$/.test(value) ? value : undefined;
+          if (schema === 'version') return typeof value === 'string' && /^\d{1,5}(?:\.\d{1,5}){0,2}(?:-[a-zA-Z0-9.]{1,30})?$/.test(value) ? value : undefined;
+          // Codes are controlled vocabulary, never arbitrary caller-supplied error text.
+          if (schema === 'code') return typeof value === 'string' && /^(candidate|qualified|unavailable|unknown|unknown-observation|insufficient-energy|precision-required|search-limit|limit|supported|unresolved|success|failure|progression|global|local|blocked|allowed|pending|invalidated|acquired|recoverable|unrecoverable|precision|estimated|obsolete|expired|confirmed|rejected|consumed|started|manual|active|suspended|resumed|disabled|enabled|reset|identity|membership|snapshot|training|permission|stale|cache-hit|cache-miss|accepted|missing-live-state|training-outcome-unresolved|awaiting-training-outcome|evidence-expired|acquisition-failed|permissions-unverified|account-unverified|perks-unverified|gyms-unverified|missing-api-key|fresh|retained|outcome|native|untrusted|authorization|unavailable-control|mode-change|user|limit-exhausted|normal|war-stacking|advisor-restriction)$/.test(value) ? value : undefined;
+          if (Array.isArray(schema)) {
+            if (typeof schema[0] === 'string') return schema.includes(value) ? value : undefined;
+            if (!Array.isArray(value) || value.length > 100) return undefined;
+            return value.map(item => copy(item, schema[0])).filter(item => item !== undefined);
+          }
+          if (typeof value !== 'object' || Array.isArray(value)) return undefined;
+          const result = {};
+          for (const key of Object.keys(schema)) {
+            const item = copy(value[key], schema[key]);
+            if (item !== undefined) result[key] = item;
+          }
+          return result;
+        }
+
+
+        // Only summarize public planner result fields; no working tables or free-form text.
+        function recordPlannerDecision(diagnostics, result, input, correlation, source, cache, durationMs, estimatedGain) {
+          const rec = result?.recommendation, plan = result?.plan, local = result?.detail?.local;
+          const localLimit = local && { ...local.limit, status: local.status, work: local.work,
+            estimatedBytes: local.estimatedBytes, numericalWork: local.numericalWork, numericalBytes: local.numericalBytes,
+            solverStatus: local.limit?.status, exhausted: local.status === 'limit' };
+          const globalLimit = result?.search && { ...result.search, status: result.search.status,
+            exhausted: result.search.exhausted === true || result.search.status === 'limit' };
+          const selection = result?.selection ?? (result?.coverage ? result : undefined);
+          const detailLimit = result?.detail?.status === 'limit' ? result.detail :
+            result?.status === 'limit' ? { status: result.status, reason: result.reason } : undefined;
+          const selectionLimit = selection && { ...selection.coverage, status: selection.status, reason: selection.reason,
+            exhausted: selection.status === 'limit' ? true : selection.coverage?.exhausted };
+          const profiles = Array.isArray(plan?.profiles) && plan.profiles.length === 4 ? plan.profiles.map((value, i) => {
+            const m = typeof value === 'string' && /^(\d{1,3}),(\d{1,3})$/.exec(value);
+            return m ? { stat: ['strength', 'speed', 'defense', 'dexterity'][i], count69: Number(m[1]), count420: Number(m[2]) } : null;
+          }) : undefined;
+          const path = rec?.supportingEvidence?.path;
+          const assignment = result?.phase === 'global' && plan ? { profiles, order: plan.order?.map(stat => ({ stat })),
+            stat: plan.stat, target: Array.isArray(plan.target) ? { lower: plan.target[0], upper: plan.target[1] } : undefined,
+            complete: plan.complete, tier: plan.tier, routeStatus: path?.status, fixedEnergy: path?.fixedEnergy,
+            reservedEnergy: path?.reservedEnergy } : undefined;
+          const exhausted = result?.status === 'limit' || result?.status === 'search-limit' ||
+            localLimit?.exhausted === true || globalLimit?.exhausted === true || selectionLimit?.exhausted === true;
+          diagnostics.record('decision', { status: result?.status, phase: result?.phase, cache, source,
+            action: rec?.action && { ...rec.action, stat: rec.stat },
+            targets: result?.phase === 'global' ? undefined : plan?.targets, assignment,
+            estimatedRemainingEnergy: result?.estimatedRemainingEnergy, estimatedGain, gainBasis: estimatedGain !== undefined ? 'nominal-lower-input' : undefined, immediateEnergy: rec?.immediateEnergy,
+            conditionalModeledSpend: rec?.conditionalModeledSpend, localConditionalModeledSpend: rec?.localConditionalModeledSpend,
+            scenarios: rec?.supportingEvidence?.candidate?.conditionalEvidence ?? rec?.supportingEvidence?.conditionalEvidence,
+            evidenceKind: rec?.supportingEvidence?.kind ?? rec?.supportingEvidence?.candidate?.kind,
+            budgetUsed: result?.budget?.used, budgetLimit: input?.limits?.budget, durationMs, exhausted,
+            localLimit, globalLimit, selectionLimit, detailLimit, selectiveCoverage: selection?.coverage?.targetGeneration === 'selective',
+            conditional: !!rec?.supportingEvidence }, correlation);
+          if (local || rec?.recovery) diagnostics.record('recovery', { status: rec?.recovery?.status ?? local?.status ?? result.status,
+            localStatus: local?.status, limit: localLimit, optimisticAllocationLowerBound: rec?.recovery?.optimisticAllocationLowerBound,
+            outOfGrid: rec?.recovery?.outOfGrid, action: rec?.action && { ...rec.action, stat: rec.stat },
+            targets: result?.phase === 'global' ? undefined : plan?.targets, conditional: true }, correlation);
+        }
+
+        // Bytes are conservatively charged as UTF-16 JSON text, plus fixed event overhead.
+        const MAX_EVENTS = 500, MAX_BYTES = 512 * 1024, EVENT_OVERHEAD = 128;
+        function createDiagnostics({ now = Date.now } = {}) {
+          let enabled = false, events = [], bytes = 0, sequence = 0, correlation = 0, evicted = 0, rejected = 0, onChange;
+          function changed() { try { onChange?.(); } catch (_) { /* Diagnostics must not disrupt gameplay. */ } }
+          function record(type, payload, correlationId) {
+            if (!enabled) return false;
+            if (!Object.hasOwn(contracts, type)) return false;
+            const data = copy(payload, contracts[type]);
+            if (data === undefined) return false;
+            const event = { sequence: ++sequence, timestamp: now(), type, data };
+            // Correlation IDs are numeric and caller-assigned, never account identifiers.
+            if (Number.isSafeInteger(correlationId) && correlationId >= 0) event.correlationId = correlationId;
+            const size = JSON.stringify(event).length * 2 + EVENT_OVERHEAD;
+            if (size > MAX_BYTES) { rejected++; changed(); return false; }
+            while (events.length >= MAX_EVENTS || bytes + size > MAX_BYTES) {
+              bytes -= events.shift().size;
+              evicted++;
+            }
+            events.push({ event, size });
+            bytes += size;
+            changed();
+            return true;
+          }
+          return {
+            enable() { enabled = true; },
+            disable() { enabled = false; },
+            isEnabled() { return enabled; },
+            status() { return { count: events.length, evicted, rejected }; },
+            onChange(callback) { onChange = callback; },
+            nextCorrelationId() { return enabled ? ++correlation : undefined; },
+            record,
+            clear() { events = []; bytes = 0; sequence = 0; evicted = 0; rejected = 0; changed(); },
+            exportJSON() { return JSON.stringify({ schemaVersion: 1, retention: { maxEvents: MAX_EVENTS,
+              maxBytes: MAX_BYTES, chargedBytes: bytes, evicted, rejected }, events: events.map(entry => entry.event) }); }
+          };
+        }
+        module.exports = { createDiagnostics, recordPlannerDecision, MAX_EVENTS, MAX_BYTES };
+      },
       './nice-targets': (module, require) => {
         ﻿'use strict';
 
@@ -2312,7 +2467,7 @@
 
         // Session-owned state: only energy and precise fractional readings may change
         // without refreshing the assignment. No plan survives an identity reset.
-        function createPlanner() {
+        function createPlanner({ onDiagnostic } = {}) {
           let retained, signature, selection, globalPlan, globalCache, localCache;
           function plan({ stats, gyms, perks, happiness, naturalHappinessMax, sessionEnergy, available,
             activeGym, limits = DEFAULTS, budgetLedger, recalculate = false }) {
@@ -2323,16 +2478,29 @@
                 !Number.isFinite(happiness) || happiness < 0 || happiness > 99999 || !Array.isArray(gyms) || !perks ||
                 (naturalHappinessMax != null && (!Number.isFinite(naturalHappinessMax) || naturalHappinessMax < 0 || naturalHappinessMax > 99999)))
               return { status: 'unavailable', account };
+            // Native discovery inserts the active gym first. Canonical catalogue order
+            // is a stable tie-break, not a preference for the currently active gym.
+            const gymOrder = gym => JSON.stringify([gym?.id ?? null, gym?.name ?? '', gym?.energy ?? null,
+              gym?.available ?? null, STATS.map(stat => gym?.dots?.[stat] ?? null)]);
+            gyms = [...gyms].sort((a, b) => {
+              const aId = Number.isSafeInteger(a?.id) ? a.id : Infinity;
+              const bId = Number.isSafeInteger(b?.id) ? b.id : Infinity;
+              if (aId !== bId) return aId < bId ? -1 : 1;
+              const aKey = gymOrder(a), bKey = gymOrder(b);
+              return aKey < bKey ? -1 : aKey > bKey ? 1 : 0;
+            });
             const ledger = budgetLedger || createPlanningBudget(limits.budget);
             const key = JSON.stringify([STATS.map(s => [account.stats[s].integer, account.stats[s].protected, perks[s]]),
               gyms, happiness, naturalHappinessMax ?? null, sessionEnergy, limits.selection]);
             if (recalculate || !retained || signature !== key) {
+              onDiagnostic?.('fresh');
               selection = selectLongTerm({ stats, gyms, perks, happiness,
                 restoredHappiness: naturalHappinessMax ?? happiness, sessionEnergy, limits: limits.selection,
                 previousPlan: recalculate ? null : retained, budgetLedger: ledger });
               retained = selection.plan || null;
               signature = retained ? key : null;
             }
+            else onDiagnostic?.('retained');
             if (!retained) return { ...selection, budget: ledger.snapshot() };
             const base = { account, plan: retained, selection, estimatedRemainingEnergy: retained.estimatedEnergy };
             // Compare complete near-term allocations using the accepted global policy.
@@ -2347,12 +2515,14 @@
               // route can actually be completed for that amount. Affordability is
               // evaluated separately against the current energy.
               const horizon = Math.min(Math.max(sessionEnergy, retained.estimatedEnergy), retained.estimatedEnergy * 2);
-              const cacheKey = JSON.stringify([stats, gyms, perks, happiness, horizon, limits, activeGym]);
+              const cacheKey = JSON.stringify([stats, gyms, perks, happiness, horizon, limits]);
               if (!recalculate && globalCache?.key === cacheKey) {
+                onDiagnostic?.('global');
                 const saved = globalCache.result;
                 const affordable = saved.recommendation.action.cost <= available;
                 return { ...base, ...saved, status: affordable ? 'candidate' : 'insufficient-energy',
-                  recommendation: { ...saved.recommendation, affordable }, longTermPlan: retained,
+                  recommendation: { ...saved.recommendation, affordable,
+                    gymMatches: activeGym === undefined ? null : saved.recommendation.action.gym.id === activeGym }, longTermPlan: retained,
                   phase: 'global', budget: ledger.snapshot() };
               }
               if (!work || !bytes || !ledger.charge('handoffs', 1))
@@ -2390,12 +2560,13 @@
             const cheapest = Math.min(...gyms.filter(g => g.available && g.dots?.[stat] > 0).map(g => g.energy));
             if (!Number.isFinite(cheapest)) return { ...base, status: 'unavailable', budget: ledger.snapshot() };
             const localKey = JSON.stringify([stats, gyms, perks, happiness, naturalHappinessMax, sessionEnergy,
-              batchEnergy, limits, activeGym, target, stat]);
+              batchEnergy, limits, target, stat]);
             if (!recalculate && localCache?.key === localKey) {
+              onDiagnostic?.('local');
               const saved = localCache.result;
               const affordable = saved.recommendation.action.cost <= available;
               return { ...saved, ...base, status: affordable ? 'candidate' : 'insufficient-energy',
-                recommendation: { ...saved.recommendation, affordable }, budget: ledger.snapshot() };
+                recommendation: { ...saved.recommendation, affordable, gymMatches: saved.recommendation.action.gym.id === activeGym }, budget: ledger.snapshot() };
             }
             const result = progression({ stat, current: stats[stat], target, recoveryGroups: target.recoveryGroups ?? [], gyms,
               perk: perks[stat], happiness, ...(naturalHappinessMax == null ? {} : { naturalHappinessMax }),
@@ -2450,12 +2621,31 @@
 
         module.exports = { createPlanner, DEFAULTS };
       },
+      './nice-protection': (module, require) => {
+        'use strict';
+
+        // The caller must pass the same fresh session snapshot that authorized the
+        // recommendation. This helper never overrides native or TornTools locks.
+        function permitsTraining({ result, expectedSnapshot, currentSnapshot, stat, gym, count, energy, locked, warStacking }) {
+          const action = result?.recommendation?.action;
+          return !warStacking && locked === false && expectedSnapshot != null && expectedSnapshot === currentSnapshot &&
+            result?.status === 'candidate' && result.recommendation.affordable === true &&
+            result.recommendation.stat === stat && action?.gym?.id === gym &&
+            Number.isSafeInteger(count) && count > 0 && action.count === count &&
+            Number.isSafeInteger(energy) && energy >= action.cost && Number.isSafeInteger(action.cost) && action.cost > 0;
+        }
+
+        module.exports = { permitsTraining };
+      },
       './nice-session': (module, require) => {
         'use strict';
 
         const { createPlanner, DEFAULTS } = require('./nice-orchestration');
         const { createPlanningBudget } = require('./nice-long-term');
+        const { permitsTraining } = require('./nice-protection');
         const { inspectAccount } = require('./nice-targets');
+        const { project } = require('./nice-solver');
+        const { recordPlannerDecision } = require('./diagnostics');
 
         const LOG_TYPES = { strength: 5300, defense: 5301, speed: 5302, dexterity: 5303 };
         const STATS = Object.keys(LOG_TYPES);
@@ -2516,15 +2706,19 @@
           };
           const happiness = resource(happyText), energy = resource(energyText);
           if (happiness === null || happiness > 99999 || energy === null) return null;
-          const stats = {}, success = {};
+          const stats = {}, success = {}, restrictions = {};
           for (const stat of STATS) {
             const tile = root.querySelector(`li[class*="${stat}___"]`);
             const value = nativeDigits(tile?.querySelector('[class*="propertyValue"], .stat-value')?.textContent);
             if (value === null) return null;
-            const train = [...tile.querySelectorAll('button')].find(button => /^train$/i.test(button.textContent.trim()));
+            const train = [...tile.querySelectorAll('button, input[type=button], [role=button], a')]
+              .find(control => /^train$/i.test((control.textContent || control.value || '').trim()));
             if (!train) return null;
             const protectedStat = tile.classList.contains('tt-gym-locked') &&
               tile.querySelector('.tt-stat-checkbox')?.checked === true;
+            restrictions[stat] = { tornTools: tile.classList.contains('tt-gym-locked'),
+              checked: tile.querySelector('.tt-stat-checkbox')?.checked === true,
+              native: [...tile.classList].some(name => /^locked___/.test(name)) };
             success[stat] = [...tile.classList].some(name => /^success__/.test(name));
             stats[stat] = { kind: 'native', value, protected: protectedStat };
           }
@@ -2549,9 +2743,9 @@
             else { gyms.delete(id); if (id === entry.id) return null; }
           }
           const energyMax = resource(energyMatch?.[2]), naturalHappinessMax = happyParts?.length === 2 ? resource(happyParts[1]) : null;
-          return { account, view: root, route: location.href, stats, success, happiness, energy, energyMax,
+          return { account, view: root, route: location.href, stats, success, restrictions, happiness, energy, energyMax,
             naturalHappinessMax: naturalHappinessMax !== null && naturalHappinessMax <= 99999 ? naturalHappinessMax : null,
-            gyms: [...gyms.values()], activeGym: entry.id };
+            gyms: [...gyms.values()].sort((a, b) => a.id - b.id), activeGym: entry.id };
         }
 
         function validateGymLog(payload, stat, snapshot, barrier, nowSeconds) {
@@ -2574,47 +2768,81 @@
           return { id: log.id, at: log.timestamp, stat, value: String(end) };
         }
 
-        function createNiceSession({ read, readKey, request, parsePerks, plan, now = Date.now }) {
-          const planner = createPlanner();
+        function createNiceSession({ read, readKey, request, parsePerks, plan, diagnostics, readAcquisition, now = Date.now, isActive = () => true }) {
+          let cacheKind, correlation, lastTrainingCorrelation, lastResult, lastInput;
+          const recording = () => diagnostics?.isEnabled();
+          const emit = (type, data, id = correlation) => diagnostics.record(type, data, id);
+          const planner = createPlanner({ onDiagnostic: kind => { if (recording()) cacheKind = kind; } });
           const runPlanner = plan || planner.plan;
-          let enabled = false, current, currentKey, previousPlan, precision, perks, verifiedAccount, permissions, gymData, intent, pending;
-          let lastGymRequestStamp = 0, lastLogRequestStamp = 0;
-          const trainingBarriers = new Map();
+          let enabled = false, suspended = false, current, currentKey, previousPlan, precision, perks, verifiedAccount, permissions, gymData, intent, pending;
+          let lastGymRequestStamp = 0, lastLogRequestStamp = 0, account;
+          const trainingBarriers = new Map(), suspendedIntents = new Map();
           function reset() {
+            if (recording()) emit('lifecycle', { status: 'reset' });
             pending?.abort();
             pending = undefined;
-            current = currentKey = previousPlan = precision = perks = verifiedAccount = permissions = gymData = intent = undefined;
+            current = currentKey = previousPlan = precision = perks = verifiedAccount = permissions = gymData = lastResult = lastInput = undefined;
             planner.reset();
           }
+          function suspend() {
+            if (!suspended && recording()) emit('lifecycle', { status: 'suspended' });
+            suspended = true;
+            pending?.abort();
+            pending = undefined;
+          }
+          function resume() { if (suspended && recording()) emit('lifecycle', { status: 'resumed' }); suspended = false; }
           function observe() {
             if (!enabled) return null;
+            if (suspended || !isActive()) { suspend(); return null; }
             const snapshot = read();
             const key = readKey();
             if (!snapshot) {
               reset();
               return null;
             }
+            if (account !== undefined && account !== snapshot.account) {
+              if (recording()) emit('lifecycle', { status: 'invalidated', reason: 'identity' });
+              if (intent) suspendedIntents.set(account, intent);
+              intent = suspendedIntents.get(snapshot.account);
+              suspendedIntents.delete(snapshot.account);
+              reset();
+              if (intent && recording() && intent.correlation === undefined) {
+                correlation = diagnostics.nextCorrelationId();
+                recordExistingIntent();
+              }
+            }
+            account = snapshot.account;
             const identityChanged = current && (current.account !== snapshot.account || current.view !== snapshot.view ||
               current.route !== snapshot.route || currentKey !== key);
-            if (identityChanged) reset();
+            if (identityChanged) { if (recording()) emit('lifecycle', { status: 'invalidated', reason: 'identity' }); reset(); }
             const membership = JSON.stringify(snapshot.gyms.map(gym => gym.id).sort((a, b) => a - b));
-            if (current && membership !== current.membership) gymData = undefined;
-            const signature = JSON.stringify([snapshot.stats, snapshot.success, snapshot.happiness, snapshot.naturalHappinessMax,
+            if (current && membership !== current.membership) { if (recording()) emit('lifecycle', { status: 'invalidated', reason: 'membership' }); gymData = undefined; }
+            const signature = JSON.stringify([snapshot.stats, snapshot.success, snapshot.restrictions, snapshot.happiness, snapshot.naturalHappinessMax,
               snapshot.energy, snapshot.energyMax, snapshot.gyms, snapshot.activeGym]);
             if (signature !== current?.signature) {
+              if (current && recording()) emit('lifecycle', { status: 'invalidated', reason: 'snapshot' });
               pending?.abort();
               pending = undefined;
               if (!current || JSON.stringify([snapshot.stats, snapshot.success, snapshot.happiness, snapshot.naturalHappinessMax,
                 snapshot.energyMax, snapshot.gyms, snapshot.activeGym]) !== JSON.stringify([current.stats, current.success,
-                current.happiness, current.naturalHappinessMax, current.energyMax, current.gyms, current.activeGym])) precision = undefined;
+                current.happiness, current.naturalHappinessMax, current.energyMax, current.gyms, current.activeGym])) {
+                if (precision && recording()) emit('precision', { stage: 'invalidation', status: 'invalidated', reason: 'snapshot' });
+                precision = undefined;
+              }
               current = { ...snapshot, signature, membership };
               currentKey = key;
             }
             return current;
           }
-          function trainingStarted(stat) {
+          function evidenceExpiresAt() {
+            if (!enabled || suspended || !isActive() || !current || !permissions || !verifiedAccount || !perks || !gymData ||
+                gymData.activeGym !== current.activeGym) return 0;
+            return Math.min(perks.at, gymData.at) + 15 * 60 * 1000;
+          }
+          function evidenceFresh() { return evidenceExpiresAt() > now(); }
+          function trainingStarted(stat, action) {
             const snapshot = observe();
-            if (!snapshot?.stats[stat]) return;
+            if (!snapshot?.stats[stat] || intent) return false;
             planner.invalidateResults();
             pending?.abort();
             const at = Math.floor(now() / 1000);
@@ -2622,36 +2850,63 @@
             const prior = trainingBarriers.get(barrierKey);
             trainingBarriers.set(barrierKey, { at, previousId: precision?.[stat]?.id ?? null, outcome: prior?.outcome });
             pending = precision = undefined;
-            intent = { snapshot, stat, at };
+            if (recording()) emit('training', { stage: 'dispatch', status: 'started', action: { ...action, stat }, statsBefore: snapshot.stats, energyBefore: snapshot.energy, happinessBefore: snapshot.happiness });
+            intent = { snapshot, stat, at, correlation, action, expectedCost: action?.cost, startedAt: now(), seenClear: snapshot.success?.[stat] === false };
+            return true;
           }
-          function recordTraining(stat) {
-            if (!intent || intent.stat !== stat) return;
+          function recordTraining(stat = intent?.stat) {
+            if (!intent || intent.stat !== stat) return false;
             const snapshot = observe();
             const manual = intent;
-            if (!snapshot || manual?.stat !== stat || manual.snapshot.activeGym !== snapshot.activeGym ||
-                snapshot.success?.[stat] !== true) return;
+            if (!snapshot || manual?.stat !== stat || manual.snapshot.account !== snapshot.account) return false;
+            if (snapshot.success?.[stat] === false) manual.seenClear = true;
+            if (!manual.seenClear || manual.snapshot.activeGym !== snapshot.activeGym ||
+                snapshot.success?.[stat] !== true) return false;
             const before = manual.snapshot.stats[stat].value, after = snapshot.stats[stat].value;
             const energyUsed = manual.snapshot.energy - snapshot.energy;
-            const count = energyUsed / snapshot.gyms[0].energy;
+            const energyPerTrain = manual.snapshot.gyms.find(gym => gym.id === manual.snapshot.activeGym)?.energy;
+            const count = energyUsed / energyPerTrain;
             if (BigInt(after) < BigInt(before) || !integer(count) || !count ||
-                STATS.some(key => key !== stat && manual.snapshot.stats[key].value !== snapshot.stats[key].value)) return;
+                (manual.expectedCost !== undefined && energyUsed !== manual.expectedCost) ||
+                STATS.some(key => key !== stat && manual.snapshot.stats[key].value !== snapshot.stats[key].value)) return false;
+            if (recording()) lastTrainingCorrelation = manual.correlation;
+            if (recording()) emit('training', { stage: 'outcome', status: 'confirmed', action: { stat, gym: { id: snapshot.activeGym }, count, cost: energyUsed }, statsBefore: manual.snapshot.stats, statsAfter: snapshot.stats, energyBefore: manual.snapshot.energy, energyAfter: snapshot.energy, happinessBefore: manual.snapshot.happiness, happinessAfter: snapshot.happiness }, manual.correlation);
             intent = undefined;
-            if (manual.snapshot.success?.[stat] !== false) return;
             const barrier = trainingBarriers.get(snapshot.account + ':' + stat);
             if (barrier) barrier.outcome = { stat, account: snapshot.account, gym: snapshot.activeGym, before, after, count, energyUsed,
               from: manual.at, to: Math.floor(now() / 1000) };
+            return true;
+          }
+          function acknowledgeTraining() {
+            if (!intent || now() - intent.startedAt < 30000 || !observe() || !intent) return false;
+            if (recording()) emit('training', { stage: 'outcome', status: 'manual' }, intent.correlation);
+            intent = undefined;
+            reset();
+            return true;
           }
           async function calculate({ horizon, limits, preciseStat, recalculate = false }) {
+            if (recording() && !intent) {
+              correlation = diagnostics.nextCorrelationId();
+              if (lastTrainingCorrelation !== undefined) { emit('lifecycle', { status: 'active', reason: 'training', previousCorrelationId: lastTrainingCorrelation }); lastTrainingCorrelation = undefined; }
+            }
             const snapshot = observe();
             if (!snapshot) return { status: enabled ? 'missing-live-state' : 'disabled' };
-            if (intent) return { status: 'awaiting-training-outcome' };
+            if (intent) {
+              recordTraining();
+              if (intent) {
+                if (recording() && now() - intent.startedAt >= 30000 && !intent.reportedUnresolved) { emit('training', { stage: 'outcome', status: 'unresolved' }, intent.correlation); intent.reportedUnresolved = true; }
+                return { status: now() - intent.startedAt >= 30000 ? 'training-outcome-unresolved' : 'awaiting-training-outcome' };
+              }
+            }
             const qualification = inspectAccount(snapshot.stats);
             if (qualification.qualification === 'detected') return { status: 'qualified', account: qualification };
             const key = currentKey;
             if (!/^[a-z0-9]{16}$/i.test(key)) return { status: 'missing-api-key' };
             pending?.abort();
             const controller = new AbortController();
+            controller.diagnosticCorrelation = correlation;
             pending = controller;
+            const calculationId = () => controller.diagnosticCorrelation ?? (controller.diagnosticCorrelation = diagnostics?.nextCorrelationId());
             const live = () => observe() === snapshot && pending === controller && !controller.signal.aborted;
             async function get(path) {
               // PDA's promise-based bridge may have no transport abort handle.
@@ -2663,12 +2918,19 @@
                 signal.addEventListener('abort', cancel, { once: true });
               });
               try {
-                return await Promise.race([request(path, key, signal), cancelled]);
+                return await Promise.race([request(path, key, signal, calculationId()), cancelled]);
+              } catch (error) {
+                if (signal.aborted && recording()) emit('lifecycle', { status: 'obsolete', reason: 'snapshot' }, calculationId());
+                throw error;
               } finally {
                 signal.removeEventListener('abort', cancel);
               }
             }
             try {
+              const existing = readAcquisition?.(key);
+              if (existing?.permissions === true) permissions = true;
+              if (existing?.perks && now() - existing.perks.at < 15 * 60 * 1000 && !existing.perks.unknown?.length)
+                perks = { at: existing.perks.at, factors: existing.perks.factors };
               if (!permissions) {
                 const info = await get('/v2/key/info');
                 if (!live()) return { status: 'obsolete' };
@@ -2681,6 +2943,11 @@
                 if (profile?.profile?.id !== snapshot.account) return { status: 'account-unverified' };
                 verifiedAccount = true;
               }
+              const latestPerks = readAcquisition?.(key)?.perks;
+              if ((!perks || now() - perks.at >= 15 * 60 * 1000) && latestPerks &&
+                  now() - latestPerks.at < 15 * 60 * 1000 && !latestPerks.unknown?.length)
+                perks = { at: latestPerks.at, factors: latestPerks.factors };
+              if (recording()) emit('api', { selection: 'perks', cache: !perks ? 'miss' : now() - perks.at >= 15 * 60 * 1000 ? 'stale' : 'hit' }, calculationId());
               if (!perks || now() - perks.at >= 15 * 60 * 1000) {
                 const payload = await get(`/v2/user/perks?timestamp=${now()}`);
                 const categories = ['faction', 'job', 'property', 'education', 'enhancer', 'book', 'stock', 'merit'];
@@ -2691,6 +2958,7 @@
                 if (parsed.unknown.length) return { status: 'perks-unverified' };
                 perks = { at: now(), factors: parsed.factors };
               }
+              if (recording()) emit('api', { selection: 'gym', cache: !gymData ? 'miss' : gymData.activeGym !== snapshot.activeGym || now() - gymData.at >= 15 * 60 * 1000 ? 'stale' : 'hit' }, calculationId());
               if (!gymData || gymData.activeGym !== snapshot.activeGym || now() - gymData.at >= 15 * 60 * 1000) {
                 lastGymRequestStamp = Math.max(now(), lastGymRequestStamp + 1);
                 const payload = await get(`/v2/user/gym?timestamp=${lastGymRequestStamp}`);
@@ -2714,10 +2982,24 @@
               const ledger = plan ? undefined : createPlanningBudget(planningLimits.budget);
               let firstPass = true;
               const runPlan = () => {
-                const result = runPlanner({ stats, gyms, activeGym: snapshot.activeGym, perks: perks.factors,
+                const input = { stats, gyms, activeGym: snapshot.activeGym, perks: perks.factors,
                   happiness: snapshot.happiness, naturalHappinessMax: snapshot.naturalHappinessMax,
                   sessionEnergy: snapshot.energyMax, available: snapshot.energy, energyBudget: horizon,
-                  limits: planningLimits, budgetLedger: ledger, previousPlan, recalculate: firstPass && recalculate });
+                  limits: planningLimits, budgetLedger: ledger, previousPlan, recalculate: firstPass && recalculate };
+                const tracing = recording();
+                let started;
+                if (tracing) { cacheKind = undefined; emit('planner_input', { ...input, source: 'calculated' }, calculationId()); started = performance.now(); }
+                const result = runPlanner(input);
+                if (tracing) {
+                  const recommendation = result.recommendation;
+                  const action = recommendation?.action, stat = recommendation?.stat;
+                  const start = Number(stats[stat]?.value);
+                  const projection = action && Number.isFinite(start) && Number.isInteger(action.count) && action.count <= 1500
+                    ? project([start, start], snapshot.happiness, action.gym, stat, perks.factors[stat], action.count, 0, 0) : null;
+                  recordPlannerDecision(diagnostics, result, input, calculationId(), 'calculated', cacheKind,
+                    performance.now() - started, projection ? projection.range[0] - start : undefined);
+                }
+                lastInput = input; lastResult = result;
                 firstPass = false;
                 return result;
               };
@@ -2731,31 +3013,50 @@
                   if (!live()) return { status: 'obsolete' };
                   const barrier = trainingBarriers.get(snapshot.account + ':' + wanted);
                   const reading = validateGymLog(log, wanted, snapshot, barrier, Math.floor(now() / 1000));
-                  if (!reading) break;
+                  if (!reading) { if (recording()) emit('precision', { stage: 'acquisition', status: 'rejected' }, calculationId()); break; }
                   precision = { ...precision, [wanted]: reading };
+                  if (recording()) emit('precision', { stage: 'acquisition', status: 'accepted', stats: { [wanted]: { kind: 'precise', value: reading.value } } }, calculationId());
                   stats[wanted] = { ...stats[wanted], kind: 'precise', value: reading.value };
                   result = runPlan();
                   wanted = result.status === 'precision-required' ? result.precision?.stat : null;
                 } catch (_) {
                   if (!live()) return { status: 'obsolete' };
+                  if (recording()) emit('precision', { stage: 'acquisition', status: 'failure' }, calculationId());
                   // A failed scoped lookup leaves the native interval in use.
                   break;
                 }
               }
               if (!live()) return { status: 'obsolete' };
+              if (!evidenceFresh()) return { status: 'evidence-expired' };
               previousPlan = result.plan;
               return result;
             } catch (error) {
+              if (recording()) emit('lifecycle', { status: live() ? 'acquisition-failed' : 'obsolete' }, calculationId());
               return live() ? { status: 'acquisition-failed', apiCode: error.apiCode ?? null } : { status: 'obsolete' };
             } finally {
               if (pending === controller) pending = undefined;
             }
           }
-          return { enable: () => { enabled = true; }, disable: () => { enabled = false; reset(); },
-            invalidate: reset, observe, trainingStarted, recordTraining, calculate, get enabled() { return enabled; } };
+          function beginDiagnostics(result) {
+            if (!recording() || !enabled) return;
+            correlation = diagnostics.nextCorrelationId();
+            if (pending) pending.diagnosticCorrelation = correlation;
+            if (result && result === lastResult && lastInput) {
+              emit('planner_input', { ...lastInput, source: 'previously-calculated' });
+              recordPlannerDecision(diagnostics, result, lastInput, correlation, 'previously-calculated');
+            }
+            if (intent) recordExistingIntent();
+          }
+          function recordExistingIntent() {
+            intent.correlation = correlation;
+            emit('training', { stage: 'dispatch', status: 'pending', source: 'previously-observed', statsBefore: intent.snapshot.stats,
+              action: { ...intent.action, stat: intent.stat }, energyBefore: intent.snapshot.energy, happinessBefore: intent.snapshot.happiness });
+          }
+          return { enable: () => { enabled = true; suspended = false; }, disable: () => { enabled = false; reset(); },
+            suspend, resume, invalidate: reset, observe, beginDiagnostics, trainingStarted, recordTraining, acknowledgeTraining, calculate, evidenceFresh, evidenceExpiresAt, get correlationId() { return correlation; }, get hasTrainingIntent() { return !!intent; }, get enabled() { return enabled; } };
         }
 
-        module.exports = { createNiceSession, readNativeGym, nativeDigits, validateGymLog, validatePermissions, readSelfAccount, KEY_URL };
+        module.exports = { createNiceSession, readNativeGym, nativeDigits, validateGymLog, validatePermissions, readSelfAccount, KEY_URL, permitsTraining };
       }
     };
     const cache = Object.create(null);
@@ -2767,7 +3068,7 @@
       factories[name](module, load);
       return module.exports;
     }
-    return load('./nice-session');
+    return { ...load('./nice-session'), ...load('./diagnostics') };
   }
   // END GENERATED NICE ENGINE
 
@@ -3192,12 +3493,95 @@
   let perkRequestId = 0;
   let perkError = '';
   let perkPermissionKey = '';
+  let nicePermission = { key: '', status: 'unverified' };
+  let permissionEvidence = { key: '', normal: 'unverified', nice: 'unverified' };
+  let keyValidation = { status: 'unverified' };
+  function classifyPermissions(info, mode) {
+    const details = info?.info ?? info;
+    const selections = details?.selections?.user;
+    if (!Array.isArray(selections)) return 'unverified';
+    const required = mode === 'nice' ? ['basic', 'gym', 'perks', 'log'] : ['perks'];
+    if (!required.every(name => selections.includes(name))) return 'insufficient';
+    if (mode === 'nice') {
+      const log = details?.access?.log;
+      if (log?.custom_permissions !== false && !(log?.custom_permissions === true && Array.isArray(log.available))) return 'unverified';
+    }
+    return createNiceRuntime().validatePermissions(info, mode) ? 'compatible' : 'insufficient';
+  }
+  function recordNicePermissions(key, info) {
+    const normal = classifyPermissions(info, 'normal'), nice = classifyPermissions(info, 'nice');
+    if (normal !== 'unverified') permissionEvidence = { key, normal, nice };
+    if (nice !== 'unverified') nicePermission = { key, status: nice === 'compatible' ? 'compatible' : 'incompatible' };
+    if (key === activeKey() && keyValidation.status !== 'validating') {
+      keyValidation = { status: niceEnabled ? nice : normal };
+      if (diagnostics.isEnabled()) diagnostics.record('onboarding', { status: keyValidation.status, mode: niceEnabled ? 'nice' : 'normal', replacement: false });
+    }
+    updateNiceKeyHint();
+  }
+  function updateNiceKeyHint() {
+    const panel = document.getElementById(PANEL_ID), hint = panel?.querySelector('.tga-nice-key-hint');
+    const status = panel?.querySelector('.tga-key-status'), link = panel?.querySelector('.tga-key-link');
+    const missing = !activeKey();
+    const state = missing ? 'unverified' : keyValidation.status;
+    const messages = { unverified: 'API key not yet verified.', validating: 'Validating API key?', compatible: 'API key is compatible.',
+      insufficient: 'API key lacks required permissions.', invalid: 'API key is invalid.', temporary: 'API validation failed temporarily. Try again.' };
+    if (hint) hint.hidden = !missing && state !== 'insufficient';
+    if (link) link.hidden = !missing && state !== 'insufficient';
+    if (status) status.textContent = keyValidation.replacement && state !== 'compatible' ?
+      ({ validating: 'Validating replacement key?', insufficient: 'Replacement key lacks required permissions.', invalid: 'Replacement key is invalid.', temporary: 'Replacement validation failed temporarily. Try again.', unverified: 'Replacement permissions could not be verified.' })[state] :
+      missing ? 'Add an API key to use connected features.' : messages[state] || messages.unverified;
+  }
+  function installedVersion() {
+    const info = typeof GM_info !== 'undefined' ? GM_info : typeof GM !== 'undefined' ? GM.info : null;
+    return typeof info?.script?.version === 'string' ? info.script.version : '';
+  }
  
   function activeKey() {
     return selectGymKey(apiKey, PDA_KEY);
   }
  
-  async function requestGymApi(url, key, signal) {
+  const diagnostics = createNiceRuntime().createDiagnostics();
+  let normalCorrelation;
+  const enableDiagnostics = diagnostics.enable.bind(diagnostics);
+  diagnostics.enable = () => {
+    const wasEnabled = diagnostics.isEnabled();
+    enableDiagnostics();
+    if (!wasEnabled) {
+      diagnostics.record('environment', { version: installedVersion() || '0.8.1', platform: 'web', mode: niceEnabled ? 'nice' : 'normal' });
+      diagnostics.record('settings', { mode: niceEnabled ? 'nice' : 'normal', manualOverride: allowAnyTraining, warStacking, targets: target });
+      const page = readCurrentPage();
+      diagnostics.record('state', { stats: page.stats, happiness: page.happy, happinessEstimated: page.happyEstimated, energy: page.energy, gym: page.gym });
+      niceSession?.beginDiagnostics?.(niceAuthorization?.result ?? niceResult);
+    }
+  };
+  async function requestGymApi(url, key, signal, correlation) {
+    const tracing = diagnostics.isEnabled();
+    const selection = tracing ? /\/v2\/key\/info(?:\?|$)/.test(url) ? 'key' : /\/v2\/user\/(basic|gym|perks|log)(?:\?|$)/.exec(url)?.[1] : undefined;
+    const started = tracing ? performance.now() : 0;
+    const controller = new AbortController();
+    try {
+      const payload = await new Promise((resolve, reject) => {
+        let settled = false, timer;
+        const finish = (error, value) => {
+          if (settled) return;
+          settled = true; clearTimeout(timer); signal?.removeEventListener('abort', cancel);
+          if (error) reject(error); else resolve(value);
+        };
+        const cancel = () => { finish(Error('Request cancelled')); controller.abort(); };
+        if (signal?.aborted) { cancel(); return; }
+        signal?.addEventListener('abort', cancel, { once: true });
+        timer = setTimeout(() => { finish(Error('Request timed out')); controller.abort(); }, 12000);
+        requestGymApiTransport(url, key, controller.signal, !!signal).then(value => finish(null, value), finish);
+      });
+      if (tracing) diagnostics.record('api', { selection, status: 'success', durationMs: performance.now() - started, cache: 'none' }, correlation);
+      return payload;
+    } catch (error) {
+      if (tracing) diagnostics.record('api', { selection, status: 'failure', durationMs: performance.now() - started,
+        error: error?.message === 'Request timed out' ? 'timeout' : signal?.aborted ? 'abort' : Number.isSafeInteger(error?.apiCode) ? 'api' : /^HTTP \d+$/.test(error?.message || '') ? 'http' : 'unknown', apiCode: error?.apiCode }, correlation);
+      throw error;
+    }
+  }
+  async function requestGymApiTransport(url, key, signal, requireStatus) {
     let payload;
     if (signal?.aborted) throw Error('Request cancelled');
     if (typeof PDA_httpGet === 'function') {
@@ -3236,6 +3620,29 @@
     return payload;
   }
 
+  const acquisitionInFlight = new Map();
+  function sharedAcquisition(url, key, signal, correlation) {
+    const selection = /\/v2\/(?:key\/info|user\/perks)(?:\?|$)/.exec(url)?.[0].split('?')[0];
+    if (!selection) return requestGymApi(url, key, signal, correlation);
+    if (signal?.aborted) return Promise.reject(Error('Request cancelled'));
+    const identity = key + ':' + selection;
+    let request = acquisitionInFlight.get(identity);
+    if (!request) {
+      // A shared transport has its own deadline; consumer cancellation does not abort it.
+      request = requestGymApi(url, key, signal ? new AbortController().signal : undefined, correlation);
+      acquisitionInFlight.set(identity, request);
+      request.then(() => { if (acquisitionInFlight.get(identity) === request) acquisitionInFlight.delete(identity); },
+        () => { if (acquisitionInFlight.get(identity) === request) acquisitionInFlight.delete(identity); });
+    }
+    if (!signal) return request;
+    return new Promise((resolve, reject) => {
+      const cancel = () => { signal.removeEventListener('abort', cancel); reject(Error('Request cancelled')); };
+      signal.addEventListener('abort', cancel, { once: true });
+      request.then(value => { signal.removeEventListener('abort', cancel); resolve(value); },
+        error => { signal.removeEventListener('abort', cancel); reject(error); });
+      if (signal.aborted) cancel();
+    });
+  }
   async function loadPerks(force = false, candidateKey = null) {
     const replacing = candidateKey !== null;
     const key = replacing ? candidateKey : activeKey();
@@ -3245,28 +3652,36 @@
       return { status: 'invalid' };
     }
     if (!replacing && (perkBusy || (!force && perks && Date.now() - perkUpdatedAt < PERK_REFRESH_MS))) return { status: 'skipped' };
-    const requestId = ++perkRequestId;
-    perkBusy = true;
-    const current = () => requestId === perkRequestId && (replacing || activeKey() === key);
+    const requestId = ++perkRequestId, requestedMode = niceEnabled ? 'nice' : 'normal';
+    perkBusy = true; keyValidation = { status: 'validating', replacement: replacing }; updateNiceKeyHint();
+    if (diagnostics.isEnabled()) diagnostics.record('onboarding', { status: 'validating', mode: requestedMode, replacement: replacing });
+    const current = () => requestId === perkRequestId && requestedMode === (niceEnabled ? 'nice' : 'normal') && (replacing || activeKey() === key);
     const url = 'https://api.torn.com/v2/user/perks?comment=LikidyGym';
     try {
-      if (perkPermissionKey !== key) {
-        const info = await requestGymApi('https://api.torn.com/v2/key/info', key);
+      let keyInfo;
+      if (perkPermissionKey !== key || (requestedMode === 'nice' &&
+          (permissionEvidence.key !== key || permissionEvidence.nice !== 'compatible'))) {
+        const info = keyInfo = await sharedAcquisition('https://api.torn.com/v2/key/info', key);
         if (!current()) return { status: 'obsolete' };
-        if (!createNiceRuntime().validatePermissions(info, 'normal')) throw Error('API key lacks perk access');
+        const status = classifyPermissions(info, requestedMode);
+        if (status !== 'compatible') throw Object.assign(Error('Permission validation failed'), { validationStatus: status });
       }
-      const payload = await requestGymApi(url, key);
+      const payload = await sharedAcquisition(url, key);
       if (!current()) return { status: 'obsolete' };
       const categories = ['faction', 'job', 'property', 'education', 'enhancer', 'book', 'stock', 'merit'];
       if (!payload?.perks || categories.some(category => !Array.isArray(payload.perks[category]) ||
         payload.perks[category].some(item => typeof item !== 'string'))) throw Error('Incomplete perk response');
       const parsed = parseGymPerks(payload);
       if (!current()) return { status: 'obsolete' };
+      if (requestedMode === 'nice' && parsed.unknown.length) throw Error('Incomplete perk parsing');
       if (replacing) {
         apiKey = key;
         try { localStorage.setItem(API_KEY_KEY, key); } catch (_) {}
       }
       perkPermissionKey = key;
+      if (keyInfo) recordNicePermissions(key, keyInfo);
+      keyValidation = { status: 'compatible' }; updateNiceKeyHint();
+      if (diagnostics.isEnabled()) diagnostics.record('onboarding', { status: 'compatible', mode: requestedMode, replacement: replacing });
       perks = parsed;
       perkUpdatedAt = Date.now();
       perkError = perks.unknown.length
@@ -3276,14 +3691,16 @@
       return { status: 'loaded' };
     } catch (error) {
       if (!current()) return { status: 'obsolete' };
-      if (replacing) return { status: 'failed' };
-      perkError = `Perks unavailable: ${error.message}`;
-      perks = null;
-      perkUpdatedAt = 0;
+      const status = error.validationStatus || (Number(error.apiCode) === 2 ? 'invalid' : Number(error.apiCode) === 16 ? 'insufficient' : 'temporary');
+      keyValidation = { status, replacement: replacing }; updateNiceKeyHint();
+      if (diagnostics.isEnabled()) diagnostics.record('onboarding', { status, mode: requestedMode, replacement: replacing });
+      if (replacing) return { status: 'failed', reason: status };
+      perkError = 'Perks unavailable: API validation failed';
+      if (requestedMode !== 'nice' || status !== 'insufficient') { perks = null; perkUpdatedAt = 0; }
       previousSignature = '';
       return { status: 'failed' };
     } finally {
-      if (current()) { perkBusy = false; refresh(); }
+      if (current()) { perkBusy = false; updateNiceKeyHint(); refresh(); }
     }
   }
  
@@ -3357,7 +3774,7 @@
         <details class="tga-settings"><summary>Settings</summary><div class="tga-form"></div></details>
       </div>
       <div class="tga-summary"><div class="tga-targets"></div><div class="tga-perks"></div></div>
-      <div class="tga-grid"></div><div class="tga-alloc"></div>`;
+      <div class="tga-grid"></div><div class="tga-alloc"></div><div class="tga-nice" hidden></div>`;
     const next = list.nextElementSibling;
     const isResult = next && next.textContent.trim().length < 300 &&
       /what would you like to train|you gained/i.test(next.textContent);
@@ -3374,13 +3791,70 @@
       <input type="number" data-percent="${k}" min="0" max="100" step="1" value="${target[k]}"><span>%</span></label>`).join('')}</div>
       <label class="tga-override"><input type="checkbox" class="tga-allow-any" ${allowAnyTraining ? 'checked' : ''}>
         Unlock all stats / gyms</label>
-      <small class="tga-override-note">Applies immediately. Allows manual training in any owned gym; only Advisor restrictions are lifted. Torn and TornTools restrictions remain.</small>
+      <small class="tga-override-note">Allows manual training in any owned gym.</small>
+      <label class="tga-override"><input type="checkbox" class="tga-nice-enabled" ${niceEnabled ? 'checked' : ''}> Nice mode</label>
+      <small class="tga-override-note tga-nice-key-hint" hidden>Create a key with the required permissions using the link below.</small>
       <label class="tga-override"><input type="checkbox" class="tga-war-stacking" ${warStacking ? 'checked' : ''}>
         War stacking mode</label>
-      <div class="tga-key-row"><label>Torn API key for perk estimates<br><input type="password" class="tga-api-key" autocomplete="off" placeholder="16-character key" value=""></label>
-      <a href="${createNiceRuntime().KEY_URL}" target="_blank" rel="noopener noreferrer">Create a restricted Gym Advisor key</a>
-      <button type="button" class="tga-perks-refresh">Load perks</button><button type="button" class="tga-key-clear">Clear key</button></div>
-      <div class="tga-actions"><button type="button" class="tga-save">Save</button><span role="status" class="tga-error"></span></div>`;
+      <div class="tga-key-row"><label>Torn API key<br><input type="password" class="tga-api-key" autocomplete="off" placeholder="16-character key" value=""></label>
+      <a class="tga-key-link" href="${createNiceRuntime().KEY_URL}" target="_blank" rel="noopener noreferrer">Create a restricted Gym Advisor key</a>
+      <button type="button" class="tga-key-clear">Clear key</button><small class="tga-key-status" role="status"></small></div>
+      <div class="tga-actions"><button type="button" class="tga-save">Save</button><span role="status" class="tga-error"></span></div>
+      <section class="tga-diagnostics" aria-label="Diagnostics"><strong>Diagnostics</strong>
+        <label class="tga-override"><input type="checkbox" class="tga-diag-enabled" ${diagnostics.isEnabled() ? 'checked' : ''}> Enable diagnostic recording</label>
+        <small class="tga-override-note">Records troubleshooting information locally. Nothing is uploaded automatically.</small>
+        <small class="tga-override-note">Exports may contain private battle stats and gameplay information.</small>
+        <div class="tga-diag-count" role="status"></div>
+        <div class="tga-actions"><button type="button" class="tga-diag-clear">Clear history</button><button type="button" class="tga-diag-export">Export diagnostics</button></div>
+        <div class="tga-diag-copy" hidden><small class="tga-override-note">If the download did not start, select and copy this JSON.</small><textarea class="tga-diag-json" aria-label="Diagnostic JSON" readonly></textarea></div>
+      </section><small class="tga-version"></small>`;
+    const version = installedVersion();
+    form.querySelector('.tga-version').textContent = version ? `v${version}` : '';
+    const diagCheck = form.querySelector('.tga-diag-enabled');
+    const diagCount = form.querySelector('.tga-diag-count');
+    const diagClear = form.querySelector('.tga-diag-clear');
+    const diagExport = form.querySelector('.tga-diag-export');
+    const diagCopy = form.querySelector('.tga-diag-copy');
+    const diagJson = form.querySelector('.tga-diag-json');
+    const syncDiagnostics = () => {
+      const status = diagnostics.status();
+      diagCheck.checked = diagnostics.isEnabled();
+      diagCount.textContent = status.count ? `${status.count} recorded event${status.count === 1 ? '' : 's'}${status.evicted ? `; ${status.evicted} older discarded` : ''}${status.rejected ? `; ${status.rejected} not recorded` : ''}.` : 'No events recorded.';
+      diagClear.disabled = diagExport.disabled = !status.count && !status.evicted && !status.rejected;
+    };
+    const diagSettings = panel.querySelector('.tga-settings');
+    diagnostics.onChange(() => { if (panel.isConnected !== false && diagSettings?.open) syncDiagnostics(); });
+    if (diagSettings) diagSettings.ontoggle = syncDiagnostics;
+    diagCheck.addEventListener('change', () => {
+      if (diagCheck.checked) diagnostics.enable(); else diagnostics.disable();
+      syncDiagnostics();
+    });
+    diagClear.addEventListener('click', () => {
+      diagnostics.clear(); diagJson.value = ''; diagCopy.hidden = true; syncDiagnostics();
+    });
+    diagExport.addEventListener('click', () => {
+      const json = diagnostics.exportJSON();
+      diagJson.value = json; diagCopy.hidden = false;
+      let objectUrl;
+      try {
+        if (typeof Blob === 'function' && typeof URL.createObjectURL === 'function') {
+          const link = document.createElement('a');
+          if ('download' in link) {
+            objectUrl = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
+            const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+            link.href = objectUrl;
+            link.download = `gym-advisor-web-${(installedVersion() || '0.8.1').replace(/[^a-zA-Z0-9.-]/g, '')}-${stamp}.json`;
+            link.click();
+            if (typeof URL.revokeObjectURL === 'function') setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+          }
+        }
+      } catch (_) {
+        if (objectUrl && typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(objectUrl);
+        // The selectable JSON remains available.
+      }
+    });
+    syncDiagnostics();
+    updateNiceKeyHint();
     const keyInput = form.querySelector('.tga-api-key');
     if (apiKey) {
       keyInput.placeholder = 'Key saved; enter a new key to replace';
@@ -3389,46 +3863,39 @@
     }
     form.querySelector('.tga-allow-any').addEventListener('change', event => {
       allowAnyTraining = event.target.checked;
-      if (!allowAnyTraining) manualEdits.clear();
+      if (diagnostics.isEnabled()) diagnostics.record('settings', { manualOverride: allowAnyTraining });
+      if (allowAnyTraining && niceEnabled) setNiceEnabled(false);
+      if (!allowAnyTraining) { manualEdits.clear(); autoAttempts.clear(); nativeCounts = new WeakMap(); }
       try { localStorage.setItem(ADVISOR_UNLOCK_KEY, String(allowAnyTraining)); } catch (_) {}
       previousSignature = '';
       refresh();
     });
+    form.querySelector('.tga-nice-enabled').addEventListener('change', event => setNiceEnabled(event.target.checked));
     form.querySelector('.tga-war-stacking').addEventListener('change', event => {
       warStacking = event.target.checked;
+      if (diagnostics.isEnabled()) diagnostics.record('settings', { warStacking });
       try { localStorage.setItem(WAR_STACKING_KEY, String(warStacking)); } catch (_) {}
       previousSignature = '';
       refresh();
-    });
-    form.querySelector('.tga-perks-refresh').addEventListener('click', async () => {
-      const typed = keyInput.value.trim();
-      if (typed && !/^[a-z0-9]{16}$/i.test(typed)) {
-        form.querySelector('.tga-error').textContent = 'API key must be 16 characters.';
-        return;
-      }
-      form.querySelector('.tga-error').textContent = '';
-      const result = await loadPerks(true, typed || null);
-      if (result.status === 'failed' && typed) {
-        form.querySelector('.tga-error').textContent = 'Unable to validate API key; previous key retained.';
-      } else if (result.status === 'loaded' && typed && keyInput.value.trim() === typed) {
-        keyInput.value = '';
-        keyInput.placeholder = 'Key saved; enter a new key to replace';
-      }
     });
     form.querySelector('.tga-key-clear').addEventListener('click', () => {
       perkRequestId++;
       perkBusy = false;
       perkPermissionKey = '';
+      nicePermission = { key: '', status: 'unverified' };
+      permissionEvidence = { key: '', normal: 'unverified', nice: 'unverified' }; keyValidation = { status: 'unverified' };
       apiKey = '';
       perks = null;
       perkUpdatedAt = 0;
       perkError = 'Perks unavailable: API key not connected';
       keyInput.value = '';
       try { localStorage.removeItem(API_KEY_KEY); } catch (_) {}
+      updateNiceKeyHint();
       previousSignature = '';
       refresh();
+      if (/^[a-z0-9]{16}$/i.test(activeKey())) loadPerks(true);
     });
-    form.querySelector('.tga-save').addEventListener('click', () => {
+    form.querySelector('.tga-save').addEventListener('click', async () => {
       const candidate = {};
       for (const key of ALL_STATS) {
         const on = form.querySelector(`[data-stat="${key}"]`).checked;
@@ -3442,7 +3909,20 @@
         error.textContent = 'Selected percentages must total 100%.';
         return;
       }
+      const typed = keyInput.value.trim();
+      if (typed && !/^[a-z0-9]{16}$/i.test(typed)) {
+        error.textContent = 'API key must be 16 characters.';
+        return;
+      }
+      if (typed && typed !== activeKey()) {
+        const result = await loadPerks(true, typed);
+        if (result.status !== 'loaded') {
+          if (result.status !== 'obsolete') error.textContent = ({ insufficient: 'Key lacks required permissions; previous key retained.', invalid: 'Invalid key; previous key retained.', unverified: 'Key permissions could not be verified; previous key retained.', temporary: 'Validation failed temporarily; previous key retained.' })[result.reason] || 'Unable to validate API key; previous key retained.';
+          return;
+        }
+      }
       target = candidate;
+      if (diagnostics.isEnabled()) diagnostics.record('settings', { targets: target });
       // Changing the ratio starts a new recommendation batch.
       completedThisBatch.clear();
       pendingTraining.clear();
@@ -3468,6 +3948,8 @@
  
   // Native Torn gym counts are separate from Advisor settings inputs.
   let nativeCounts = new WeakMap();
+  const advisorOwnedCounts = new WeakMap();
+  const niceClearedCounts = new Map();
   const autoAttempts = new Map();
   const manualEdits = new Map();
   const completedThisBatch = new Set();
@@ -3536,12 +4018,13 @@
     }
     if (Number.isFinite(page.energy)) lastObservedEnergy = page.energy;
  
+    if (niceSession?.enabled && niceSession.recordTraining()) { clearTimeout(niceOutcomeTimer); niceOutcomeTimer = undefined; }
     for (const [key, intent] of pendingTraining) {
-      if (niceSession?.enabled) niceSession.recordTraining(key);
       if (Date.now() - intent.at > 30000) {
+        if (diagnostics.isEnabled() && !intent.nice) diagnostics.record('training', { stage: 'outcome', status: 'unresolved', action: { stat: key }, energyBefore: intent.before.energy, energyAfter: page.energy }, intent.correlation);
         pendingTraining.delete(key);
-        if (niceSession?.enabled) niceSession.invalidate();
       } else if (confirmedTraining(intent.before, page, key)) {
+        if (diagnostics.isEnabled() && !intent.nice) diagnostics.record('training', { stage: 'outcome', status: 'confirmed', action: { stat: key }, energyBefore: intent.before.energy, energyAfter: page.energy, valuesBefore: intent.before.stats, valuesAfter: page.stats, observedGain: page.stats[key] - intent.before.stats[key] }, intent.correlation);
         completedThisBatch.add(key);
         pendingTraining.delete(key);
         autoAttempts.delete(key);
@@ -3580,6 +4063,17 @@
       for (const key of ALL_STATS) statTile(key)?.removeAttribute('data-tga-gain');
       return;
     }
+    if (allowAnyTraining) {
+      lastNativeData = page; lastNativePlan = plan; lastNativePicks = picks;
+      autoAttempts.clear();
+      for (const key of ALL_STATS) {
+        const tile = statTile(key);
+        if (tile?.hasAttribute?.('data-tga-gain')) tile.removeAttribute('data-tga-gain');
+      }
+      return;
+    }
+    if (niceEnabled) for (const input of niceClearedCounts.keys())
+      if (input.isConnected === false) niceClearedCounts.delete(input);
     lastNativeData = page;
     lastNativePlan = plan;
     lastNativePicks = picks;
@@ -3594,16 +4088,18 @@
       const index = plan?.keys.indexOf(key) ?? -1;
       const suggested = index >= 0 ? plan.counts[index] : 0;
       const currentGymIsBest = !!page.gym && picks?.[key]?.id === page.gym.id;
-      const mayFill = !completedThisBatch.has(key) && !pendingTraining.has(key) &&
+      const independentLock = tile.classList.contains('tt-gym-locked') ||
+        tile.querySelector('.tt-stat-checkbox')?.checked === true ||
+        [...tile.classList].some(name => /^locked___/.test(name));
+      const mayFill = !independentLock && (niceEnabled || !completedThisBatch.has(key)) && !pendingTraining.has(key) &&
         suggested > 0 && currentGymIsBest &&
-        !restricted.has(key) && !input.disabled && !input.readOnly;
+        (niceEnabled || !restricted.has(key)) && !input.disabled && !input.readOnly;
       // Zero is a valid recommendation. Torn can retain manually entered counts
       // across page loads, so reset stale inputs when the plan recommends zero.
-      // The manualEdits guard below preserves edits made in this page session.
-      const shouldZero = ((!allowAnyTraining && target[key] === 0) ||
+      const shouldZero = !niceEnabled && ((!allowAnyTraining && target[key] === 0) ||
         (completedThisBatch.has(key) && !(allowAnyTraining && manualEdits.has(key))) ||
         (plan && suggested === 0)) &&
-        !input.disabled && !input.readOnly;
+        !independentLock && !input.disabled && !input.readOnly;
       const context = JSON.stringify({
         scene, target, suggested, allowed: mayFill, zeroExcluded: shouldZero,
         completed: completedThisBatch.has(key),
@@ -3619,21 +4115,31 @@
         history = { context: null, manual: document.activeElement === input };
         nativeCounts.set(input, history);
       }
-      if (history.context !== context || (shouldZero && nativeCountValue(input) !== 0)) {
+      // Clear only a count that Advisor itself wrote and the player has not edited.
+      if (niceEnabled && plan && index < 0 && !history.manual && !manualEdits.has(key) &&
+          document.activeElement !== input && !input.disabled && !input.readOnly &&
+          advisorOwnedCounts.get(input) > 0 && nativeCountValue(input) === advisorOwnedCounts.get(input)) {
+        if (!independentLock) {
+          const previous = advisorOwnedCounts.get(input);
+          if (fillCount(input, 0)) {
+            if (!niceClearedCounts.has(input)) niceClearedCounts.set(input, { key, previous });
+            advisorOwnedCounts.set(input, 0);
+          }
+        }
+      }
+      if (history.context !== context || ((mayFill || shouldZero) && nativeCountValue(input) !== (shouldZero ? 0 : suggested))) {
         const recent = autoAttempts.get(key);
         const recentlyTried = recent?.context === context &&
           Date.now() - recent.at < 10000;
         const alreadyTried = recentlyTried &&
           (recent.input === input || recent.count >= 3);
         const activelyEditing = document.activeElement === input;
-        if (!activelyEditing && !alreadyTried && !manualEdits.has(key) &&
-            (shouldZero || mayFill)) {
+        if (!activelyEditing && !alreadyTried && (shouldZero || mayFill)) {
           const nextCount = shouldZero ? 0 : suggested;
           if (nativeCountValue(input) !== nextCount) {
             autoAttempts.set(key, { context, at: Date.now(), input,
               count: recentlyTried ? recent.count + 1 : 1 });
-            fillCount(input, nextCount);
-            history.manual = false;
+            if (fillCount(input, nextCount)) { history.manual = false; advisorOwnedCounts.set(input, nextCount); }
           }
         }
         history.context = context;
@@ -3649,21 +4155,53 @@
     const key = ALL_STATS.find(k => tile.className.includes(`${k}___`));
     if (!key) return;
     const history = nativeCounts.get(event.target);
+    advisorOwnedCounts.delete(event.target);
     if (history) history.manual = true;
-    manualEdits.set(key, lastNativeData ? pageContext(lastNativeData) : null);
+    if (allowAnyTraining || niceEnabled) manualEdits.set(key, lastNativeData ? pageContext(lastNativeData) : null);
+    else manualEdits.delete(key);
+    if (!allowAnyTraining) {
+      autoAttempts.delete(key);
+      if (history) history.context = null;
+      scheduleRefresh();
+    }
     if (lastNativeData) {
       updateGainLabel(key, lastNativeData);
     }
   }, true);
  
+  document.addEventListener('focusout', event => {
+    if (!allowAnyTraining && event.target instanceof HTMLInputElement &&
+        event.target.closest('li[class*="strength___"], li[class*="defense___"], li[class*="speed___"], li[class*="dexterity___"]')) scheduleRefresh();
+  }, true);
+
   let previousSignature = '';
   let refreshHandle = null;
   let restricted = new Set();
+  let niceAuthorization;
+  let niceExpiryTimer;
   // Keep ownership separate from Torn and TornTools so their own disabled states survive.
   const buttonsDisabledByAdvisor = new WeakMap();
+  let observedGymRoot;
+  let advisorDisabledMutations = new WeakMap();
+
+  function nativeTrainUnavailable(control) {
+    return !control || !!control.disabled || control.getAttribute?.('aria-disabled') === 'true';
+  }
+  function setAdvisorDisabled(control, disabled) {
+    if (control.disabled === disabled) return;
+    if ((control.tagName === 'BUTTON' || control.tagName === 'INPUT') && observedGymRoot?.contains?.(control)) {
+      const changes = advisorDisabledMutations.get(control) || [];
+      changes.push(control.getAttribute('disabled'));
+      advisorDisabledMutations.set(control, changes);
+    }
+    control.disabled = disabled;
+  }
  
   function protectTrainControls(page, best, canVerify) {
     restricted = new Set();
+    const niceActive = !!niceSession?.enabled;
+    const current = niceActive ? niceSession.observe() : null;
+    const evidenceFresh = niceActive && niceSession.evidenceFresh();
     for (const key of ALL_STATS) {
       const tile = document.querySelector(`#gymroot ul[class*="properties_"] > li[class*="${key}___"]`) ||
         document.querySelector(`#gymroot li[class*="${key}___"]`);
@@ -3671,7 +4209,11 @@
       const excluded = target[key] === 0;
       const betterElsewhere = canVerify && page.gym && best[key] &&
         best[key].dots[key] > page.gym.dots[key] + 0.00001;
-      const block = warStacking || (!allowAnyTraining && !!(excluded || betterElsewhere));
+      const advice = niceAuthorization?.result?.recommendation;
+      const niceBlock = niceActive && (!current || !evidenceFresh || current !== niceAuthorization?.snapshot ||
+        niceAuthorization.result.status !== 'candidate' || advice?.affordable !== true ||
+        advice.stat !== key || advice.action?.gym?.id !== current.activeGym || advice.action.cost > current.energy);
+      const block = warStacking || (niceSession?.enabled ? niceBlock : (!allowAnyTraining && !!(excluded || betterElsewhere)));
       tile.classList.toggle('tga-blocked', block);
       if (block) restricted.add(key);
  
@@ -3684,7 +4226,7 @@
         if (!buttonsDisabledByAdvisor.has(button)) {
           buttonsDisabledByAdvisor.set(button, { wasDisabled: button.disabled });
         }
-        if (!button.disabled) button.disabled = true;
+        if (!button.disabled) setAdvisorDisabled(button, true);
       } else if (buttonsDisabledByAdvisor.has(button)) {
         const { wasDisabled } = buttonsDisabledByAdvisor.get(button);
         const ttLocked = tile.classList.contains('tt-gym-locked') ||
@@ -3695,7 +4237,7 @@
         // Restore only buttons that were enabled before *we* disabled them.
         if (wasDisabled) buttonsDisabledByAdvisor.delete(button);
         else if (!ttLocked && !nativeLocked && canTrain) {
-          if (button.disabled) button.disabled = false;
+          if (button.disabled) setAdvisorDisabled(button, false);
           buttonsDisabledByAdvisor.delete(button);
         }
       }
@@ -3711,18 +4253,57 @@
     const key = ALL_STATS.find(stat => tile.className.includes(`${stat}___`));
     if (!key) return;
     if (warStacking || restricted.has(key)) {
+      if (diagnostics.isEnabled() && event.isTrusted && control?.tagName === 'BUTTON' && /^train$/i.test(control.textContent.trim()))
+        diagnostics.record('training', { stage: 'authorization', status: 'rejected', reason: warStacking ? 'war-stacking' : 'advisor-restriction', action: { stat: key } }, niceSession?.correlationId ?? normalCorrelation ?? diagnostics.nextCorrelationId());
       event.preventDefault();
       event.stopImmediatePropagation();
       return;
+    }
+    let niceAction;
+    if (niceSession?.enabled && control?.tagName === 'BUTTON' && /^train$/i.test(control.textContent.trim())) {
+      const current = niceSession.observe();
+      const locked = tile.classList.contains('tt-gym-locked') || tile.querySelector('.tt-stat-checkbox')?.checked === true ||
+        [...tile.classList].some(name => /^locked___/.test(name)) || nativeTrainUnavailable(control);
+      if (!niceSession.evidenceFresh()) {
+        if (diagnostics.isEnabled()) diagnostics.record('training', { stage: 'authorization', status: 'rejected', reason: 'expired', action: { stat: key } }, niceSession.correlationId);
+        niceAuthorization = niceResult = niceRequestedSnapshot = undefined;
+        event.preventDefault(); event.stopImmediatePropagation(); scheduleRefresh(); return;
+      }
+      if (!createNiceRuntime().permitsTraining({ result: niceAuthorization?.result,
+        expectedSnapshot: niceAuthorization?.snapshot, currentSnapshot: current, stat: key,
+        gym: current?.activeGym, count: nativeCountValue(findNativeCount(tile)), energy: current?.energy,
+        locked, warStacking })) {
+        if (diagnostics.isEnabled()) diagnostics.record('training', { stage: 'authorization', status: 'rejected', reason: locked ? 'unavailable-control' : 'authorization', action: { stat: key } }, niceSession.correlationId);
+        event.preventDefault(); event.stopImmediatePropagation(); return;
+      }
+      niceAction = niceAuthorization.result.recommendation.action;
+      if (diagnostics.isEnabled()) diagnostics.record('training', { stage: 'authorization', status: 'consumed', action: { ...niceAction, stat: key } }, niceSession.correlationId);
+      niceAuthorization = undefined;
+      niceResult = undefined;
+      niceRequestedSnapshot = undefined;
+      scheduleRefresh();
     }
     // Only clicking an enabled Train button creates a candidate completion.
     // Neither a click nor a success banner is enough without E and stat changes.
     if (control?.tagName === 'BUTTON' && !control.disabled &&
         /^train$/i.test(control.textContent.trim())) {
-      if (niceSession?.enabled && event.isTrusted) niceSession.trainingStarted(key);
+      if (niceSession?.enabled) {
+        if (!event.isTrusted || !niceSession.trainingStarted(key, niceAction)) {
+          if (diagnostics.isEnabled()) diagnostics.record('training', { stage: 'authorization', status: 'rejected', reason: event.isTrusted ? 'unavailable' : 'untrusted', action: { stat: key } }, niceSession.correlationId);
+          event.preventDefault(); event.stopImmediatePropagation(); return;
+        }
+        if (diagnostics.isEnabled()) diagnostics.record('training', { stage: 'authorization', status: 'accepted', action: { ...niceAction, stat: key } }, niceSession.correlationId);
+        const session = niceSession;
+        clearTimeout(niceOutcomeTimer);
+        niceOutcomeTimer = setTimeout(() => {
+          if (session === niceSession && session.enabled && session.hasTrainingIntent) { niceResult = niceRequestedSnapshot = undefined; scheduleRefresh(); }
+        }, 30000);
+      }
       const before = readCurrentPage();
       if (Number.isFinite(before.energy) && Number.isFinite(before.stats[key])) {
-        pendingTraining.set(key, { before, at: Date.now() });
+        const correlation = diagnostics.isEnabled() ? (niceSession?.enabled ? niceSession.correlationId : normalCorrelation ?? diagnostics.nextCorrelationId()) : undefined;
+      if (diagnostics.isEnabled() && !niceSession?.enabled) diagnostics.record('training', { stage: 'dispatch', status: 'started', action: { stat: key, gym: before.gym, count: nativeCountValue(findNativeCount(tile)) }, energyBefore: before.energy, valuesBefore: before.stats, happinessBefore: before.happy }, correlation);
+      pendingTraining.set(key, { before, at: Date.now(), correlation, nice: !!niceSession?.enabled });
       }
     }
   }, true);
@@ -3766,6 +4347,16 @@
     }
     const picks = Object.fromEntries(keys.map(k => [k, verified ? best[k] : gym.dots[k] > 0 ? gym : null]));
     const plan = planTrains(stats, happy, energy, picks, perks?.factors ?? ZERO_PERKS, completedThisBatch);
+    if (plan && diagnostics.isEnabled()) {
+      const correlation = normalCorrelation = diagnostics.nextCorrelationId();
+      diagnostics.record('normal_input', { stats, happiness: happy, happinessEstimated: data.happyEstimated, energy, targets: target, perks: perks?.factors ?? ZERO_PERKS, gyms: picks }, correlation);
+      for (let i = 0; i < plan.keys.length; i++) {
+        const stat = plan.keys[i], count = plan.counts[i], selectedGym = picks[stat];
+        diagnostics.record('decision', { status: 'candidate', phase: 'normal',
+          action: { stat, gym: selectedGym, count, cost: selectedGym ? count * selectedGym.energy : undefined },
+          estimatedGain: previewGain(stats[stat], happy, selectedGym, stat, count, perks?.factors ?? ZERO_PERKS) }, correlation);
+      }
+    }
     if (!plan) { alloc.textContent = 'Training allocation unavailable.'; updateNativeCounts(data, null, null); return; }
     if (!plan.used) {
       alloc.textContent = keys.every(k => completedThisBatch.has(k))
@@ -3785,16 +4376,340 @@
  
   // Internal WP04 handoff. Precision is conditional on the documented continuity assumption.
   let niceSession;
+  let niceOutcomeTimer;
   let niceLifecycle;
+  let niceController;
+  let niceEnabled = false;
+  let nicePending = false;
+  let niceCalculationEpoch = 0;
+  let niceResult;
+  let niceRequestedSnapshot;
+  let savedNormalBatch;
+  let niceRenderedView, niceRenderedKey, nicePlanOpen = false;
+  function setNiceEnabled(enabled) {
+    if (diagnostics.isEnabled()) diagnostics.record('settings', { mode: enabled ? 'nice' : 'normal' });
+    if (enabled === niceEnabled) return;
+    if (enabled && allowAnyTraining) {
+      allowAnyTraining = false;
+      try { localStorage.setItem(ADVISOR_UNLOCK_KEY, 'false'); } catch (_) {}
+    }
+    const settings = document.getElementById(PANEL_ID);
+    const niceCheck = settings?.querySelector('.tga-nice-enabled');
+    const overrideCheck = settings?.querySelector('.tga-allow-any');
+    if (niceCheck) niceCheck.checked = enabled;
+    if (overrideCheck) overrideCheck.checked = allowAnyTraining;
+    if (enabled) savedNormalBatch = { completed: [...completedThisBatch], pending: [...pendingTraining],
+      attempts: [...autoAttempts], edits: [...manualEdits], lastObservedEnergy, batchEnergyLow };
+    if (!enabled) {
+      for (const [input, saved] of allowAnyTraining ? [] : niceClearedCounts) {
+        const tile = statTile(saved.key), history = nativeCounts.get(input);
+        const locked = !tile || tile.classList.contains('tt-gym-locked') ||
+          tile.querySelector('.tt-stat-checkbox')?.checked === true || [...tile.classList].some(name => /^locked___/.test(name));
+        if (!locked && findNativeCount(tile) === input && !history?.manual && !manualEdits.has(saved.key) &&
+            document.activeElement !== input && !input.disabled && !input.readOnly && nativeCountValue(input) === 0)
+          if (fillCount(input, saved.previous)) advisorOwnedCounts.set(input, saved.previous);
+      }
+      niceClearedCounts.clear();
+    }
+    niceEnabled = enabled;
+    perkRequestId++; perkBusy = false;
+    keyValidation = { status: permissionEvidence.key === activeKey() ? (enabled ? permissionEvidence.nice : permissionEvidence.normal) : 'unverified' };
+    updateNiceKeyHint();
+    try { localStorage.setItem('likidy-gym-nice-mode-v1', String(enabled)); } catch (_) {}
+    niceController?.disable();
+    clearTimeout(niceExpiryTimer); niceExpiryTimer = undefined;
+    niceController = enabled ? enableNiceAcquisition() : undefined;
+    niceResult = niceRequestedSnapshot = undefined;
+    nicePending = false;
+    completedThisBatch.clear(); pendingTraining.clear(); autoAttempts.clear(); manualEdits.clear();
+    if (!enabled && savedNormalBatch) {
+      for (const key of savedNormalBatch.completed) completedThisBatch.add(key);
+      for (const [key, value] of savedNormalBatch.pending) pendingTraining.set(key, value);
+      for (const [key, value] of savedNormalBatch.attempts) autoAttempts.set(key, value);
+      for (const [key, value] of savedNormalBatch.edits) manualEdits.set(key, value);
+      lastObservedEnergy = savedNormalBatch.lastObservedEnergy;
+      batchEnergyLow = savedNormalBatch.batchEnergyLow;
+      savedNormalBatch = undefined;
+    }
+    previousSignature = '';
+    refresh();
+    if (!enabled && /^[a-z0-9]{16}$/i.test(activeKey()) &&
+        (!perks || perkPermissionKey !== activeKey() || Date.now() - perkUpdatedAt >= PERK_REFRESH_MS)) loadPerks();
+  }
+  function updateNice(panel, data) {
+    const view = panel.querySelector('.tga-nice');
+    if (!niceEnabled && view.hidden && !panel.querySelector('.tga-grid').hidden) return false;
+    view.hidden = !niceEnabled;
+    for (const selector of ['.tga-summary', '.tga-grid', '.tga-alloc'])
+      panel.querySelector(selector).hidden = niceEnabled;
+    if (!niceEnabled) return false;
+    const snapshot = niceSession.observe();
+    if (niceResult?.recommendation && !niceSession.evidenceFresh()) {
+      niceAuthorization = niceResult = niceRequestedSnapshot = undefined;
+    }
+    if (snapshot !== niceRequestedSnapshot) {
+      niceAuthorization = undefined;
+      niceResult = undefined;
+      niceRequestedSnapshot = snapshot;
+      nicePending = false;
+    }
+    if (snapshot && !nicePending && !niceResult) {
+      nicePending = true;
+      const requested = snapshot, controller = niceController, epoch = niceCalculationEpoch;
+      controller.calculate({}).then(result => {
+        if (niceEnabled && epoch === niceCalculationEpoch && controller === niceController && niceRequestedSnapshot === requested) {
+          nicePending = false;
+          if (result.status !== 'obsolete') niceResult = result;
+          else niceRequestedSnapshot = undefined;
+          previousSignature = '';
+          scheduleRefresh();
+        }
+      });
+    }
+    let counts = { count69: 0, count420: 0 };
+    const statCounts = {};
+    if (snapshot) for (const [key, stat] of Object.entries(snapshot.stats)) {
+      const found = statCounts[key] = { count69: 0, count420: 0 };
+      const digits = String(stat.value).split('.')[0];
+      for (let i = 0; i < digits.length; i++) {
+        if (digits.startsWith('69', i)) { counts.count69++; found.count69++; }
+        if (digits.startsWith('420', i)) { counts.count420++; found.count420++; }
+      }
+    }
+    const recommendation = niceResult?.recommendation;
+    const action = recommendation?.action;
+    const picks = action ? { [recommendation.stat]: action.gym } : null;
+    const plan = action ? { keys: [recommendation.stat], counts: [action.count] } : null;
+    updateNativeCounts(data, plan, picks);
+    let message = warStacking ? 'Turn off war stacking mode' : !snapshot ? 'Waiting for gym data' : 'Finding targets';
+    if (niceResult) {
+      const messages = { qualified: 'Requirements detected; check your merit', 'missing-api-key': 'Add an API key in Settings',
+        'permissions-unverified': 'Unable to verify API permissions. Check Settings.', 'precision-required': 'Exact stat unavailable. Retry.',
+        'acquisition-failed': 'Could not refresh stat. Retry.', 'evidence-expired': 'Gym information expired. Retry.', 'training-outcome-unresolved': 'Check your training result before resuming.', limit: 'Plan search reached its limit. Try again.',
+        'search-limit': 'Plan search reached its limit. Try again.', unresolved: 'No reliable plan found',
+        unavailable: 'No reliable plan found', 'awaiting-training-outcome': 'Waiting for training result' };
+      message = messages[niceResult.status] || 'No reliable plan found';
+      if (action) {
+        const tile = statTile(recommendation.stat);
+        const input = findNativeCount(tile);
+        const train = tile?.querySelector('button.torn-btn') || [...(tile?.querySelectorAll('button, input[type=button], [role=button], a') ?? [])]
+          .find(control => /^train$/i.test((control.textContent || control.value || '').trim()));
+        const locked = !tile || tile.classList.contains('tt-gym-locked') || tile.querySelector('.tt-stat-checkbox')?.checked === true ||
+          [...tile.classList].some(name => /^locked___/.test(name));
+        if (warStacking) message = 'Turn off war stacking mode';
+        else if (snapshot.activeGym !== action.gym.id) message = 'Switch gym';
+        else if (action.cost > snapshot.energy || recommendation.affordable !== true) message = action.cost > snapshot.energy
+          ? `Need ${action.cost - snapshot.energy} more energy` : 'Not enough energy to train';
+        else if (locked) message = 'Stat is locked';
+        else if (nativeTrainUnavailable(train)) message = 'Training unavailable';
+        else if (nativeCountValue(input) !== action.count) message = `Set train count to ${action.count}`;
+        else if (niceAuthorization?.snapshot !== snapshot || niceAuthorization.result !== niceResult ||
+            !niceSession.evidenceFresh() || niceResult.status !== 'candidate') message = 'Updating plan';
+        else message = 'Ready to train';
+      }
+    }
+    const selected = niceResult?.phase === 'global' ? niceResult.plan : (niceResult?.plan?.targets ? niceResult.plan : null);
+    const rows = [];
+    if (snapshot) {
+      const profileOrder = ['strength', 'speed', 'defense', 'dexterity'];
+      for (const key of ['strength', 'defense', 'speed', 'dexterity']) {
+        const current = snapshot.stats[key];
+        if (!current) continue;
+        const found = statCounts[key], target = selected?.targets?.[key];
+        const profile = selected?.profiles?.[profileOrder.indexOf(key)];
+        let aim69 = Number.isInteger(target?.count69) ? target.count69 : null;
+        let aim420 = Number.isInteger(target?.count420) ? target.count420 : null;
+        if (typeof profile === 'string' && /^\d+,\d+$/.test(profile)) [aim69, aim420] = profile.split(',').map(Number);
+        if (target?.unchanged) { aim69 ??= found.count69; aim420 ??= found.count420; }
+        let interval = target && !target.unchanged ? [target.lower, target.upper] : null;
+        if (selected?.stat === key && Array.isArray(selected.target)) interval = selected.target;
+        let destination = target?.unchanged ? 'Keep' : 'Not selected', approximate = false;
+        if (interval?.length === 2 && interval.every(Number.isFinite) && interval[1] > interval[0]) {
+          const first = Math.floor(interval[0]), last = Math.ceil(interval[1]) - 1;
+          if (Number.isSafeInteger(first) && Number.isSafeInteger(last) && first <= last) {
+            approximate = !Number.isInteger(interval[0]) || !Number.isInteger(interval[1]);
+            destination = first === last ? first.toLocaleString() : `${first.toLocaleString()}\u2013${last.toLocaleString()}`;
+            if (approximate) destination += '*';
+          }
+        }
+        rows.push({ key, current: String(current.value).split('.')[0].replace(/\B(?=(\d{3})+(?!\d))/g, ','),
+          locked: current.protected === true,
+          destination, approximate, count69: found.count69, count420: found.count420, aim69, aim420,
+          changed: !!interval });
+      }
+    }
+    const path = recommendation?.supportingEvidence?.path;
+    const routeCost = niceResult?.phase === 'global' && path?.status === 'supported' && Number.isFinite(path.fixedEnergy)
+      ? path.fixedEnergy : null;
+    const conditionalCost = niceResult?.phase === 'global' && recommendation?.supportingEvidence?.complete &&
+      Number.isFinite(recommendation.conditionalModeledSpend) ? recommendation.conditionalModeledSpend : null;
+    const estimate = Number.isFinite(niceResult?.estimatedRemainingEnergy) ? niceResult.estimatedRemainingEnergy : null;
+    const costText = routeCost !== null ? `Modeled energy to merit: ${routeCost.toLocaleString()} E (includes this train)` :
+      conditionalCost !== null ? `Conditional modeled energy to merit: ${conditionalCost.toLocaleString()} E (includes this train)` :
+      estimate !== null && niceResult?.phase !== 'global' ? `Estimated energy to merit: ${estimate.toLocaleString()} E` :
+      recommendation ? 'Energy to merit: unavailable' : '';
+    const notes = [];
+    if (rows.some(row => row.approximate)) notes.push('* Displayed integers; decimal values may affect the target.');
+    if (path?.status === 'conditional' || recommendation?.supportingEvidence?.kind === 'numerical' ||
+        recommendation?.recovery?.status === 'conditional-continuation')
+      notes.push('The next train depends on your result.');
+    if (recommendation?.recovery?.status === 'unresolved-on-miss' || niceResult?.plan?.unresolvedRecovery > 0)
+      notes.push('Recovery after a missed target is uncertain.');
+    if (niceResult?.search?.exhausted || niceResult?.selection?.coverage?.exhausted ||
+        niceResult?.status === 'search-limit' || niceResult?.status === 'limit' || niceResult?.detail?.local?.status === 'limit')
+      notes.push(action ? 'Search stopped before all options were checked; the recommendation remains conditional.' :
+        'Search stopped before all options were checked.');
+    const evidenceKind = recommendation?.supportingEvidence?.kind ?? recommendation?.supportingEvidence?.candidate?.kind;
+    const step = niceResult?.phase === 'progression' || recommendation?.precisionAfterBatch || evidenceKind === 'covered-continuation'
+      ? 'Next step' : evidenceKind === 'covered' ? 'Target attempt' : 'Next train';
+    const warning = action && (niceResult?.detail?.local?.status === 'limit' || niceResult?.search?.exhausted || niceResult?.selection?.coverage?.exhausted)
+      ? 'Plan search reached its limit; check the result after training.'
+      : action && (recommendation?.recovery?.status === 'unresolved-on-miss' || niceResult?.plan?.unresolvedRecovery > 0)
+        ? 'If you miss the target, you may need a new plan.' : '';
+    const renderKey = JSON.stringify([snapshot && counts, niceResult?.status, niceResult?.phase, evidenceKind,
+      recommendation?.precisionAfterBatch, recommendation?.stat, action?.gym?.name,
+      action?.count, action?.cost, message, costText, rows, notes, step, warning]);
+    if (view !== niceRenderedView || renderKey !== niceRenderedKey) {
+      const previousDetails = niceRenderedView?.querySelector?.('details');
+      if (previousDetails) nicePlanOpen = previousDetails.open;
+      niceRenderedView = view; niceRenderedKey = renderKey;
+      view.replaceChildren();
+      const summary = document.createElement('div');
+      summary.className = 'tga-nice-progress';
+      const total = counts.count69 + counts.count420;
+      if (snapshot) {
+        const line = document.createElement('div'); line.className = 'tga-nice-progress-line';
+        const heading = document.createElement('strong'); heading.textContent = `Nice merit progress: ${Math.min(total, 5)} / 5 ${total === 1 ? 'match' : 'matches'}`;
+        const occurrences = document.createElement('span'); occurrences.className = 'tga-patterns';
+        for (const [pattern, count] of [['69', counts.count69], ['420', counts.count420]]) {
+          const indicator = document.createElement('span'); indicator.className = count ? 'tga-pattern is-present' : 'tga-pattern';
+          indicator.setAttribute('aria-label', `${pattern} occurrences: ${count}, ${count ? 'present' : 'missing'}`);
+          const label = document.createElement('span'); label.className = 'tga-pattern-label'; label.textContent = `${pattern} occurrences`;
+          const value = document.createElement('span'); value.className = 'tga-pattern-value';
+          const number = document.createElement('strong'); number.className = 'tga-pattern-count'; number.textContent = String(count);
+          value.appendChild(number); indicator.appendChild(label); indicator.appendChild(value); occurrences.appendChild(indicator);
+        }
+        line.appendChild(heading); line.appendChild(occurrences); summary.appendChild(line);
+        if (total >= 5 && (!counts.count69 || !counts.count420)) {
+          const missing = document.createElement('span'); missing.textContent = 'Both patterns required'; summary.appendChild(missing);
+        }
+        const track = document.createElement('div'); track.className = 'tga-track';
+        track.setAttribute('role', 'progressbar'); track.setAttribute('aria-label', 'Nice occurrence progress');
+        track.setAttribute('aria-valuemin', '0'); track.setAttribute('aria-valuemax', '5');
+        track.setAttribute('aria-valuenow', String(Math.min(total, 5)));
+        const fill = document.createElement('div'); fill.className = 'tga-nice-progress-fill';
+        fill.style.width = `${Math.min(total, 5) * 20}%`; track.appendChild(fill); summary.appendChild(track);
+      } else summary.textContent = 'Nice merit progress';
+      view.appendChild(summary);
+      if (action) {
+        const next = document.createElement('div');
+        next.className = 'tga-nice-action';
+        const gymLabel = snapshot.activeGym === action.gym.id ? 'current gym' : action.gym.name;
+        next.textContent = `${step} - ${recommendation.stat[0].toUpperCase() + recommendation.stat.slice(1)}: ${action.count} ${action.count === 1 ? 'train' : 'trains'}, ${action.cost} E, ${gymLabel}`;
+        view.appendChild(next);
+      }
+      const status = document.createElement('div'); status.setAttribute('role', 'status');
+      const error = ['acquisition-failed', 'evidence-expired'].includes(niceResult?.status);
+      const attention = action || ['training-outcome-unresolved', 'permissions-unverified', 'missing-api-key', 'precision-required',
+        'limit', 'search-limit', 'unresolved', 'unavailable'].includes(niceResult?.status);
+      status.className = `tga-nice-status ${message === 'Ready to train' || niceResult?.status === 'qualified' ? 'is-ready' : error ? 'is-error' : attention ? 'is-attention' : 'is-neutral'}`;
+      status.textContent = message; view.appendChild(status);
+      if (costText) { const cost = document.createElement('div'); cost.className = 'tga-nice-cost'; cost.textContent = costText; view.appendChild(cost); }
+      if (warning) { const alert = document.createElement('div'); alert.className = 'tga-nice-note tga-nice-warning'; alert.textContent = warning; view.appendChild(alert); }
+      if (rows.length || notes.length) {
+        const details = document.createElement('details'); details.open = nicePlanOpen;
+        details.addEventListener('toggle', () => { if (details.isConnected !== false) nicePlanOpen = details.open; });
+        const title = document.createElement('summary'); title.textContent = 'View plan'; details.appendChild(title);
+        if (rows.length) {
+          const table = document.createElement('table'); table.className = 'tga-plan-table';
+          const head = document.createElement('thead'), header = document.createElement('tr');
+          for (const label of ['Stat', 'Current', 'Target', '69', '420', 'Total']) {
+            const cell = document.createElement('th'); cell.setAttribute('scope', 'col'); cell.textContent = label; header.appendChild(cell);
+          }
+          head.appendChild(header); table.appendChild(head);
+          const body = document.createElement('tbody');
+          const countText = (current, aim) => aim === null ? `${current} \u2192 ?` : aim === current ? String(current) : `${current} \u2192 ${aim}`;
+          for (const row of rows) {
+            const tr = document.createElement('tr');
+            const stat = document.createElement('th'); stat.setAttribute('scope', 'row'); stat.textContent = row.key[0].toUpperCase() + row.key.slice(1);
+            if (row.locked) { const lock = document.createElement('span'); lock.className = 'tga-stat-lock'; lock.textContent = '\u{1F512}'; lock.setAttribute('role', 'img'); lock.setAttribute('aria-label', 'Stat locked'); lock.title = 'Stat locked'; stat.appendChild(lock); }
+            tr.appendChild(stat);
+            for (const [value, changed] of [[row.current, false], [row.destination, row.changed],
+              [countText(row.count69, row.aim69), row.aim69 !== null && row.aim69 !== row.count69],
+              [countText(row.count420, row.aim420), row.aim420 !== null && row.aim420 !== row.count420],
+              [countText(row.count69 + row.count420, row.aim69 === null || row.aim420 === null ? null : row.aim69 + row.aim420),
+                row.aim69 !== null && row.aim420 !== null && row.count69 + row.count420 !== row.aim69 + row.aim420]]) {
+              const cell = document.createElement('td');
+              if (value.includes('\u2013')) {
+                const [first, last] = value.split('\u2013');
+                const left = document.createElement('span'); left.className = 'tga-range-part'; left.textContent = first + '\u2013';
+                const right = document.createElement('span'); right.className = 'tga-range-part'; right.textContent = last;
+                cell.appendChild(left); cell.appendChild(document.createElement('wbr')); cell.appendChild(right);
+              } else cell.textContent = value;
+              if (changed) cell.className = 'tga-change'; tr.appendChild(cell);
+            }
+            body.appendChild(tr);
+          }
+          const totalRow = document.createElement('tr'); totalRow.className = 'tga-total';
+          const label = document.createElement('th'); label.setAttribute('scope', 'row'); label.textContent = 'Total'; totalRow.appendChild(label);
+          for (let i = 0; i < 2; i++) { const cell = document.createElement('td'); cell.textContent = ''; totalRow.appendChild(cell); }
+          for (const [types, current] of [[['aim69'], counts.count69], [['aim420'], counts.count420], [['aim69', 'aim420'], counts.count69 + counts.count420]]) {
+            const allKnown = rows.length === 4 && rows.every(row => types.every(type => row[type] !== null));
+            const aim = allKnown ? rows.reduce((sum, row) => sum + types.reduce((subtotal, type) => subtotal + row[type], 0), 0) : null;
+            const cell = document.createElement('td'); cell.textContent = countText(current, aim);
+            if (aim !== null && aim !== current) cell.className = 'tga-change'; totalRow.appendChild(cell);
+          }
+          body.appendChild(totalRow); table.appendChild(body); details.appendChild(table);
+        }
+        for (const note of notes) {
+          if ((warning.startsWith('Plan search') && note.startsWith('Search stopped')) ||
+              (warning.startsWith('If you miss') && note.startsWith('Recovery after'))) continue;
+          const item = document.createElement('div'); item.className = 'tga-nice-note'; item.textContent = note; details.appendChild(item);
+        }
+        view.appendChild(details);
+      }
+      if (niceResult?.status === 'training-outcome-unresolved') {
+        const resume = document.createElement('button'); resume.type = 'button'; resume.textContent = 'Resume planning';
+        resume.addEventListener('click', () => {
+          if (niceSession.acknowledgeTraining()) { clearTimeout(niceOutcomeTimer); niceOutcomeTimer = undefined; niceResult = niceRequestedSnapshot = undefined; refresh(); }
+        });
+        view.appendChild(resume);
+      }
+      if (niceResult && !action && niceResult.status !== 'qualified') {
+        const retry = document.createElement('button'); retry.type = 'button'; retry.textContent = niceResult.status === 'awaiting-training-outcome' ? 'Check again' : 'Retry';
+        retry.addEventListener('click', () => { niceResult = undefined; niceRequestedSnapshot = undefined; refresh(); });
+        view.appendChild(retry);
+      }
+    }
+    return true;
+  }
   function enableNiceAcquisition() {
+    niceAuthorization = undefined;
     niceSession?.disable();
     niceLifecycle?.abort();
     const runtime = createNiceRuntime();
-    niceSession = runtime.createNiceSession({
+    niceSession = niceSession || runtime.createNiceSession({
       read: () => runtime.readNativeGym({ document, location, catalogue: GYM_BY_NAME,
         disabledByAdvisor: buttonsDisabledByAdvisor, account: runtime.readSelfAccount(document), warStacking }),
       readKey: activeKey,
-      request: (path, key, signal) => requestGymApi('https://api.torn.com' + path, key, signal),
+      isActive: () => document.visibilityState === 'visible' && document.hasFocus(),
+      request: async (path, key, signal, correlation) => {
+        try {
+          const payload = await sharedAcquisition('https://api.torn.com' + path, key, signal, correlation);
+          if (path === '/v2/key/info' && key === activeKey() && !signal?.aborted) recordNicePermissions(key, payload);
+          return payload;
+        } catch (error) {
+          if (path === '/v2/key/info' && key === activeKey() && !signal?.aborted && keyValidation.status !== 'validating') {
+            const status = Number(error?.apiCode) === 2 ? 'invalid' : Number(error?.apiCode) === 16 ? 'insufficient' : 'temporary';
+            keyValidation = { status }; updateNiceKeyHint();
+            if (diagnostics.isEnabled()) diagnostics.record('onboarding', { status, mode: 'nice', replacement: false });
+          }
+          throw error;
+        }
+      },
+      diagnostics,
+      readAcquisition: key => ({ permissions: permissionEvidence.key === key && permissionEvidence.nice === 'compatible',
+        perks: perkPermissionKey === key && perks ? { at: perkUpdatedAt, factors: perks.factors, unknown: perks.unknown } : null }),
       parsePerks: parseGymPerks
     });
     niceSession.enable();
@@ -3802,17 +4717,50 @@
     const lifecycle = new AbortController();
     niceLifecycle = lifecycle;
     const { signal } = lifecycle;
-    const invalidate = () => session.invalidate();
-    const disable = () => { session.disable(); lifecycle.abort(); };
+    const invalidate = () => { niceCalculationEpoch++; nicePending = false; niceAuthorization = undefined; session.invalidate(); };
+    const suspend = () => {
+      niceCalculationEpoch++; nicePending = false; niceAuthorization = undefined; session.suspend();
+      const status = document.getElementById(PANEL_ID)?.querySelector('.tga-nice-status');
+      if (status) { status.textContent = 'Return to this window to continue'; status.className = 'tga-nice-status is-neutral'; }
+    };
+    const resume = () => {
+      if (document.visibilityState !== 'visible' || !document.hasFocus()) return;
+      niceRenderedKey = undefined;
+      session.resume();
+      const snapshot = session.observe();
+      if (snapshot && snapshot === niceRequestedSnapshot && niceResult?.status === 'candidate' &&
+          session.evidenceFresh() && !session.hasTrainingIntent) niceAuthorization = { snapshot, result: niceResult };
+      scheduleRefresh();
+    };
+    const visibility = () => { if (document.visibilityState === 'visible' && document.hasFocus()) resume(); else suspend(); };
+    const disable = () => { niceCalculationEpoch++; nicePending = false; niceAuthorization = undefined; clearTimeout(niceExpiryTimer); niceExpiryTimer = undefined; session.disable(); lifecycle.abort(); };
     window.addEventListener('pagehide', disable, { signal });
     window.addEventListener('popstate', invalidate, { signal });
-    window.addEventListener('blur', invalidate, { signal });
-    document.addEventListener('visibilitychange', invalidate, { signal });
-    return { calculate: session.calculate, disable };
+    window.addEventListener('blur', suspend, { signal });
+    window.addEventListener('focus', resume, { signal });
+    document.addEventListener('visibilitychange', visibility, { signal });
+    return { calculate: async options => {
+      niceAuthorization = undefined;
+      const snapshot = session.observe(), epoch = niceCalculationEpoch;
+      const result = await session.calculate(options);
+      if (epoch === niceCalculationEpoch && snapshot && session.enabled && session.observe() === snapshot && result.status !== 'obsolete') {
+        if (!result.recommendation || session.evidenceFresh()) {
+          niceAuthorization = { snapshot, result };
+          clearTimeout(niceExpiryTimer);
+          if (result.recommendation) {
+            niceExpiryTimer = setTimeout(() => {
+              if (niceSession === session && session.enabled) scheduleRefresh();
+            }, Math.max(0, session.evidenceExpiresAt() - Date.now()));
+          }
+        } else return { status: 'evidence-expired' };
+      }
+      scheduleRefresh();
+      return result;
+    }, disable };
   }
 
   function refresh() {
-    if (document.hidden) return;
+    if (document.hidden || (niceEnabled && typeof document.hasFocus === 'function' && !document.hasFocus())) return;
     const panel = createPanel();
     if (!panel) return;
     const data = readCurrentPage();
@@ -3825,6 +4773,15 @@
       perkFactors: perks?.factors ?? null, perkError,
       completed: [...completedThisBatch].sort(), allowAnyTraining, warStacking,
       unlocked: scan.verified ? [...scan.gyms].sort((a,b) => a-b) : null, currentConflict: scan.currentConflict });
+    if (niceEnabled) {
+      const meta = panel.querySelector('.tga-meta');
+      const description = `${data.gym ? `${data.gym.name} - ${data.gym.energy} E/train` : 'Gym not recognized'} - ${Number.isFinite(data.energy) ? data.energy : '?'} E available`;
+      if (meta.textContent !== description) meta.textContent = description;
+      protectTrainControls(data, best, scan.verified);
+      updateNice(panel, data);
+      return;
+    }
+    updateNice(panel, data);
     protectTrainControls(data, best, scan.verified);
     if (signature === previousSignature && panel.querySelector('.tga-targets').textContent) {
       updateNativeCounts(data, lastNativePlan, lastNativePicks);
@@ -3839,6 +4796,39 @@
     refreshHandle = setTimeout(() => { refreshHandle = null; refresh(); }, 120);
   }
  
+  function isRelevantGymMutation(record) {
+    const node = record.target.nodeType === 1 ? record.target : record.target.parentElement;
+    if (node?.closest?.(`#${PANEL_ID}, #tga-membership-alert, #tga-war-stacking-alert`)) return false;
+    if (record.type === 'attributes' && (record.attributeName === 'disabled' || record.attributeName === 'aria-disabled')) {
+      if (record.attributeName === 'disabled') {
+        const changes = advisorDisabledMutations.get(node);
+        if (changes?.length && changes[0] === record.oldValue) {
+          changes.shift();
+          if (!changes.length) advisorDisabledMutations.delete(node);
+          return false;
+        }
+      }
+      return !!niceSession?.enabled && !!node?.matches?.('button, input[type=button], [role=button], a') &&
+        !!node.closest?.('#gymroot li[class*="strength___"],#gymroot li[class*="defense___"],#gymroot li[class*="speed___"],#gymroot li[class*="dexterity___"]');
+    }
+    if (record.type === 'attributes' && record.attributeName === 'class') {
+      if (node?.matches?.('button[class*="gymButton___"]')) return true;
+      if (!node?.matches?.('li[class*="strength___"],li[class*="defense___"],li[class*="speed___"],li[class*="dexterity___"]')) return false;
+      const relevant = text => (text || '').split(/\s+/).filter(name => name === 'tt-gym-locked' || /^locked___/.test(name) || (!!niceSession?.enabled && /^success__/.test(name))).sort().join(' ');
+      return relevant(record.oldValue) !== relevant(node.getAttribute('class'));
+    }
+    return true;
+  }
+
+  function handleGymMutations(records) {
+    let relevant = false;
+    for (const record of records) if (isRelevantGymMutation(record)) relevant = true;
+    if (relevant) {
+      if (niceSession?.enabled) niceSession.observe();
+      scheduleRefresh();
+    }
+  }
+
   const style = document.createElement('style');
   style.textContent = `
     #tga-membership-alert,#tga-war-stacking-alert{box-sizing:border-box;background:#292217;color:#ffe4a3;border:1px solid #aa7927;
@@ -3847,7 +4837,7 @@
     #${PANEL_ID}{box-sizing:border-box;background:#202224;color:#ececec;border:1px solid #3a3d40;
       border-radius:5px;padding:9px 12px;margin:7px 0;font:13px/1.4 Arial,sans-serif}
     #${PANEL_ID} *{box-sizing:border-box}
-    #${PANEL_ID} .tga-head{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;gap:8px}
+    #${PANEL_ID} .tga-head{display:grid;grid-template-columns:minmax(0,1fr) auto auto auto;align-items:center;gap:8px}
     #${PANEL_ID} .tga-head strong{font-size:13px;min-width:0}
     #${PANEL_ID} .tga-head .tga-meta{text-align:center;white-space:nowrap;margin:0}
     #${PANEL_ID} .tga-settings{position:relative;justify-self:end}
@@ -3855,17 +4845,27 @@
     #${PANEL_ID} .tga-settings summary::before{content:'⚙ ';font-size:12px}
     #${PANEL_ID} .tga-settings summary::-webkit-details-marker{display:none}
     #${PANEL_ID} .tga-form{position:absolute;right:0;top:25px;width:270px;max-width:80vw;z-index:10;
-      background:#24272a;border:1px solid #656d76;border-radius:5px;padding:10px;box-shadow:0 7px 24px #0009}
+      background:#24272a;border:1px solid #656d76;border-radius:5px;padding:10px;box-shadow:0 7px 24px #0009;max-height:75vh;overflow-y:auto}
     #${PANEL_ID} .tga-fields{display:grid;gap:6px}
     #${PANEL_ID} .tga-field{display:grid;grid-template-columns:17px 1fr 57px 12px;align-items:center;gap:7px;cursor:pointer}
     #${PANEL_ID} .tga-field input[type=number]{width:100%;background:#181a1c;color:#f5f5f5;border:1px solid #59626b;border-radius:3px;padding:4px}
     #${PANEL_ID} .tga-override{display:flex;align-items:center;gap:7px;margin-top:10px;cursor:pointer;font-size:12px}
     #${PANEL_ID} .tga-override input{cursor:pointer}
-    #${PANEL_ID} .tga-override-note{display:block;font-size:10px;color:#aeb8c2;margin:3px 0 6px}
+    #${PANEL_ID} .tga-override-note{display:block;font-size:11px;color:#aeb8c2;margin:3px 0 6px}
     #${PANEL_ID} .tga-key-row{display:flex;flex-wrap:wrap;align-items:end;gap:5px;margin-top:10px}
     #${PANEL_ID} .tga-key-row label{flex:1 1 100%;font-size:11px;color:#b5bcc5}
     #${PANEL_ID} .tga-api-key{background:#181a1c;color:#fff;padding:5px;width:100%;margin-top:3px;border:1px solid #59626b}
+    #${PANEL_ID} .tga-key-row a{color:#a9c8f2}
+    #${PANEL_ID} .tga-key-status{flex-basis:100%;font-size:11px;color:#b5bcc5}
     #${PANEL_ID} .tga-key-row button{background:#373f49;color:#fff;border:1px solid #657180;border-radius:4px;padding:4px 8px;cursor:pointer}
+    #${PANEL_ID} .tga-diagnostics{border-top:1px solid #3a3d40;margin-top:12px;padding-top:8px}
+    #${PANEL_ID} .tga-diagnostics strong{font-size:12px}
+    #${PANEL_ID} .tga-diag-count{font-size:11px;color:#b5bcc5}
+    #${PANEL_ID} .tga-diagnostics .tga-actions{flex-wrap:wrap}
+    #${PANEL_ID} .tga-diagnostics button{background:#373f49;color:#fff;border:1px solid #657180;border-radius:4px;padding:4px 8px;cursor:pointer}
+    #${PANEL_ID} .tga-diagnostics button:disabled{opacity:.55;cursor:default}
+    #${PANEL_ID} .tga-diag-json{box-sizing:border-box;width:100%;height:100px;background:#181a1c;color:#f5f5f5;border:1px solid #59626b;resize:vertical}
+    #${PANEL_ID} .tga-version{display:block;color:#aeb8c2;font-size:10px;margin-top:8px}
     #${PANEL_ID} .tga-actions{display:flex;align-items:center;gap:8px;margin-top:10px}
     #${PANEL_ID} .tga-save{background:#373f49;color:white;border:1px solid #657180;border-radius:4px;padding:4px 13px;cursor:pointer}
     #${PANEL_ID} .tga-error{color:#ff8d8d;font-size:11px}
@@ -3878,6 +4878,46 @@
     #${PANEL_ID} .tga-track{height:5px;background:#42464a;border-radius:5px;overflow:hidden;margin-top:5px}
     #${PANEL_ID} .tga-track>div{height:100%;border-radius:5px}
     #${PANEL_ID} .tga-alloc{display:flex;flex-wrap:wrap;gap:5px 16px;border-top:1px solid #3a3d40;padding-top:8px}
+    #${PANEL_ID} .tga-nice-progress{font-size:12px;color:#b5bcc5;min-width:0}
+    #${PANEL_ID} .tga-nice-progress-line{display:flex;flex-wrap:wrap;justify-content:space-between;gap:3px 12px}
+    #${PANEL_ID} .tga-nice-progress-line>strong{font-size:13px;font-weight:600;color:#ececec}
+    #${PANEL_ID} .tga-patterns{display:flex;flex-wrap:wrap;gap:8px 24px}
+    #${PANEL_ID} .tga-pattern{display:grid;gap:3px;color:#ffe4a3;min-width:92px}
+    #${PANEL_ID} .tga-pattern.is-present{color:#b2dfba}
+    #${PANEL_ID} .tga-pattern-label{font-size:12px;line-height:1.25;color:#b5bcc5}
+    #${PANEL_ID} .tga-pattern-value{display:flex;align-items:baseline;gap:6px}
+    #${PANEL_ID} .tga-pattern-count{font-size:20px;line-height:1;font-weight:700;color:inherit}
+
+    #${PANEL_ID} .tga-nice-progress-fill{background:#74a1e1}
+    #${PANEL_ID} .tga-nice-action{border-left:3px solid #74a1e1;background:#292d31;color:#f5f5f5;border-radius:3px;
+      font-size:13px;font-weight:600;padding:7px 9px;margin-top:3px;overflow-wrap:anywhere}
+    #${PANEL_ID} .tga-nice-status{font-size:12px;font-weight:600}
+    #${PANEL_ID} .tga-nice-status.is-ready{color:#b2dfba}
+    #${PANEL_ID} .tga-nice-status.is-attention{color:#ffe4a3}
+    #${PANEL_ID} .tga-nice-status.is-error{color:#ffb1b1}
+    #${PANEL_ID} .tga-nice-status.is-neutral,#${PANEL_ID} .tga-nice-cost{color:#b5bcc5}
+    #${PANEL_ID} .tga-plan-table{width:100%;border-collapse:collapse;table-layout:fixed;font-size:12px;color:#ececec;margin-top:5px}
+    #${PANEL_ID} .tga-plan-table th,#${PANEL_ID} .tga-plan-table td{padding:5px 2px;border-bottom:1px solid #3a3d40;text-align:right;overflow-wrap:anywhere;vertical-align:top}
+    #${PANEL_ID} .tga-plan-table th:first-child{text-align:left;width:18%;white-space:nowrap}
+    #${PANEL_ID} .tga-plan-table th:nth-child(2){width:18%}
+    #${PANEL_ID} .tga-plan-table th:nth-child(3){width:25%}
+    #${PANEL_ID} .tga-plan-table th:nth-child(4),#${PANEL_ID} .tga-plan-table th:nth-child(5),#${PANEL_ID} .tga-plan-table th:nth-child(6){width:13%}
+    #${PANEL_ID} .tga-plan-table thead{color:#ececec;font-size:11px;font-weight:600}
+    #${PANEL_ID} .tga-plan-table tbody th{font-weight:400}
+    #${PANEL_ID} .tga-plan-table td{font-variant-numeric:tabular-nums}
+    #${PANEL_ID} .tga-range-part{white-space:nowrap}
+    #${PANEL_ID} .tga-stat-lock{font-size:10px}
+    #${PANEL_ID} .tga-plan-table .tga-change{color:#ffe4a3;font-weight:600}
+    #${PANEL_ID} .tga-plan-table .tga-total{font-weight:bold}
+    #${PANEL_ID} .tga-stat-lock{color:#ffe4a3;cursor:help}
+    #${PANEL_ID} .tga-nice-note{font-size:11px;color:#b5bcc5;margin-top:5px}
+    #${PANEL_ID} .tga-nice-warning{color:#ffe4a3}
+    #${PANEL_ID} .tga-nice details{color:#b5bcc5;overflow-wrap:anywhere}
+    #${PANEL_ID} .tga-nice summary{cursor:pointer}
+    #${PANEL_ID} [hidden]{display:none!important}
+    #${PANEL_ID} .tga-nice{display:grid;gap:4px;margin:8px 0}
+    #${PANEL_ID} .tga-nice button{background:#373f49;color:#fff;border:1px solid #657180;border-radius:4px;padding:4px 8px;cursor:pointer}
+    #${PANEL_ID} button:focus-visible{outline:2px solid #b2dfba;outline-offset:2px}
     #${PANEL_ID} .tga-alloc small{font-size:11px;color:#a9b2bd}
     /* CSS-generated previews avoid replacing any React-managed gym children. */
     #gymroot li[data-tga-gain]{position:relative;padding-bottom:23px!important}
@@ -3891,43 +4931,51 @@
     #gymroot li.tga-blocked button{cursor:not-allowed!important}
     #gymroot li.tga-blocked input.tt-stat-checkbox{cursor:pointer!important}
     @media(max-width:620px){
-      #${PANEL_ID} .tga-head{grid-template-columns:minmax(0,1fr) auto}
+      #${PANEL_ID} .tga-range-part{display:block}
+      #${PANEL_ID} .tga-plan-table wbr{display:none}
+      #${PANEL_ID} .tga-head{grid-template-columns:minmax(0,1fr) auto auto}
       #${PANEL_ID} .tga-head .tga-meta{grid-column:1 / -1;grid-row:2;text-align:center;white-space:normal}
       #${PANEL_ID} .tga-grid{gap:5px}
       #${PANEL_ID} .tga-stat strong{font-size:14px}
     }
   `;
   document.head.appendChild(style);
+  try { niceEnabled = localStorage.getItem('likidy-gym-nice-mode-v1') === 'true'; } catch (_) {}
+  if (niceEnabled && allowAnyTraining) {
+    niceEnabled = false;
+    try { localStorage.setItem('likidy-gym-nice-mode-v1', 'false'); } catch (_) {}
+  }
+  if (niceEnabled) niceController = enableNiceAcquisition();
   refresh();
   if (/^[a-z0-9]{16}$/i.test(activeKey())) loadPerks();
   else { perkError = 'Perks unavailable: API key not connected'; refresh(); }
   setInterval(() => {
     if (!document.hidden && /^[a-z0-9]{16}$/i.test(activeKey())) loadPerks();
   }, PERK_REFRESH_MS);
-  let observedGymRoot;
   const observer = new MutationObserver(records => {
-    if (records.some(record => {
-      const node = record.target.nodeType === 1 ? record.target : record.target.parentElement;
-      if (node?.closest?.(`#${PANEL_ID}, #tga-membership-alert, #tga-war-stacking-alert`)) return false;
-      if (record.type === 'attributes' && record.attributeName === 'class')
-        return !!node?.matches?.('button[class*="gymButton___"]');
-      return true;
-    })) {
-      if (niceSession?.enabled) niceSession.observe();
-      scheduleRefresh();
-    }
+    handleGymMutations(records);
     observeGymRoot();
   });
   function observeGymRoot() {
     const root = document.querySelector('#gymroot');
     if (root === observedGymRoot) return;
     observedGymRoot = root;
+    advisorDisabledMutations = new WeakMap();
     observer.disconnect();
     const options = { childList: true, characterData: true, subtree: true, attributes: true,
       attributeFilter: ['aria-valuenow', 'aria-valuemax', 'aria-valuetext', 'aria-label', 'title'] };
     observer.observe(document.body, options);
-    if (root) observer.observe(root, { ...options, attributeFilter: [...options.attributeFilter, 'class'] });
+    if (root) observer.observe(root, { ...options, attributeOldValue: true, attributeFilter: [...options.attributeFilter, 'class', 'disabled', 'aria-disabled'] });
   }
   observeGymRoot();
+  document.addEventListener('change', event => {
+    if (event.target?.matches?.('#gymroot .tt-stat-checkbox')) {
+      if (niceSession?.enabled) niceSession.observe();
+      scheduleRefresh();
+    }
+  }, true);
   document.addEventListener('visibilitychange', scheduleRefresh);
+  window.addEventListener('pageshow', () => {
+    if (niceEnabled && !niceSession?.enabled) { niceController = enableNiceAcquisition(); niceResult = niceRequestedSnapshot = undefined; nicePending = false; scheduleRefresh(); }
+  });
 })();

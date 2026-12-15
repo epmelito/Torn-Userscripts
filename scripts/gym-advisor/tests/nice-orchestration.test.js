@@ -193,3 +193,40 @@ test('session integrates acquisition, precision retry and stale result rejection
   api.disable();
   assert.equal((await api.calculate({})).status, 'disabled');
 });
+
+
+test('precision-handoff selection is invariant to gym ordering and active-gym switches', () => {
+  const { GYM_BY_NAME } = require('../web/gym_advisor_web');
+  const gyms = [...new Map([...GYM_BY_NAME.values()].map(gym => [gym.id, { ...gym, available: true }])).values()]
+    .filter(gym => gym.id <= 15).sort((a, b) => a.id - b.id);
+  const values = [100100, 800, 102100, 140100];
+  const names = ['strength', 'defense', 'speed', 'dexterity'];
+  const observed = Object.fromEntries(names.map((name, i) => [name, { kind: 'native', value: String(values[i]), protected: name === 'defense' }]));
+  const base = { stats: observed, perks: { strength: 1.1, defense: 1.1, speed: 1.1, dexterity: 1.1 },
+    happiness: 4970, naturalHappinessMax: 5025, sessionEnergy: 150, available: 125 };
+  const orders = [gyms, [...gyms].reverse(), [gyms[3], ...gyms.filter(g => g.id !== 4)], [gyms[4], ...gyms.filter(g => g.id !== 5)]];
+  const pick = result => [result.recommendation.stat, result.recommendation.action.gym.id,
+    result.recommendation.action.count, result.recommendation.action.cost];
+  const baseline = createPlanner().plan({ ...base, gyms, activeGym: 1 });
+  assert.equal(baseline.recommendation.precisionAfterBatch, true);
+  for (const [i, order] of orders.entries()) {
+    const result = createPlanner().plan({ ...base, gyms: order, activeGym: [1, 15, 4, 5][i] });
+    assert.deepEqual(pick(result), pick(baseline));
+  }
+  const planner = createPlanner();
+  const first = planner.plan({ ...base, gyms: orders[0], activeGym: 1 });
+  const switched = planner.plan({ ...base, gyms: orders[2], activeGym: first.recommendation.action.gym.id });
+  assert.deepEqual(pick(switched), pick(first));
+  assert.equal(switched.recommendation.gymMatches, true);
+  assert.equal(switched.budget.used.targetWork, 0);
+  assert.equal(switched.budget.used.localWork, 0);
+  const action = switched.recommendation.action;
+  assert.equal(action.cost, action.count * action.gym.energy);
+  const waiting = planner.plan({ ...base, gyms, activeGym: action.gym.id, available: action.cost - 1 });
+  assert.equal(waiting.status, 'insufficient-energy');
+  assert.equal(waiting.recommendation.affordable, false);
+  assert.deepEqual(pick(waiting), pick(switched));
+  const removed = planner.plan({ ...base, gyms: gyms.filter(g => g.id !== first.recommendation.action.gym.id), activeGym: 1 });
+  assert.notEqual(removed.recommendation?.action?.gym?.id, first.recommendation.action.gym.id);
+  assert.ok(removed.budget.used.targetWork > 0);
+});
