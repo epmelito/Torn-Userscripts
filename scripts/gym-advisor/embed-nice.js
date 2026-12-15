@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const root = __dirname;
 const names = ['nice-targets', 'nice-solver', 'nice-screen', 'nice-training',
-  'nice-allocation', 'nice-recommendation', 'nice-session'];
+  'nice-allocation', 'nice-recommendation', 'nice-long-term', 'nice-orchestration', 'nice-session'];
 const begin = '  // BEGIN GENERATED NICE ENGINE';
 const end = '  // END GENERATED NICE ENGINE';
 const read = file => fs.readFileSync(file, 'utf8');

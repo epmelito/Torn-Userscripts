@@ -1,6 +1,7 @@
 'use strict';
 
-const { recommendNice } = require('./nice-recommendation');
+const { createPlanner, DEFAULTS } = require('./nice-orchestration');
+const { createPlanningBudget } = require('./nice-long-term');
 const { inspectAccount } = require('./nice-targets');
 
 const LOG_TYPES = { strength: 5300, defense: 5301, speed: 5302, dexterity: 5303 };
@@ -51,9 +52,11 @@ function readNativeGym({ document, location, catalogue, disabledByAdvisor, accou
   const name = text.match(/\bWelcome to\s+([^!\n]{2,60})!/i)?.[1]?.trim().toLowerCase();
   const entry = catalogue.get(name);
   if (!entry || !integer(entry.energy) || !entry.energy) return null;
-  const energyText = text.match(/\byou have\s+([\d,]+)\s*\/\s*[\d,]+\s+energy(?:\s+available)?\b/i)?.[1];
-  const happyText = document.querySelector('#sidebarroot [class*="happy___"] [class*="barValue___"]')
-    ?.textContent.split('/')[0].trim();
+  const energyMatch = text.match(/\byou have\s+([\d,]+)\s*\/\s*([\d,]+)\s+energy(?:\s+available)?\b/i);
+  const energyText = energyMatch?.[1];
+  const happyParts = document.querySelector('#sidebarroot [class*="happy___"] [class*="barValue___"]')
+    ?.textContent.split('/').map(part => part.trim());
+  const happyText = happyParts?.[0];
   const resource = token => {
     const raw = nativeDigits(token);
     return raw !== null && !token.includes('.') && integer(Number(raw)) ? Number(raw) : null;
@@ -92,7 +95,9 @@ function readNativeGym({ document, location, catalogue, disabledByAdvisor, accou
     if (purchased && gym) gyms.set(id, { ...gym, available: true });
     else { gyms.delete(id); if (id === entry.id) return null; }
   }
-  return { account, view: root, route: location.href, stats, success, happiness, energy,
+  const energyMax = resource(energyMatch?.[2]), naturalHappinessMax = happyParts?.length === 2 ? resource(happyParts[1]) : null;
+  return { account, view: root, route: location.href, stats, success, happiness, energy, energyMax,
+    naturalHappinessMax: naturalHappinessMax !== null && naturalHappinessMax <= 99999 ? naturalHappinessMax : null,
     gyms: [...gyms.values()], activeGym: entry.id };
 }
 
@@ -116,8 +121,9 @@ function validateGymLog(payload, stat, snapshot, barrier, nowSeconds) {
   return { id: log.id, at: log.timestamp, stat, value: String(end) };
 }
 
-function createNiceSession({ read, readKey, request, parsePerks,
-  plan = recommendNice, now = Date.now }) {
+function createNiceSession({ read, readKey, request, parsePerks, plan, now = Date.now }) {
+  const planner = createPlanner();
+  const runPlanner = plan || planner.plan;
   let enabled = false, current, currentKey, previousPlan, precision, perks, verifiedAccount, permissions, gymData, intent, pending;
   let lastGymRequestStamp = 0, lastLogRequestStamp = 0;
   const trainingBarriers = new Map();
@@ -125,6 +131,7 @@ function createNiceSession({ read, readKey, request, parsePerks,
     pending?.abort();
     pending = undefined;
     current = currentKey = previousPlan = precision = perks = verifiedAccount = permissions = gymData = intent = undefined;
+    planner.reset();
   }
   function observe() {
     if (!enabled) return null;
@@ -139,7 +146,8 @@ function createNiceSession({ read, readKey, request, parsePerks,
     if (identityChanged) reset();
     const membership = JSON.stringify(snapshot.gyms.map(gym => gym.id).sort((a, b) => a - b));
     if (current && membership !== current.membership) gymData = undefined;
-    const signature = JSON.stringify([snapshot.stats, snapshot.success, snapshot.happiness, snapshot.energy, snapshot.gyms, snapshot.activeGym]);
+    const signature = JSON.stringify([snapshot.stats, snapshot.success, snapshot.happiness, snapshot.naturalHappinessMax,
+      snapshot.energy, snapshot.energyMax, snapshot.gyms, snapshot.activeGym]);
     if (signature !== current?.signature) {
       pending?.abort();
       pending = precision = undefined;
@@ -245,8 +253,17 @@ function createNiceSession({ read, readKey, request, parsePerks,
       const stats = { ...snapshot.stats };
       for (const reading of Object.values(precision ?? {}))
         stats[reading.stat] = { ...stats[reading.stat], kind: 'precise', value: reading.value };
-      const runPlan = () => plan({ stats, gyms, activeGym: snapshot.activeGym, perks: perks.factors,
-        happiness: snapshot.happiness, available: snapshot.energy, energyBudget: horizon, limits, previousPlan, recalculate });
+      const planningLimits = limits || DEFAULTS;
+      const ledger = plan ? undefined : createPlanningBudget(planningLimits.budget);
+      let firstPass = true;
+      const runPlan = () => {
+        const result = runPlanner({ stats, gyms, activeGym: snapshot.activeGym, perks: perks.factors,
+          happiness: snapshot.happiness, naturalHappinessMax: snapshot.naturalHappinessMax,
+          sessionEnergy: snapshot.energyMax, available: snapshot.energy, energyBudget: horizon,
+          limits: planningLimits, budgetLedger: ledger, previousPlan, recalculate: firstPass && recalculate });
+        firstPass = false;
+        return result;
+      };
       let result = runPlan();
       let wanted = preciseStat && !precision?.[preciseStat] ? preciseStat :
         (result.status === 'precision-required' ? result.precision?.stat : null);
@@ -268,6 +285,7 @@ function createNiceSession({ read, readKey, request, parsePerks,
           break;
         }
       }
+      if (!live()) return { status: 'obsolete' };
       previousPlan = result.plan;
       return result;
     } catch (error) {

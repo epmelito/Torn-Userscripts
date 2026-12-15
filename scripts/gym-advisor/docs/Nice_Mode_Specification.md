@@ -169,3 +169,11 @@ The standalone two-level planner is accepted: selective target generation, multi
 The repository run passed 186 tests, and independent verification passed 123 tests. The recorded-account 40 E estimate and retained recovery result remain preserved; estimates and model-covered execution are distinct. Selective coverage is incomplete, forecasts depend on happiness and gain assumptions, and numerical preflight limits can leave local evaluation unresolved.
 
 Production integration, browser scheduling and performance verification remain outstanding. The standalone planner is accepted but is not yet authorized to control live training.
+
+### WP04.2b.1 acceptance checkpoint
+
+Production integration of the two-level planner is accepted for the dormant Nice session. It retains assignments, shares computational accounting across planning and precision handoffs, and invalidates obsolete state. Coarse progression uses affordable energy; precision-dependent batches retain their supported decisions. Nearby global planning separates its search horizon from current affordability.
+
+Independent verification passed 195 Gym Advisor tests, including private fixture replays. The 40 E model-covered route, 690 E recovery candidate and affordable progression on the estimated 53,500 E route are preserved. Estimates remain conditional and are not completion guarantees.
+
+Computational budget calibration, local-result reuse, precision-cache retention and browser scheduling remain outstanding. Nice remains dormant pending its interface and training protection.

@@ -85,6 +85,8 @@ test('native normalization accepts exact digits and only the active usable catal
     disabledByAdvisor: new WeakMap([[control, { wasDisabled: false }]]), account: 1 };
   const normalized = session.readNativeGym(input);
   assert.equal(normalized.happiness, 5500);
+  assert.equal(normalized.naturalHappinessMax, 5025);
+  assert.equal(normalized.energyMax, 100);
   assert.equal(normalized.stats.strength.value, '1001');
   assert.equal(normalized.stats.strength.protected, false);
   assert.deepEqual(normalized.gyms.map(g => [g.id, g.available]), [[1, true]]);
