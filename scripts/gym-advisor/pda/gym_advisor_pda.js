@@ -4625,8 +4625,11 @@
       target = candidate;
       if (diagnostics.isEnabled()) diagnostics.record('settings', { targets: target });
       // Changing the ratio starts a new recommendation batch.
+      reportNormalUnresolved(normalIntent, 'snapshot');
       completedThisBatch.clear();
       pendingTraining.clear();
+      if (normalIntent && !normalIntent.executed) normalUncertainStats.add(normalIntent.key);
+      normalIntent = null;
       autoAttempts.clear();
       manualEdits.clear();
       batchEnergyLow = lastObservedEnergy;
@@ -4655,6 +4658,31 @@
   const manualEdits = new Map();
   const completedThisBatch = new Set();
   const pendingTraining = new Map();
+  const normalTrainingRuntime = createNiceRuntime();
+  let normalIntent = null, normalActionId = 0, gymObserver = null, normalAccount = normalTrainingRuntime.readSelfAccount(document);
+  const normalUncertainStats = new Set();
+  // Overlapping responses cannot be assigned individually. Retain aggregate
+  // evidence until it supports heuristic recovery or a new batch begins.
+  let normalOverlap = null;
+  function observeNormalOverlap(page) {
+    if (!normalOverlap || niceSession?.enabled || !Number.isFinite(page.energy) || normalOverlap.before.energy - page.energy !== normalOverlap.cost) return;
+    if ([...normalOverlap.stats].every(key => page.stats[key] > normalOverlap.before.stats[key])) normalOverlap = null;
+  }
+  function reportNormalUnresolved(intent, reason) {
+    if (intent && diagnostics.isEnabled()) diagnostics.record('training', {
+      stage: intent.executed || intent.heuristicCompleted ? 'settlement' : 'outcome', status: 'unresolved', reason,
+      action: { stat: intent.key }, reportedGain: intent.executed ? intent.result?.reportedGain : undefined }, intent.correlation);
+  }
+  function syncNormalAccount() {
+    const account = normalTrainingRuntime.readSelfAccount(document);
+    if (account !== normalAccount) {
+      normalIntent?.settlement.accountChanged(account);
+      normalIntent = null; normalOverlap = null; normalUncertainStats.clear(); completedThisBatch.clear(); pendingTraining.clear();
+      autoAttempts.clear(); manualEdits.clear(); lastObservedEnergy = batchEnergyLow = null;
+      savedNormalBatch = undefined; normalAccount = account; previousSignature = '';
+    }
+    return account;
+  }
   let lastObservedEnergy = null;
   let batchEnergyLow = null;
   let updatingNative = false;
@@ -4705,15 +4733,23 @@
   }
  
   function trackTrainingCompletion(page) {
+    observeNormalOverlap(page);
     // Measure net regeneration since the lowest reading, not just the latest tick.
     if (Number.isFinite(page.energy)) {
       if (!Number.isFinite(batchEnergyLow) || page.energy < lastObservedEnergy) batchEnergyLow = page.energy;
     }
     if (Number.isFinite(page.energy) &&
         page.energy - batchEnergyLow >= Math.max(20, 2 * (page.gym?.energy ?? 10))) {
+      reportNormalUnresolved(normalIntent, 'snapshot');
+      if (normalOverlap) {
+        if (diagnostics.isEnabled()) diagnostics.record('training', { stage: 'outcome', status: 'unresolved', reason: 'reset' });
+        normalOverlap = null;
+      }
       batchEnergyLow = page.energy;
       completedThisBatch.clear();
       pendingTraining.clear();
+      if (normalIntent && !normalIntent.executed) normalUncertainStats.add(normalIntent.key);
+      normalIntent = null;
       autoAttempts.clear();
       manualEdits.clear();
     }
@@ -4721,17 +4757,51 @@
  
     if (niceSession?.enabled && niceSession.recordTraining()) { clearTimeout(niceOutcomeTimer); niceOutcomeTimer = undefined; }
     for (const [key, intent] of pendingTraining) {
-      if (Date.now() - intent.at > 30000) {
+      if (Date.now() - intent.at > 30000 && (intent.nice || !normalIntent || normalIntent.key !== key)) {
         if (diagnostics.isEnabled() && !intent.nice) diagnostics.record('training', { stage: 'outcome', status: 'unresolved', action: { stat: key }, energyBefore: intent.before.energy, energyAfter: page.energy }, intent.correlation);
         pendingTraining.delete(key);
-      } else if (confirmedTraining(intent.before, page, key)) {
-        if (diagnostics.isEnabled() && !intent.nice) diagnostics.record('training', { stage: 'outcome', status: 'confirmed', action: { stat: key }, energyBefore: intent.before.energy, energyAfter: page.energy, valuesBefore: intent.before.stats, valuesAfter: page.stats, observedGain: page.stats[key] - intent.before.stats[key] }, intent.correlation);
+      } else if ((intent.nice || niceSession?.enabled) && confirmedTraining(intent.before, page, key)) {
         completedThisBatch.add(key);
         pendingTraining.delete(key);
         autoAttempts.delete(key);
         manualEdits.delete(key);
       }
     }
+    if (!normalIntent) return;
+    const intent = normalIntent, account = normalTrainingRuntime.readSelfAccount(document);
+    if (account !== intent.account || document.querySelector('#gymroot') !== intent.root || page.gym?.id !== intent.gym) {
+      if (account === intent.account && !intent.executed) normalUncertainStats.add(intent.key);
+      if (account === intent.account) reportNormalUnresolved(intent, 'snapshot');
+      intent.settlement.accountChanged(account === intent.account ? null : account);
+      pendingTraining.delete(intent.key); normalIntent = null; return;
+    }
+    if (intent.settlement.checkTimeout(performance.now())) {
+      if (!intent.executed) normalUncertainStats.add(intent.key);
+      reportNormalUnresolved(intent, 'expired');
+      pendingTraining.delete(intent.key); normalIntent = null; return;
+    }
+    if (intent.executed || intent.heuristicCompleted) return;
+    const spent = intent.before.energy - page.energy;
+    const partialEnergy = spent > 0 && spent < intent.cost && !!intent.result;
+    if ((intent.heuristicOnly && spent === intent.cost || partialEnergy) && confirmedTraining(intent.before, page, intent.key)) {
+      if (partialEnergy) { normalUncertainStats.add(intent.key); intent.heuristicOnly = true; intent.result = null; }
+      intent.heuristicCompleted = true;
+      completedThisBatch.add(intent.key); pendingTraining.delete(intent.key);
+      autoAttempts.delete(intent.key); manualEdits.delete(intent.key);
+      if (diagnostics.isEnabled()) diagnostics.record('training', { stage: 'outcome', status: 'estimated', source: 'native', reason: partialEnergy ? 'unknown-observation' : undefined,
+        action: { stat: intent.key }, energyBefore: intent.before.energy, energyAfter: page.energy }, intent.correlation);
+      return;
+    }
+    if (spent !== intent.cost || !intent.result) return;
+    const accepted = intent.settlement.execution({ actionId: intent.id, account, stat: intent.key, gym: intent.gym,
+      count: intent.count, energyUsed: intent.cost, fresh: true, at: performance.now(),
+      resultId: 'native-result', reportedGain: intent.result.reportedGain });
+    if (!accepted) return;
+    intent.executed = true;
+    completedThisBatch.add(intent.key); pendingTraining.delete(intent.key);
+    autoAttempts.delete(intent.key); manualEdits.delete(intent.key);
+    if (diagnostics.isEnabled()) diagnostics.record('training', { stage: 'outcome', status: 'accepted',
+      action: { stat: intent.key }, reportedGain: intent.result.reportedGain, energyBefore: intent.before.energy, energyAfter: page.energy }, intent.correlation);
   }
  
   function updateGainLabel(key, page) {
@@ -4964,6 +5034,7 @@
     if (!key) return;
     const label = (control.textContent || control.value || '').trim();
     if (!/^train$/i.test(label)) return;
+    syncNormalAccount();
     const liveGym = !warStacking && !allowAnyTraining && !niceSession?.enabled ? readCurrentPage().gym : null;
     const identityBlocked = !warStacking && !allowAnyTraining && !niceSession?.enabled &&
       (!liveGym || liveGym.id !== protectedGymId);
@@ -5022,7 +5093,40 @@
     if (Number.isFinite(before.energy) && Number.isFinite(before.stats[key])) {
       const correlation = diagnostics.isEnabled() ? (niceSession?.enabled ? niceSession.correlationId : normalCorrelation ?? diagnostics.nextCorrelationId()) : undefined;
       if (diagnostics.isEnabled() && !niceSession?.enabled) diagnostics.record('training', { stage: 'dispatch', status: 'started', action: { stat: key, gym: before.gym, count: nativeCountValue(findNativeCount(tile)) }, energyBefore: before.energy, valuesBefore: before.stats, happinessBefore: before.happy }, correlation);
-      pendingTraining.set(key, { before, at: Date.now(), correlation, nice: !!niceSession?.enabled });
+      if (niceSession?.enabled) pendingTraining.set(key, { before, at: Date.now(), correlation, nice: true });
+      else if (event.isTrusted && !nativeTrainUnavailable(control) && !tile.classList.contains('tt-gym-locked') &&
+          ![...tile.classList].some(name => /^locked___/.test(name))) {
+        const queued = gymObserver?.takeRecords?.() || [];
+        if (queued.length) handleGymMutations(queued);
+        const account = syncNormalAccount(), root = document.querySelector('#gymroot');
+        trackTrainingCompletion(before);
+        const count = nativeCountValue(findNativeCount(tile)), gym = before.gym?.id, cost = count * before.gym?.energy;
+        const overlap = normalIntent && !normalIntent.executed && !normalIntent.heuristicCompleted;
+        if (overlap) {
+          normalUncertainStats.add(normalIntent.key); normalUncertainStats.add(key);
+          normalOverlap = { before: normalIntent.before, gym: normalIntent.gym, cost: normalIntent.cost, stats: new Set([normalIntent.key]) };
+        }
+        if (normalOverlap && Number.isSafeInteger(cost) && cost > 0) {
+          normalOverlap.stats.add(key);
+          normalUncertainStats.add(key);
+          normalOverlap.cost += cost;
+        }
+        if (normalIntent) {
+          normalIntent.settlement.begin({ actionId: normalIntent.id + 1, account: normalIntent.account });
+          if (diagnostics.isEnabled()) diagnostics.record('training', { stage: normalIntent.executed || normalIntent.heuristicCompleted ? 'settlement' : 'outcome', status: 'unresolved', action: { stat: normalIntent.key }, reportedGain: normalIntent.result?.reportedGain }, normalIntent.correlation);
+          pendingTraining.delete(normalIntent.key); normalIntent = null;
+        }
+        const settlement = normalTrainingRuntime.createTrainingSettlement(), id = ++normalActionId;
+        if (!normalOverlap && account && root && count > 0 && Number.isSafeInteger(cost) && cost > 0 && Number.isSafeInteger(before.stats[key]) &&
+            settlement.begin({ actionId: id, account, gym, stat: key, count, energyUsed: cost,
+              beforeInteger: String(before.stats[key]), startedAt: performance.now() })) {
+          // PDA result lifecycle has not been verified; never attribute its native gain yet.
+          const heuristicOnly = true;
+          normalIntent = { id, account, root, key, gym, count, cost, settlement, before, correlation,
+            capture: normalTrainingRuntime.captureNativeResult(root, key), result: null, executed: false, heuristicOnly };
+          pendingTraining.set(key, { before, at: Date.now(), correlation, nice: false });
+        } else if (diagnostics.isEnabled()) diagnostics.record('training', { stage: 'outcome', status: 'unresolved', action: { stat: key } }, correlation);
+      }
     }
   }
   document.addEventListener('click', guardTrainEvent, true);
@@ -5118,8 +5222,17 @@
     const overrideCheck = settings?.querySelector('.tga-allow-any');
     if (niceCheck) niceCheck.checked = enabled;
     if (overrideCheck) overrideCheck.checked = allowAnyTraining;
-    if (enabled) savedNormalBatch = { completed: [...completedThisBatch], pending: [...pendingTraining],
-      attempts: [...autoAttempts], edits: [...manualEdits], lastObservedEnergy, batchEnergyLow };
+    if (enabled) {
+      const account = syncNormalAccount();
+      const queued = gymObserver?.takeRecords?.() || [];
+      if (queued.length) handleGymMutations(queued);
+      if (normalIntent) trackTrainingCompletion(readCurrentPage());
+      reportNormalUnresolved(normalIntent, 'mode-change');
+      if (normalIntent && !normalIntent.executed) normalUncertainStats.add(normalIntent.key);
+      savedNormalBatch = { account, completed: [...completedThisBatch],
+        pending: [...pendingTraining].filter(([, intent]) => intent.nice), uncertain: [...normalUncertainStats],
+        attempts: [...autoAttempts], edits: [...manualEdits], lastObservedEnergy, batchEnergyLow };
+    }
     if (!enabled) {
       for (const [input, saved] of allowAnyTraining ? [] : niceClearedCounts) {
         const tile = statTile(saved.key), history = nativeCounts.get(input);
@@ -5141,10 +5254,11 @@
     niceController = enabled ? enableNiceAcquisition() : undefined;
     niceResult = niceRequestedSnapshot = undefined;
     nicePending = false;
-    completedThisBatch.clear(); pendingTraining.clear(); autoAttempts.clear(); manualEdits.clear();
-    if (!enabled && savedNormalBatch) {
+    completedThisBatch.clear(); pendingTraining.clear(); normalIntent = null; normalUncertainStats.clear(); autoAttempts.clear(); manualEdits.clear();
+    if (!enabled && savedNormalBatch && savedNormalBatch.account === syncNormalAccount()) {
       for (const key of savedNormalBatch.completed) completedThisBatch.add(key);
       for (const [key, value] of savedNormalBatch.pending) pendingTraining.set(key, value);
+      for (const key of savedNormalBatch.uncertain) normalUncertainStats.add(key);
       for (const [key, value] of savedNormalBatch.attempts) autoAttempts.set(key, value);
       for (const [key, value] of savedNormalBatch.edits) manualEdits.set(key, value);
       lastObservedEnergy = savedNormalBatch.lastObservedEnergy;
@@ -5481,6 +5595,7 @@
 
   let unrecognizedGymReported = false;
   function refresh() {
+    syncNormalAccount();
     if (document.hidden || (niceEnabled && typeof document.hasFocus === 'function' && !document.hasFocus())) return;
     const panel = createPanel();
     if (!panel) return;
@@ -5546,6 +5661,36 @@
   }
 
   function handleGymMutations(records) {
+    if (normalIntent && !niceSession?.enabled) {
+      const intent = normalIntent;
+      if (normalTrainingRuntime.readSelfAccount(document) !== intent.account || document.querySelector('#gymroot') !== intent.root) {
+        if (normalTrainingRuntime.readSelfAccount(document) === intent.account && !intent.executed) normalUncertainStats.add(intent.key);
+        if (normalTrainingRuntime.readSelfAccount(document) === intent.account) reportNormalUnresolved(intent, 'snapshot');
+        intent.settlement.accountChanged(null); pendingTraining.delete(intent.key); normalIntent = null;
+      } else {
+        const evidence = intent.capture?.evaluate(records) || { status: 'stale' };
+        if (evidence.status === 'fresh' && !intent.heuristicOnly) intent.result = evidence;
+        else if (evidence.status === 'ambiguous' || evidence.status === 'contradictory') {
+          normalUncertainStats.add(intent.key);
+          const current = normalTrainingRuntime.nativeResult(intent.root);
+          if (current.status === 'present') normalUncertainStats.add(current.stat);
+          if (evidence.status === 'ambiguous' && !intent.executed && current.status === 'present' && current.stat === intent.key) {
+            if (!intent.ambiguityObserved) {
+              intent.result = null; intent.heuristicOnly = true; intent.ambiguityObserved = true;
+              scheduleRefresh();
+            }
+          } else {
+            if (evidence.status === 'contradictory' && intent.executed) intent.settlement.execution({ actionId: intent.id,
+              account: intent.account, stat: evidence.stat, gym: intent.gym, count: intent.count, energyUsed: intent.cost,
+              fresh: true, at: performance.now(), resultId: 'native-result', reportedGain: evidence.reportedGain });
+            if (intent.executed || intent.heuristicCompleted) completedThisBatch.delete(intent.key);
+            if (diagnostics.isEnabled()) diagnostics.record('training', { stage: intent.executed || intent.heuristicCompleted ? 'settlement' : 'outcome', status: 'unresolved', action: { stat: intent.key }, reportedGain: intent.result?.reportedGain }, intent.correlation);
+            pendingTraining.delete(intent.key); normalIntent = null;
+          }
+        }
+      }
+    }
+
     let relevant = false;
     for (const record of records) if (isRelevantGymMutation(record)) relevant = true;
     if (relevant) {
@@ -5677,7 +5822,7 @@
   setInterval(() => {
     if (!document.hidden && /^[a-z0-9]{16}$/i.test(activeKey())) loadPerks();
   }, PERK_REFRESH_MS);
-  const observer = new MutationObserver(records => {
+  const observer = gymObserver = new MutationObserver(records => {
     handleGymMutations(records);
     observeGymRoot();
   });

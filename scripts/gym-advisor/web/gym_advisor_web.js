@@ -4784,6 +4784,13 @@
   const normalTrainingRuntime = createNiceRuntime();
   let normalIntent = null, normalActionId = 0, gymObserver = null, normalAccount = normalTrainingRuntime.readSelfAccount(document);
   const normalUncertainStats = new Set();
+  // Overlapping responses cannot be assigned individually. Retain aggregate
+  // evidence until it supports heuristic recovery or a new batch begins.
+  let normalOverlap = null;
+  function observeNormalOverlap(page) {
+    if (!normalOverlap || niceSession?.enabled || !Number.isFinite(page.energy) || normalOverlap.before.energy - page.energy !== normalOverlap.cost) return;
+    if ([...normalOverlap.stats].every(key => page.stats[key] > normalOverlap.before.stats[key])) normalOverlap = null;
+  }
   function reportNormalUnresolved(intent, reason) {
     if (intent && diagnostics.isEnabled()) diagnostics.record('training', {
       stage: intent.executed || intent.heuristicCompleted ? 'settlement' : 'outcome', status: 'unresolved', reason,
@@ -4793,7 +4800,7 @@
     const account = normalTrainingRuntime.readSelfAccount(document);
     if (account !== normalAccount) {
       normalIntent?.settlement.accountChanged(account);
-      normalIntent = null; normalUncertainStats.clear(); completedThisBatch.clear(); pendingTraining.clear();
+      normalIntent = null; normalOverlap = null; normalUncertainStats.clear(); completedThisBatch.clear(); pendingTraining.clear();
       autoAttempts.clear(); manualEdits.clear(); lastObservedEnergy = batchEnergyLow = null;
       savedNormalBatch = undefined; normalAccount = account; previousSignature = '';
     }
@@ -4849,6 +4856,7 @@
   }
  
   function trackTrainingCompletion(page) {
+    observeNormalOverlap(page);
     // Measure net regeneration since the lowest reading, not just the latest tick.
     if (Number.isFinite(page.energy)) {
       if (!Number.isFinite(batchEnergyLow) || page.energy < lastObservedEnergy) batchEnergyLow = page.energy;
@@ -4856,6 +4864,10 @@
     if (Number.isFinite(page.energy) &&
         page.energy - batchEnergyLow >= Math.max(20, 2 * (page.gym?.energy ?? 10))) {
       reportNormalUnresolved(normalIntent, 'snapshot');
+      if (normalOverlap) {
+        if (diagnostics.isEnabled()) diagnostics.record('training', { stage: 'outcome', status: 'unresolved', reason: 'reset' });
+        normalOverlap = null;
+      }
       batchEnergyLow = page.energy;
       completedThisBatch.clear();
       pendingTraining.clear();
@@ -5203,14 +5215,22 @@
         const count = nativeCountValue(findNativeCount(tile)), gym = before.gym?.id, cost = count * before.gym?.energy;
         const overlap = normalIntent && !normalIntent.executed && !normalIntent.heuristicCompleted &&
           !(normalIntent.ambiguityObserved && normalIntent.before.energy - before.energy === normalIntent.cost);
-        if (overlap) { normalUncertainStats.add(normalIntent.key); normalUncertainStats.add(key); }
+        if (overlap) {
+          normalUncertainStats.add(normalIntent.key); normalUncertainStats.add(key);
+          normalOverlap = { before: normalIntent.before, gym: normalIntent.gym, cost: normalIntent.cost, stats: new Set([normalIntent.key]) };
+        }
+        if (normalOverlap && Number.isSafeInteger(cost) && cost > 0) {
+          normalOverlap.stats.add(key);
+          normalUncertainStats.add(key);
+          normalOverlap.cost += cost;
+        }
         if (normalIntent) {
           normalIntent.settlement.begin({ actionId: normalIntent.id + 1, account: normalIntent.account });
           if (diagnostics.isEnabled()) diagnostics.record('training', { stage: normalIntent.executed || normalIntent.heuristicCompleted ? 'settlement' : 'outcome', status: 'unresolved', action: { stat: normalIntent.key }, reportedGain: normalIntent.result?.reportedGain }, normalIntent.correlation);
           pendingTraining.delete(normalIntent.key); normalIntent = null;
         }
         const settlement = normalTrainingRuntime.createTrainingSettlement(), id = ++normalActionId;
-        if (!overlap && account && root && count > 0 && Number.isSafeInteger(cost) && cost > 0 && Number.isSafeInteger(before.stats[key]) &&
+        if (!normalOverlap && account && root && count > 0 && Number.isSafeInteger(cost) && cost > 0 && Number.isSafeInteger(before.stats[key]) &&
             settlement.begin({ actionId: id, account, gym, stat: key, count, energyUsed: cost,
               beforeInteger: String(before.stats[key]), startedAt: performance.now() })) {
           const heuristicOnly = normalUncertainStats.has(key);

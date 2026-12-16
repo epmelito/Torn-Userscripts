@@ -144,6 +144,103 @@ function nativeResultFixture(fixture, text) {
   fixture.resultElements = [entry];
   return entry;
 }
+for (const edition of ['web', 'pda']) test(`${edition}: repeated overlapping actions cannot reuse an earlier response and recover after aggregate evidence`, () => {
+  const { fixture, advisor, tiles, listeners } = loadAdvisor(edition);
+  advisor.override = true; advisor.diagnostics.enable(); advisor.refresh();
+  const click = key => { tiles[key].input.value = '1'; listeners.get('click')({ type: 'click', isTrusted: true,
+    target: { closest: () => tiles[key].button }, preventDefault() {}, stopImmediatePropagation() {} }); };
+  click('speed'); click('strength'); click('speed');
+  fixture.energy = 90; tiles.speed.value = 301; advisor.refresh();
+  assert.equal(advisor.completedThisBatch.size, 0);
+  assert(!JSON.parse(advisor.diagnostics.exportJSON()).events.some(event => event.type === 'training' && event.data.status === 'estimated'));
+  fixture.energy = 70; tiles.strength.value = 301; tiles.speed.value = 302; advisor.refresh();
+  click('speed'); fixture.energy = 60; tiles.speed.value = 303;
+  if (edition === 'web') {
+    const result = nativeResultFixture(fixture, 'You gained 10 speed');
+    advisor.handleGymMutations([{ type: 'childList', target: result.p.parentElement, addedNodes: [result.p] }]);
+  }
+  advisor.refresh(); assert.equal(advisor.completedThisBatch.has('speed'), true);
+});
+for (const edition of ['web', 'pda']) for (const scenario of ['regeneration masks spend', 'one action does not execute']) {
+  test(`${edition}: overlap recovery at a new batch when ${scenario}`, () => {
+    const { fixture, advisor, tiles, listeners } = loadAdvisor(edition);
+    advisor.override = true; advisor.diagnostics.enable(); advisor.refresh();
+    const click = key => { tiles[key].input.value = '1'; listeners.get('click')({ type: 'click', isTrusted: true,
+      target: { closest: () => tiles[key].button }, preventDefault() {}, stopImmediatePropagation() {} }); };
+    click('speed'); click('strength'); click('dexterity');
+    fixture.energy = scenario === 'regeneration masks spend' ? 75 : 80;
+    tiles.speed.value = 301; tiles.strength.value = 301;
+    if (scenario === 'regeneration masks spend') tiles.dexterity.value = 401;
+    advisor.refresh(); assert.equal(advisor.completedThisBatch.size, 0);
+    fixture.energy += 20; advisor.refresh();
+    click('dexterity'); fixture.energy -= 10; tiles.dexterity.value++;
+    const result = nativeResultFixture(fixture, 'You gained 10 dexterity');
+    advisor.handleGymMutations([{ type: 'childList', target: result.p.parentElement, addedNodes: [result.p] }]);
+    advisor.refresh(); assert.equal(advisor.completedThisBatch.has('dexterity'), true);
+    const outcomes = JSON.parse(advisor.diagnostics.exportJSON()).events.filter(event => event.type === 'training' && event.data.stage === 'outcome');
+    assert(outcomes.some(event => event.data.status === 'unresolved' && event.data.reason === 'reset'));
+    assert(outcomes.some(event => event.data.status === 'estimated' && event.data.action?.stat === 'dexterity'));
+    assert(!outcomes.some(event => event.data.status === 'accepted' && event.data.action?.stat === 'dexterity'));
+  });
+}
+test('web: aggregate overlap recovery keeps later-added stats in heuristic-only mode', () => {
+  const { fixture, advisor, tiles, listeners } = loadAdvisor('web');
+  advisor.override = true; advisor.diagnostics.enable(); advisor.refresh();
+  const click = key => { tiles[key].input.value = '1'; listeners.get('click')({ isTrusted: true,
+    target: { closest: () => tiles[key].button }, preventDefault() {}, stopImmediatePropagation() {} }); };
+  click('speed'); click('strength'); click('dexterity');
+  fixture.energy = 70; tiles.speed.value++; tiles.strength.value++; tiles.dexterity.value++; advisor.refresh();
+  click('dexterity'); fixture.energy = 60; tiles.dexterity.value++;
+  const result = nativeResultFixture(fixture, 'You gained 10 dexterity');
+  advisor.handleGymMutations([{ type: 'childList', target: result.p.parentElement, addedNodes: [result.p] }]);
+  advisor.refresh(); assert.equal(advisor.completedThisBatch.has('dexterity'), true);
+  const outcomes = JSON.parse(advisor.diagnostics.exportJSON()).events.filter(event => event.type === 'training' && event.data.stage === 'outcome' && event.data.action?.stat === 'dexterity');
+  assert(outcomes.some(event => event.data.status === 'estimated'));
+  assert(outcomes.every(event => event.data.status !== 'accepted' && event.data.reportedGain === undefined));
+});
+test('pda: saving settings retires pending normal action and reports uncertainty', async () => {
+  const { fixture, advisor, tiles, listeners, panel } = loadAdvisor('pda');
+  advisor.override = true; advisor.diagnostics.enable(); advisor.refresh();
+  tiles.speed.input.value = '1'; listeners.get('click')({ type: 'click', isTrusted: true,
+    target: { closest: () => tiles.speed.button }, preventDefault() {}, stopImmediatePropagation() {} });
+  const ui = settingsFixture(advisor, panel); await ui.node('.tga-save').click();
+  fixture.energy = 90; tiles.speed.value = 301; advisor.refresh();
+  assert.equal(advisor.completedThisBatch.has('speed'), false);
+  assert(JSON.parse(advisor.diagnostics.exportJSON()).events.some(event => event.type === 'training' && event.data.status === 'unresolved' && event.data.reason === 'snapshot'));
+});
+test('pda normal settlement estimates sequential actions without attributing unverified native results', () => {
+  const { fixture, advisor, tiles, listeners } = loadAdvisor('pda');
+  let drains = 0;
+  advisor.testGymObserver = { takeRecords: () => { drains++; return []; } };
+  advisor.override = true; advisor.diagnostics.enable(); advisor.refresh();
+  const action = (key, type = 'click') => { tiles[key].input.value = '1'; listeners.get(type)({ type, isTrusted: true,
+    target: { closest: () => tiles[key].button }, preventDefault() {}, stopImmediatePropagation() {} }); };
+  action('speed', 'touchstart'); assert.equal(advisor.pendingTraining.size, 0);
+  action('speed'); fixture.energy = 90;
+  const result = nativeResultFixture(fixture, 'You gained 61.97 speed');
+  advisor.handleGymMutations([{ type: 'childList', target: result.p.parentElement, addedNodes: [result.p] }]);
+  tiles.speed.value = 301; action('strength');
+  assert.equal(advisor.completedThisBatch.has('speed'), true);
+  fixture.energy = 80; tiles.strength.value = 301;
+  result.p.textContent = 'You gained 58.63 strength';
+  advisor.handleGymMutations([{ type: 'characterData', target: { nodeType: 3, parentElement: result.p } }]);
+  advisor.refresh(); assert.equal(advisor.completedThisBatch.has('strength'), true);
+  const outcomes = JSON.parse(advisor.diagnostics.exportJSON()).events.filter(event => event.type === 'training' && event.data.stage === 'outcome');
+  assert.equal(outcomes.filter(event => event.data.status === 'estimated').length, 2);
+  assert(outcomes.every(event => event.data.status !== 'accepted' && event.data.reportedGain === undefined && event.data.observedGain === undefined));
+  assert.equal(drains, 2);
+});
+test('pda overlapping actions and account changes cannot transfer attribution or batch state', () => {
+  const { fixture, advisor, tiles, listeners } = loadAdvisor('pda');
+  advisor.override = true; advisor.diagnostics.enable(); advisor.refresh();
+  const click = key => { tiles[key].input.value = '1'; listeners.get('click')({ type: 'click', isTrusted: true,
+    target: { closest: () => tiles[key].button }, preventDefault() {}, stopImmediatePropagation() {} }); };
+  click('speed'); click('strength'); fixture.energy = 90; tiles.strength.value = 301; advisor.refresh();
+  assert.equal(advisor.completedThisBatch.size, 0);
+  assert(JSON.parse(advisor.diagnostics.exportJSON()).events.some(event => event.type === 'training' && event.data.status === 'unresolved'));
+  advisor.completedThisBatch.add('speed'); advisor.setNiceEnabled(true); fixture.account = 2; advisor.refresh(); advisor.setNiceEnabled(false);
+  assert.equal(advisor.completedThisBatch.size, 0); assert.equal(advisor.pendingTraining.size, 0);
+});
 test('web native result mutations track consecutive execution without confirming animated integer gains', () => {
   const { fixture, advisor, tiles, listeners } = loadAdvisor('web');
   advisor.testGymObserver = { takeRecords: () => [] };
@@ -975,15 +1072,8 @@ for (const edition of ['web', 'pda']) {
     advisor.trackTrainingCompletion({ ...before, energy: 90 });
     assert.equal(advisor.completedThisBatch.size, 0);
     advisor.trackTrainingCompletion({ ...before, energy: 90, stats: { strength: 301 } });
-    if (edition === 'web') {
-      assert.equal(advisor.completedThisBatch.size, 0);
-      assert.equal(advisor.pendingTraining.size, 1);
-      return;
-    }
-    assert.ok(advisor.completedThisBatch.has('strength'));
-    assert.equal(advisor.pendingTraining.size, 0);
-    advisor.trackTrainingCompletion({ ...before, energy: 90, stats: { strength: 301 } });
-    assert.ok(advisor.completedThisBatch.has('strength'));
+    assert.equal(advisor.completedThisBatch.size, 0);
+    assert.equal(advisor.pendingTraining.size, 1);
   });
 
   for (const missing of ['stats', 'energy']) {
