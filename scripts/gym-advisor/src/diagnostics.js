@@ -38,8 +38,8 @@ const contracts = {
     assignment: { profiles: [profile], order: [{ stat: statName }], stat: statName, target: { lower: number, upper: number }, complete: bool, tier: number, routeStatus: enumOf('supported', 'conditional', 'partial'), fixedEnergy: number, reservedEnergy: number },
     localLimit: limitEvidence, globalLimit: limitEvidence, selectionLimit: limitEvidence, detailLimit: limitEvidence, selectiveCoverage: bool,
     budgetUsed: limits, budgetLimit: limits, exhausted: bool, conditional: bool },
-  training: { stage: enumOf('authorization', 'dispatch', 'outcome'), status: 'code', reason: 'code', source: enumOf('previously-observed'), action, statsBefore: stats, statsAfter: stats,
-    estimatedGain: number, observedGain: number, energyBefore: number, energyAfter: number, valuesBefore: numbers, valuesAfter: numbers, happinessBefore: number, happinessAfter: number },
+  training: { stage: enumOf('authorization', 'dispatch', 'outcome', 'settlement'), status: 'code', reason: 'code', source: enumOf('previously-observed'), action, statsBefore: stats, statsAfter: stats,
+    estimatedGain: number, observedGain: number, reportedGain: 'decimal', energyBefore: number, energyAfter: number, valuesBefore: numbers, valuesAfter: numbers, happinessBefore: number, happinessAfter: number },
   precision: { stage: enumOf('acquisition', 'invalidation'), status: 'code', reason: 'code', stats },
   lifecycle: { status: 'code', reason: 'code', previousCorrelationId: number },
   recovery: { status: enumOf('covered-in-model', 'observed-precision-required-after-batch', 'conditional-continuation', 'unresolved-on-miss', 'candidate', 'insufficient-energy', 'limit', 'search-limit', 'unresolved', 'evaluated', 'already-qualified', 'protected', 'outside-model', 'precision-needed', 'unknown-perk', 'no-eligible-action', 'horizon-exhausted', 'no-target-intervals'), localStatus: enumOf('limit', 'evaluated', 'unresolved', 'already-qualified', 'protected', 'outside-model', 'precision-needed', 'unknown-perk', 'no-eligible-action', 'horizon-exhausted', 'no-target-intervals'), limit: limitEvidence, optimisticAllocationLowerBound: number, outOfGrid: number, action, targets: { strength: target, speed: target, defense: target, dexterity: target }, conditional: bool },
@@ -113,9 +113,19 @@ function recordPlannerDecision(diagnostics, result, input, correlation, source, 
     targets: result?.phase === 'global' ? undefined : plan?.targets, conditional: true }, correlation);
 }
 
+// Persistence revalidates both new and restored data against the same contracts.
+function sanitizeDiagnosticEvent(event) {
+  if (!event || !Object.hasOwn(contracts, event.type) || !Number.isFinite(event.timestamp) || event.timestamp < 0) return null;
+  const data = copy(event.data, contracts[event.type]);
+  if (!data) return null;
+  const output = { timestamp: event.timestamp, type: event.type, data };
+  if (Number.isSafeInteger(event.correlationId) && event.correlationId >= 0) output.correlationId = event.correlationId;
+  return output;
+}
+
 // Bytes are conservatively charged as UTF-16 JSON text, plus fixed event overhead.
 const MAX_EVENTS = 500, MAX_BYTES = 512 * 1024, EVENT_OVERHEAD = 128;
-function createDiagnostics({ now = Date.now } = {}) {
+function createDiagnostics({ now = Date.now, onRecorded } = {}) {
   let enabled = false, events = [], bytes = 0, sequence = 0, correlation = 0, evicted = 0, rejected = 0, onChange;
   function changed() { try { onChange?.(); } catch (_) { /* Diagnostics must not disrupt gameplay. */ } }
   function record(type, payload, correlationId) {
@@ -126,7 +136,8 @@ function createDiagnostics({ now = Date.now } = {}) {
     const event = { sequence: ++sequence, timestamp: now(), type, data };
     // Correlation IDs are numeric and caller-assigned, never account identifiers.
     if (Number.isSafeInteger(correlationId) && correlationId >= 0) event.correlationId = correlationId;
-    const size = JSON.stringify(event).length * 2 + EVENT_OVERHEAD;
+    const serialized = JSON.stringify(event);
+    const size = serialized.length * 2 + EVENT_OVERHEAD;
     if (size > MAX_BYTES) { rejected++; changed(); return false; }
     while (events.length >= MAX_EVENTS || bytes + size > MAX_BYTES) {
       bytes -= events.shift().size;
@@ -134,6 +145,9 @@ function createDiagnostics({ now = Date.now } = {}) {
     }
     events.push({ event, size });
     bytes += size;
+    if (typeof onRecorded === 'function') {
+      try { onRecorded(JSON.parse(serialized)); } catch (_) { /* Diagnostics must not disrupt gameplay. */ }
+    }
     changed();
     return true;
   }
@@ -150,4 +164,4 @@ function createDiagnostics({ now = Date.now } = {}) {
       maxBytes: MAX_BYTES, chargedBytes: bytes, evicted, rejected }, events: events.map(entry => entry.event) }); }
   };
 }
-module.exports = { createDiagnostics, recordPlannerDecision, MAX_EVENTS, MAX_BYTES };
+module.exports = { createDiagnostics, recordPlannerDecision, sanitizeDiagnosticEvent, MAX_EVENTS, MAX_BYTES };

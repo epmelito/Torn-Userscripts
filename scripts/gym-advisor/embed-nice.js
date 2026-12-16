@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const root = __dirname;
-const names = ['diagnostics', 'nice-targets', 'nice-solver', 'nice-screen', 'nice-training',
+const names = ['diagnostics', 'diagnostic-store', 'diagnostic-persistence', 'training-settlement', 'native-training-result', 'nice-targets', 'nice-solver', 'nice-screen', 'nice-training',
   'nice-allocation', 'nice-recommendation', 'nice-long-term', 'nice-orchestration', 'nice-protection', 'nice-session'];
 const begin = '  // BEGIN GENERATED NICE ENGINE';
 const end = '  // END GENERATED NICE ENGINE';
@@ -27,7 +27,7 @@ ${factories}
       factories[name](module, load);
       return module.exports;
     }
-    return { ...load('./nice-session'), ...load('./diagnostics') };
+    return { ...load('./nice-session'), ...load('./diagnostics'), ...load('./diagnostic-store'), ...load('./diagnostic-persistence'), ...load('./training-settlement'), ...load('./native-training-result') };
   }
 ${end}`;
 const mode = process.argv[2];

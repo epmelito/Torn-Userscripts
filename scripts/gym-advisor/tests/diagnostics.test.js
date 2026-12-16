@@ -5,6 +5,49 @@ const { createDiagnostics, MAX_EVENTS, MAX_BYTES } = require('../src/diagnostics
 const { createPlanner } = require('../src/nice-orchestration');
 const read = recorder => JSON.parse(recorder.exportJSON());
 
+test('accepted event callback receives a sanitized independent snapshot', () => {
+  const received = [];
+  const d = createDiagnostics({ now: () => 123, onRecorded(event) { received.push(event); } });
+  d.enable();
+  assert.equal(d.record('state', { stats: { strength: 42, secret: 'SECRET' }, energy: 5, apiKey: 'SECRET' }, 7), true);
+  assert.deepEqual(received, [{ sequence: 1, timestamp: 123, type: 'state',
+    data: { stats: { strength: 42 }, energy: 5 }, correlationId: 7 }]);
+  received[0].data.stats.strength = 999;
+  received[0].data.energy = 0;
+  assert.deepEqual(read(d).events[0].data, { stats: { strength: 42 }, energy: 5 });
+  d.clear();
+  assert.equal(received.length, 1);
+});
+
+test('callback failures are isolated from recording and change notifications', () => {
+  let recorded = 0, changes = 0;
+  const d = createDiagnostics({ onRecorded() { recorded++; throw Error('failure'); } });
+  d.onChange(() => { changes++; });
+  assert.equal(d.record('settings', { mode: 'nice' }), false);
+  d.enable();
+  assert.equal(d.record('unknown', {}), false);
+  assert.equal(d.record('settings', null), false);
+  assert.equal(recorded, 0); assert.equal(changes, 0);
+  assert.equal(d.record('settings', { mode: 'nice' }), true);
+  assert.equal(recorded, 1); assert.equal(changes, 1);
+  assert.equal(read(d).events.length, 1);
+  d.clear();
+  assert.equal(recorded, 1); assert.equal(changes, 2);
+  d.onChange(() => { changes++; throw Error('failure'); });
+  assert.equal(d.record('settings', { mode: 'normal' }), true);
+  assert.equal(recorded, 2); assert.equal(changes, 3);
+});
+
+test('oversized rejected events notify changes but not accepted-event callback', () => {
+  let recorded = 0, changes = 0;
+  // An oversized clock result exercises the retention rejection independently of the bounded payload contracts.
+  const d = createDiagnostics({ now: () => 'x'.repeat(MAX_BYTES), onRecorded() { recorded++; } });
+  d.onChange(() => { changes++; }); d.enable();
+  assert.equal(d.record('settings', { mode: 'nice' }), false);
+  assert.equal(recorded, 0); assert.equal(changes, 1);
+  assert.deepEqual(d.status(), { count: 0, evicted: 0, rejected: 1 });
+});
+
 test('disabled calls avoid touching payload; transitions and clear retain explicit control', () => {
   const d = createDiagnostics();
   const payload = new Proxy({}, { get() { throw Error('payload accessed'); } });
@@ -64,13 +107,27 @@ test('standalone Web and PDA expose the same diagnostic contract', () => {
   const runtimes = ['web', 'pda'].map(edition => require(`../${edition}/gym_advisor_${edition}.js`).createNiceRuntime());
   delete global.window;
   const exports = runtimes.map(runtime => {
-    const d = runtime.createDiagnostics({ now: () => 123 }); d.enable();
+    const recorded = [];
+    const d = runtime.createDiagnostics({ now: () => 123, onRecorded: event => recorded.push(event) }); d.enable();
     d.record('api', { selection: 'gym', status: 'failure', error: 'network', message: 'secret' }, 1);
+    assert.deepEqual(recorded, read(d).events);
     return d.exportJSON();
   });
   assert.equal(exports[0], exports[1]);
   assert.equal(exports[0], (() => { const d = createDiagnostics({ now: () => 123 }); d.enable();
     d.record('api', { selection: 'gym', status: 'failure', error: 'network' }, 1); return d.exportJSON(); })());
+});
+
+test('standalone runtimes expose the shared diagnostic persistence APIs', () => {
+  global.window = {};
+  try {
+    for (const edition of ['web', 'pda']) {
+      const runtime = require(`../${edition}/gym_advisor_${edition}.js`).createNiceRuntime();
+      assert.equal(typeof runtime.openDiagnosticStore, 'function');
+      assert.equal(typeof runtime.createDiagnosticPersistence, 'function');
+      assert.equal(typeof runtime.sessionId, 'function');
+    }
+  } finally { delete global.window; }
 });
 
 test('expanded decision contracts omit signatures, credentials and arbitrary reasons', () => {

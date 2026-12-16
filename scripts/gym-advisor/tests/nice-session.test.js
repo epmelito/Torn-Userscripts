@@ -226,14 +226,54 @@ test('native gym and protection signals do not confuse affordability, advisor lo
   assert.equal(result.stats.strength.protected, false);
   assert.equal(result.restrictions.strength.native, true);
   root.innerText = 'Welcome to Other! You have 0 / 100 energy available';
+  assert.equal(session.readNativeGym(args), null);
+  root.querySelectorAll = () => [button(1), button(2, 'active'), button(25, 'new')];
   result = session.readNativeGym(args);
   assert.equal(result.activeGym, 2);
   assert.deepEqual(result.gyms.map(g => g.id), [1, 2]);
   root.innerText = 'Welcome to Example! You have 0 / 100 energy available';
+  root.querySelectorAll = () => [button(1, 'active'), button(2), button(25, 'new')];
   lock = true; checked = true; result = session.readNativeGym(args);
   assert.equal(result.stats.strength.protected, true);
   checked = false; result = session.readNativeGym(args);
   assert.equal(result.stats.strength.protected, false);
+});
+
+test('native gym identity uses the active Woody icon and fails closed on conflicting evidence', () => {
+  const woody = { ...gym, id: 3, name: "Woody's Workout" }, other = { ...gym, id: 24, name: "George's" };
+  const catalogue = new Map([["woody's workout", woody], ["george's", other]]);
+  const button = (id, state = 'active____k39r') => ({ classList: ['gymButton___t_KqU', state],
+    querySelectorAll: () => [{ className: `gymIcon___d4c6t gym-${id}___PCGvv` }] });
+  const tile = { classList: Object.assign([], { contains: () => false }), querySelector: selector =>
+    selector === '.tt-stat-checkbox' ? null : { textContent: '100' }, querySelectorAll: () => [{ textContent: 'Train' }] };
+  const root = { innerText: "Welcome to Woody's Workout Club! You have 10 / 100 energy available", buttons: [button(3)],
+    querySelector: () => tile, querySelectorAll() { return this.buttons; } };
+  const document = { visibilityState: 'visible', hasFocus: () => true,
+    querySelector: selector => selector === '#gymroot' ? root : { textContent: '5,025 / 5,025' } };
+  const args = { document, location: { pathname: '/gym.php' }, catalogue, account: 1 };
+  assert.equal(session.readNativeGym(args).activeGym, 3);
+  root.buttons = [button(3), button(24)]; assert.equal(session.readNativeGym(args), null);
+  root.buttons = [button(999)]; assert.equal(session.readNativeGym(args), null);
+  root.buttons = [button(3)]; root.innerText = "Welcome to George's! You have 10 / 100 energy available";
+  assert.equal(session.readNativeGym(args), null);
+  root.buttons = []; assert.equal(session.readNativeGym(args).activeGym, 24);
+  root.buttons = [button(24, 'locked___abc')]; assert.equal(session.readNativeGym(args), null);
+});
+
+test('both edition catalogues reject Woody and Complete Cardio switching conflicts', () => {
+  const button = id => ({ classList: ['gymButton___t_KqU', 'active____k39r'],
+    querySelectorAll: () => [{ className: `gymIcon___d4c6t gym-${id}___PCGvv` }] });
+  const previousWindow = global.window; global.window = {};
+  try { for (const edition of ['web', 'pda']) {
+    const catalogue = require(`../${edition}/gym_advisor_${edition}.js`).GYM_BY_NAME;
+    const root = { buttons: [button(14)], querySelectorAll() { return this.buttons; } };
+    assert.equal(session.resolveNativeGym(root, catalogue, "Welcome to Woody's Workout Club!"), null);
+    root.buttons = [button(3)];
+    assert.equal(session.resolveNativeGym(root, catalogue, 'Welcome to Complete Cardio!'), null);
+    root.buttons = [];
+    assert.equal(session.resolveNativeGym(root, catalogue, "Welcome to Woody's Workout Club!").id, 3);
+    assert.equal(catalogue.get("woody's workout club").name, "Woody's Workout");
+  } } finally { if (previousWindow === undefined) delete global.window; else global.window = previousWindow; }
 });
 
 test('gym availability requires native and API agreement', async () => {

@@ -188,6 +188,20 @@ Live Torn performance, peak memory, high-stat search coverage and PDA verificati
 
 ### WP04.3 integrated verification checkpoint
 
+**Development checkpoint, December 2026.** Web persistent diagnostics, native gym recognition and the revised Settings wording are live verified. The shared training-settlement and native-result acquisition foundations are independently accepted. Web normal-mode settlement, including corrections W01–W06, is accepted offline; final live verification is pending while the user stacks energy for war. The latest full regression run passed 460 tests with two skipped. These results do not accept PDA settlement, Nice settlement or WP05.
+
+Continue in this order:
+
+1. PDA normal-mode settlement integration.
+2. Nice settlement integrated with its existing precision acquisition.
+3. Planner refinement, including Silver Gym, Knuckle Heads and the unreachable speed-target regression recorded below.
+4. Diagnostic refinement and semantic deduplication while preserving replay completeness. Provisionally retain 1,000 events and 2 MiB with oldest-first eviction; evaluate final limits after deduplication. Current implemented limits remain unchanged until then.
+5. PDA persistent diagnostics integration.
+6. WP05 personal UAT and controlled beta.
+7. WP06 release preparation.
+
+Outstanding evidence and live-verification requirements below remain in force. Web normal-mode heuristic batch completion does not prove execution, an exact gain or final integer settlement. An apparent regeneration tick is plausible but unverified. Identical results and overlapping actions can remain uncertain. The diagnostic training `source` field has an outstanding allowlist mismatch: Web estimated outcomes supply `native`, which the recorder currently filters out. Resolve it in diagnostic refinement without compromising replay completeness.
+
 WP04 implementation is provisionally accepted at source level for Web and PDA: the integrated Nice planner and session, current recommendation and training protection, opt-in bounded diagnostics with Settings and JSON export, and unified API onboarding and key validation are implemented. Independent verification reported 348 passing tests; one private benchmark test was skipped because its fixture paths were unavailable. This checkpoint does not claim that skipped replay or live platform verification passed.
 
 API lifecycle corrections A01 and A02 are accepted: returning to normal mode resumes missing or expired acquisition while reusing valid evidence; shared requests have a 12-second deadline, independent consumer cancellation and explicit retry after expiry. Late responses must not replace newer evidence. These are source-level and fixture findings, not proof of device behavior.
@@ -195,6 +209,8 @@ API lifecycle corrections A01 and A02 are accepted: returning to normal mode res
 Diagnostic history is in memory only, limited to 500 events and 512 KiB of charged size, and lost on a full reload or new document. FIFO eviction can separate correlated events. Fresh-planner replay is supported for captured normalized inputs, but retained assignments, caches, prior ledger usage and asynchronous acquisition are not fully reconstructed. Exports can contain private battle stats and gameplay information; review them before sharing. See [Diagnostics](Diagnostics.md) for recording and export details.
 
 Live verification remains open for Tampermonkey and Torn PDA, including actual API and key behavior, dynamic navigation and remounts, specialist gym eligibility, log delivery latency and same-second ambiguity, precision continuity, export fallback, browser responsiveness and peak memory. Conditional planning estimates and selective coverage remain subject to model uncertainty and computational limits. This provisional checkpoint does not establish a completion guarantee or final WP05 acceptance.
+
+Live planner regression for the dedicated optimization work package: precise speed `107754.1645148972`, happiness `4895`, target interval `[107769, 107770)`. Precision acquisition succeeded; no supported immediate route was found under the recorded conditions, search limits were not exhausted, and the planner retained the unresolved target assignment. Preserve this case for investigation; this observation does not establish why the route was unsupported.
 
 ### Personal UAT and controlled beta acceptance
 
@@ -210,6 +226,6 @@ Use ordinary gameplay and no extra energy solely for verification. Check Web/Tam
 - **Nice mode:** Without training, inspect conditional targets, recommended action, affordability, wrong-gym/count protection, locks, stale evidence and recovery/limit messages. Confirm mode exit and re-entry restore the expected controls.
 - **Manual override and war stacking:** Toggle each mode and confirm its intended controls, restrictions and restoration across mode changes and rerenders.
 - **API onboarding:** Verify normal-only and Nice-compatible keys, guidance for unverified and insufficient permissions, replacement failure preserving the working key, PDA key fallback, automatic acquisition and return to normal mode. Check timeouts and retry behavior when naturally encountered; do not generate unnecessary requests.
-- **Diagnostics:** Opt in, confirm context and event count, disable and re-enable, export and clear. Check local download or selectable JSON fallback, eviction notice when applicable, credential exclusion and privacy before sharing. Confirm reload clears in-memory history.
+- **Diagnostics:** Opt in, confirm context and event count, disable and re-enable, export and clear. Check local download or selectable JSON fallback, eviction notice when applicable, credential exclusion and privacy before sharing. Verify Web persistent history and session-only fallback separately; verify PDA session history clears on reload until PDA persistence is integrated.
 - **Performance:** During representative ordinary use, observe startup, recommendation and control responsiveness, rerenders, long tasks and memory on each platform. Capture comparable browser traces and request counts when practical; record device, workload and limitations. Do not infer a performance guarantee from synthetic results.
 - **Consenting merit beta:** During genuine attempts, compare advice with manually observed training outcomes, subsequent precision and replanning, including delayed or ambiguous logs and recovery. Export evidence before eviction or reload and document unresolved cases without overstating model certainty.

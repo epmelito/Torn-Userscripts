@@ -6,7 +6,7 @@ const vm = require('node:vm');
 
 // Small UI fixtures: run the real reader, renderer and autofill without a DOM dependency.
 function loadAdvisor(edition, saved = {}, pdaBridge = false, pdaKey = null) {
-  const fixture = { focused: true, visible: true, panelWrites: 0, energy: 100, happyText: 'Happy: 5,025 / 5,025', valueText: null, bars: [], writes: [], gymButtons: [] };
+  const fixture = { focused: true, visible: true, account: 1, gymName: "George's", panelWrites: 0, energy: 100, happyText: 'Happy: 5,025 / 5,025', valueText: null, bars: [], writes: [], gymButtons: [] };
   class Input {
     constructor(key) { this.key = key; this.type = 'number'; this._value = '0'; }
     get value() { return this._value; }
@@ -65,9 +65,12 @@ function loadAdvisor(edition, saved = {}, pdaBridge = false, pdaKey = null) {
   const panel = makePanel();
   const gym = {
     get innerText() {
-      return `Welcome to George's!\nYou have ${fixture.energy ?? '?'} / 150 energy available`;
+      return `Welcome to ${fixture.gymName}!\nYou have ${fixture.energy ?? '?'} / 150 energy available`;
     },
-    querySelectorAll: () => fixture.gymButtons
+    querySelector: () => null,
+    contains: node => (fixture.resultElements || []).some(result => result.ancestry.includes(node)),
+    querySelectorAll: selector => selector === 'button[class*="gymButton___"]' ? fixture.gymButtons :
+      selector === 'p[role="alert"]' ? (fixture.resultElements || []).map(result => result.p) : []
   };
   const document = {
     get hidden() { return !fixture.visible; }, get visibilityState() { return fixture.visible ? 'visible' : 'hidden'; },
@@ -86,13 +89,15 @@ function loadAdvisor(edition, saved = {}, pdaBridge = false, pdaKey = null) {
       }
       return Object.entries(tiles).find(([key]) => selector.includes(`${key}___`))?.[1] ?? null;
     },
-    querySelectorAll: selector => selector.startsWith('#barHappy') ? fixture.bars : [],
+    querySelectorAll: selector => selector.startsWith('#barHappy') ? fixture.bars :
+      (selector.startsWith('#header-root a[') || selector.startsWith('#sidebarroot [class*="menuValue__"]')) && fixture.account ? [{ href: `https://www.torn.com/profiles.php?XID=${fixture.account}` }] : [],
     addEventListener: (type, handler) => listeners.set(type, handler)
   };
   const source = readFileSync(join(__dirname, '..', edition, `gym_advisor_${edition}.js`), 'utf8');
   // Expose closure state only in this VM; stop before mounting styles, observers or timers.
   const hooks = `globalThis.advisor = {
     diagnostics, requestGymApi, sharedAcquisition, activeKey, readCurrentPage, refresh, trackTrainingCompletion, updateNativeCounts, pageContext, loadPerks, buildSettings, installedVersion, recordNicePermissions,
+    diagnosticRuntime: typeof diagnosticRuntime === 'undefined' ? null : diagnosticRuntime,
     get niceEnabled() { return niceEnabled; }, get override() { return allowAnyTraining; },
     get storedKey() { return apiKey; }, get currentPerks() { return perks; },
     renderMembershipAlerts, renderWarStackingNotice,
@@ -111,9 +116,11 @@ function loadAdvisor(edition, saved = {}, pdaBridge = false, pdaKey = null) {
     ,get niceActive() { return niceSession?.enabled; }
     ,get niceAuthorization() { return niceAuthorization; }, enableNiceAcquisition
     ,isRelevantGymMutation, handleGymMutations, setAdvisorDisabled
+    ,installDiagnosticLifecycle: typeof installDiagnosticLifecycle === 'function' ? installDiagnosticLifecycle : undefined
     ,set observerRoot(value) { observedGymRoot = value; }
+    ,set testGymObserver(value) { gymObserver = value; }
   }; return;`;
-  const context = { performance, GM_info: { script: { version: 'test-version' } }, document, window: { addEventListener(type, handler) { windowListeners.set(type, handler); } }, location: { pathname: '/gym.php', href: 'https://www.torn.com/gym.php' }, AbortController, module: { exports: {} },
+  const context = { performance, URL, crypto: require('node:crypto').webcrypto, GM_info: { script: { version: 'test-version' } }, document, window: { addEventListener(type, handler) { windowListeners.set(type, handler); } }, location: { pathname: '/gym.php', href: 'https://www.torn.com/gym.php' }, AbortController, module: { exports: {} },
     localStorage: { getItem: key => saved[key] ?? null, setItem: (key, value) => { saved[key] = value; }, removeItem: key => { delete saved[key]; } },
     GM_xmlhttpRequest: options => fixture.transport(options), HTMLInputElement: Input,
     Event: class { constructor(type) { this.type = type; } },
@@ -123,6 +130,331 @@ function loadAdvisor(edition, saved = {}, pdaBridge = false, pdaKey = null) {
   vm.runInNewContext(source.replace("###PDA-APIKEY###", pdaKey || "###PDA-APIKEY###").replace("  const style = document.createElement('style');", hooks), context);
   return { fixture, advisor: context.advisor, panel, makePanel, tiles, document, listeners, windowListeners, context };
 }
+
+const diagnosticTick = () => new Promise(resolve => setImmediate(resolve));
+function nativeResultFixture(fixture, text) {
+  const node = (tagName, classes, parentElement) => ({ nodeType: 1, tagName, classList: classes,
+    parentElement, closest: () => null, matches: () => false });
+  const content = node('DIV', ['gymContent___g_5HJ'], null);
+  const message = node('DIV', ['message___Xl2qE', 'success___lbP2I', 'default___DmG97'], content);
+  const wrapper = node('DIV', ['messageWrapper___mzDt_'], message);
+  const container = node('DIV', [], wrapper), p = node('P', ['gained___gOGKX'], container);
+  p.textContent = text; p.contains = value => value === p || value.parentElement === p;
+  const entry = { p, ancestry: [p, container, wrapper, message, content] };
+  fixture.resultElements = [entry];
+  return entry;
+}
+test('web native result mutations track consecutive execution without confirming animated integer gains', () => {
+  const { fixture, advisor, tiles, listeners } = loadAdvisor('web');
+  advisor.testGymObserver = { takeRecords: () => [] };
+  advisor.override = true; advisor.diagnostics.enable(); advisor.refresh();
+  const click = key => {
+    tiles[key].input.value = '1';
+    listeners.get('click')({ isTrusted: true, target: { closest: () => tiles[key].button },
+      preventDefault() {}, stopImmediatePropagation() {} });
+  };
+  click('speed');
+  fixture.energy = 90;
+  const result = nativeResultFixture(fixture, 'You gained 61.97 speed');
+  advisor.handleGymMutations([{ type: 'childList', target: result.p.parentElement, addedNodes: [result.p] }]);
+  tiles.speed.value = 304; advisor.refresh();
+  assert.equal(advisor.completedThisBatch.has('speed'), true);
+  click('strength'); fixture.energy = 80;
+  result.p.textContent = 'You gained 58.63 strength';
+  advisor.handleGymMutations([{ type: 'characterData', target: { nodeType: 3, parentElement: result.p } }]);
+  tiles.strength.value = 308; advisor.refresh();
+  assert.equal(advisor.completedThisBatch.has('strength'), true);
+  const events = JSON.parse(advisor.diagnostics.exportJSON()).events.filter(event => event.type === 'training' && event.data.stage === 'outcome');
+  assert.deepEqual(events.filter(event => event.data.status === 'accepted').map(event => event.data.reportedGain), ['61.97', '58.63']);
+  assert(events.every(event => event.data.observedGain === undefined));
+});
+test('web native result baseline drains queued mutations and treats identical evidence heuristically', () => {
+  const { fixture, advisor, tiles, listeners } = loadAdvisor('web');
+  const result = nativeResultFixture(fixture, 'You gained 61.97 speed');
+  let drains = 0;
+  advisor.testGymObserver = { takeRecords: () => { drains++; return [{ type: 'characterData', target: { nodeType: 3, parentElement: result.p } }]; } };
+  advisor.override = true; advisor.refresh(); tiles.speed.input.value = '1';
+  listeners.get('click')({ isTrusted: true, target: { closest: () => tiles.speed.button }, preventDefault() {}, stopImmediatePropagation() {} });
+  fixture.energy = 90; tiles.speed.value = 340; advisor.refresh();
+  assert.equal(drains, 1); assert.equal(advisor.completedThisBatch.has('speed'), false);
+  advisor.handleGymMutations([{ type: 'characterData', target: { nodeType: 3, parentElement: result.p } }]);
+  advisor.refresh(); assert.equal(advisor.completedThisBatch.has('speed'), true);
+});
+test('web live strength animation never becomes a confirmed final gain', () => {
+  const { fixture, advisor, tiles, listeners } = loadAdvisor('web');
+  advisor.testGymObserver = { takeRecords: () => [] }; advisor.override = true; advisor.diagnostics.enable();
+  tiles.strength.value = 107688; advisor.refresh(); tiles.strength.input.value = '1';
+  listeners.get('click')({ isTrusted: true, target: { closest: () => tiles.strength.button }, preventDefault() {}, stopImmediatePropagation() {} });
+  fixture.energy = 90; const result = nativeResultFixture(fixture, 'You gained 58.65 strength');
+  advisor.handleGymMutations([{ type: 'childList', target: result.p.parentElement, addedNodes: [result.p] }]);
+  for (const value of [107692, 107710, 107746]) { tiles.strength.value = value; advisor.refresh(); }
+  const outcomes = JSON.parse(advisor.diagnostics.exportJSON()).events.filter(event => event.type === 'training' && event.data.stage === 'outcome');
+  assert.equal(outcomes.filter(event => event.data.reportedGain === '58.65').length, 1);
+  assert(outcomes.every(event => event.data.observedGain === undefined && event.data.status !== 'confirmed'));
+});
+test('web overlapping actions and account replacement cannot attribute an old result', () => {
+  for (const transition of ['overlap', 'account']) {
+    const { fixture, advisor, tiles, listeners } = loadAdvisor('web');
+    advisor.testGymObserver = { takeRecords: () => [] }; advisor.override = true; advisor.refresh();
+    const click = key => { tiles[key].input.value = '1'; listeners.get('click')({ isTrusted: true,
+      target: { closest: () => tiles[key].button }, preventDefault() {}, stopImmediatePropagation() {} }); };
+    click('speed');
+    if (transition === 'overlap') { click('strength'); click('speed'); } else fixture.account = 2;
+    fixture.energy = 90;
+    const result = nativeResultFixture(fixture, 'You gained 61.97 speed');
+    advisor.handleGymMutations([{ type: 'childList', target: result.p.parentElement, addedNodes: [result.p] }]);
+    advisor.refresh(); assert.equal(advisor.completedThisBatch.size, 0);
+  }
+});
+test('web contradictory post-execution result revokes the completed batch', () => {
+  const { fixture, advisor, tiles, listeners } = loadAdvisor('web');
+  advisor.testGymObserver = { takeRecords: () => [] }; advisor.override = true; advisor.refresh();
+  tiles.speed.input.value = '1'; listeners.get('click')({ isTrusted: true, target: { closest: () => tiles.speed.button }, preventDefault() {}, stopImmediatePropagation() {} });
+  fixture.energy = 90; const result = nativeResultFixture(fixture, 'You gained 61.97 speed');
+  advisor.handleGymMutations([{ type: 'childList', target: result.p.parentElement, addedNodes: [result.p] }]);
+  advisor.refresh(); assert.equal(advisor.completedThisBatch.has('speed'), true);
+  result.p.textContent = 'You gained 62.01 speed';
+  advisor.handleGymMutations([{ type: 'characterData', target: { nodeType: 3, parentElement: result.p } }]);
+  assert.equal(advisor.completedThisBatch.has('speed'), false);
+});
+test('web ambiguous identical result does not suppress a later distinct stat', () => {
+  const { fixture, advisor, tiles, listeners } = loadAdvisor('web');
+  advisor.testGymObserver = { takeRecords: () => [] }; advisor.override = true; advisor.refresh();
+  const result = nativeResultFixture(fixture, 'You gained 61.97 speed');
+  const click = key => { tiles[key].input.value = '1'; listeners.get('click')({ isTrusted: true,
+    target: { closest: () => tiles[key].button }, preventDefault() {}, stopImmediatePropagation() {} }); };
+  click('speed'); fixture.energy = 90;
+  advisor.handleGymMutations([{ type: 'characterData', target: { nodeType: 3, parentElement: result.p } }]);
+  advisor.refresh(); assert.equal(advisor.completedThisBatch.has('speed'), false);
+  click('strength'); fixture.energy = 80; result.p.textContent = 'You gained 58.63 strength';
+  advisor.handleGymMutations([{ type: 'characterData', target: { nodeType: 3, parentElement: result.p } }]);
+  advisor.refresh(); assert.equal(advisor.completedThisBatch.has('strength'), true);
+});
+test('web ambiguous identical result permits estimated batch completion without inventing a gain', () => {
+  const { fixture, advisor, tiles, listeners } = loadAdvisor('web');
+  advisor.testGymObserver = { takeRecords: () => [] }; advisor.override = true; advisor.diagnostics.enable(); advisor.refresh();
+  const result = nativeResultFixture(fixture, 'You gained 61.97 speed');
+  tiles.speed.input.value = '1'; listeners.get('click')({ isTrusted: true, target: { closest: () => tiles.speed.button }, preventDefault() {}, stopImmediatePropagation() {} });
+  fixture.energy = 90; tiles.speed.value = 301;
+  advisor.handleGymMutations([{ type: 'characterData', target: { nodeType: 3, parentElement: result.p } }]);
+  advisor.refresh(); assert.equal(advisor.completedThisBatch.has('speed'), true);
+  const outcomes = JSON.parse(advisor.diagnostics.exportJSON()).events.filter(event => event.type === 'training' && event.data.stage === 'outcome');
+  assert(outcomes.some(event => event.data.status === 'estimated'));
+  assert(outcomes.every(event => event.data.reportedGain === undefined && event.data.observedGain === undefined));
+  result.p.textContent = 'You gained 58.63 strength';
+  advisor.handleGymMutations([{ type: 'characterData', target: { nodeType: 3, parentElement: result.p } }]);
+  assert.equal(advisor.completedThisBatch.has('speed'), false);
+});
+
+test('web subsequent same-stat action completes heuristically after an energy batch reset', () => {
+  const { fixture, advisor, tiles, listeners } = loadAdvisor('web');
+  advisor.testGymObserver = { takeRecords: () => [] }; advisor.override = true; advisor.diagnostics.enable(); advisor.refresh();
+  const result = nativeResultFixture(fixture, 'You gained 61.97 speed');
+  const click = () => { tiles.speed.input.value = '1'; listeners.get('click')({ isTrusted: true,
+    target: { closest: () => tiles.speed.button }, preventDefault() {}, stopImmediatePropagation() {} }); };
+  click(); fixture.energy = 90; tiles.speed.value = 301;
+  advisor.handleGymMutations([{ type: 'characterData', target: { nodeType: 3, parentElement: result.p } }]);
+  advisor.refresh(); assert.equal(advisor.completedThisBatch.has('speed'), true);
+  fixture.energy = 120; advisor.refresh(); assert.equal(advisor.completedThisBatch.has('speed'), false);
+  click(); fixture.energy = 110; result.p.textContent = 'You gained 62.01 speed'; tiles.speed.value = 302;
+  advisor.handleGymMutations([{ type: 'characterData', target: { nodeType: 3, parentElement: result.p } }]);
+  advisor.refresh(); assert.equal(advisor.completedThisBatch.has('speed'), true);
+  const outcomes = JSON.parse(advisor.diagnostics.exportJSON()).events.filter(event => event.type === 'training' && event.data.stage === 'outcome');
+  assert.equal(outcomes.filter(event => event.data.status === 'estimated').length, 2);
+  assert(outcomes.every(event => event.data.reportedGain === undefined && event.data.observedGain === undefined));
+});
+test('web cannot heuristically complete without matching energy and reports untracked dispatches', () => {
+  const { fixture, advisor, tiles, listeners } = loadAdvisor('web');
+  advisor.testGymObserver = { takeRecords: () => [] }; advisor.override = true; advisor.diagnostics.enable(); advisor.refresh();
+  const result = nativeResultFixture(fixture, 'You gained 61.97 speed');
+  const click = () => listeners.get('click')({ isTrusted: true, target: { closest: () => tiles.speed.button }, preventDefault() {}, stopImmediatePropagation() {} });
+  tiles.speed.input.value = '1'; click(); fixture.energy = 95; tiles.speed.value = 301;
+  advisor.handleGymMutations([{ type: 'characterData', target: { nodeType: 3, parentElement: result.p } }]);
+  advisor.refresh(); assert.equal(advisor.completedThisBatch.has('speed'), false);
+  tiles.strength.input.value = '0';
+  listeners.get('click')({ isTrusted: true, target: { closest: () => tiles.strength.button }, preventDefault() {}, stopImmediatePropagation() {} });
+  const outcomes = JSON.parse(advisor.diagnostics.exportJSON()).events.filter(event => event.type === 'training' && event.data.stage === 'outcome');
+  assert(outcomes.some(event => event.data.action?.stat === 'strength' && event.data.status === 'unresolved'));
+});
+test('web partial energy change with a fresh result and stat increase is estimated, not attributed', () => {
+  const { fixture, advisor, tiles, listeners } = loadAdvisor('web');
+  advisor.testGymObserver = { takeRecords: () => [] }; advisor.override = true; advisor.diagnostics.enable();
+  fixture.energy = 20; tiles.dexterity.value = 143659; advisor.refresh(); tiles.dexterity.input.value = '1';
+  listeners.get('click')({ isTrusted: true, target: { closest: () => tiles.dexterity.button }, preventDefault() {}, stopImmediatePropagation() {} });
+  fixture.energy = 15; const result = nativeResultFixture(fixture, 'You gained 75.56 dexterity');
+  advisor.handleGymMutations([{ type: 'childList', target: result.p.parentElement, addedNodes: [result.p] }]);
+  advisor.refresh(); assert.equal(advisor.completedThisBatch.has('dexterity'), false);
+  tiles.dexterity.value = 143735; advisor.refresh(); assert.equal(advisor.completedThisBatch.has('dexterity'), true);
+  const outcomes = JSON.parse(advisor.diagnostics.exportJSON()).events.filter(event => event.type === 'training' && event.data.stage === 'outcome');
+  assert(outcomes.some(event => event.data.status === 'estimated' && event.data.reason === 'unknown-observation'));
+  assert(outcomes.every(event => event.data.status !== 'accepted' && event.data.reportedGain === undefined && event.data.observedGain === undefined));
+});
+
+test('web partial energy and stat increase without fresh native result stays unresolved', () => {
+  const { fixture, advisor, tiles, listeners } = loadAdvisor('web');
+  advisor.testGymObserver = { takeRecords: () => [] }; advisor.override = true; advisor.refresh();
+  fixture.energy = 20; tiles.dexterity.value = 143659; advisor.refresh(); tiles.dexterity.input.value = '1';
+  listeners.get('click')({ isTrusted: true, target: { closest: () => tiles.dexterity.button }, preventDefault() {}, stopImmediatePropagation() {} });
+  fixture.energy = 15; tiles.dexterity.value = 143735; advisor.refresh();
+  assert.equal(advisor.completedThisBatch.has('dexterity'), false);
+});
+
+test('web mode change records terminal uncertainty for pending normal actions', () => {
+  for (const executed of [false, true]) {
+    const { fixture, advisor, tiles, listeners } = loadAdvisor('web');
+    advisor.testGymObserver = { takeRecords: () => [] }; advisor.override = true; advisor.diagnostics.enable(); advisor.refresh();
+    tiles.speed.input.value = '1'; listeners.get('click')({ isTrusted: true, target: { closest: () => tiles.speed.button }, preventDefault() {}, stopImmediatePropagation() {} });
+    if (executed) {
+      fixture.energy = 90; const result = nativeResultFixture(fixture, 'You gained 61.97 speed');
+      advisor.handleGymMutations([{ type: 'childList', target: result.p.parentElement, addedNodes: [result.p] }]); advisor.refresh();
+    }
+    advisor.setNiceEnabled(true);
+    const events = JSON.parse(advisor.diagnostics.exportJSON()).events.filter(event => event.type === 'training' && event.data.status === 'unresolved');
+    assert.equal(events.length, 1);
+    assert.equal(events[0].data.stage, executed ? 'settlement' : 'outcome');
+    assert.equal(events[0].data.reason, 'mode-change');
+    assert.equal(events[0].data.reportedGain, executed ? '61.97' : undefined);
+  }
+});
+test('web late response for an uncertain stat cannot be assigned to a different action', () => {
+  const { fixture, advisor, tiles, listeners } = loadAdvisor('web');
+  advisor.testGymObserver = { takeRecords: () => [] }; advisor.override = true; advisor.refresh();
+  const result = nativeResultFixture(fixture, 'You gained 61.97 speed');
+  const click = key => { tiles[key].input.value = '1'; listeners.get('click')({ isTrusted: true,
+    target: { closest: () => tiles[key].button }, preventDefault() {}, stopImmediatePropagation() {} }); };
+  click('speed'); fixture.energy = 90;
+  advisor.handleGymMutations([{ type: 'characterData', target: { nodeType: 3, parentElement: result.p } }]);
+  click('strength'); fixture.energy = 80; result.p.textContent = 'You gained 62.01 speed';
+  advisor.handleGymMutations([{ type: 'characterData', target: { nodeType: 3, parentElement: result.p } }]);
+  advisor.refresh(); assert.equal(advisor.completedThisBatch.size, 0);
+});
+
+test('web confirms available execution evidence before the next dispatch', () => {
+  const { fixture, advisor, tiles, listeners } = loadAdvisor('web');
+  advisor.testGymObserver = { takeRecords: () => [] }; advisor.override = true; advisor.refresh();
+  const click = key => { tiles[key].input.value = '1'; listeners.get('click')({ isTrusted: true,
+    target: { closest: () => tiles[key].button }, preventDefault() {}, stopImmediatePropagation() {} }); };
+  click('speed'); fixture.energy = 90;
+  const result = nativeResultFixture(fixture, 'You gained 61.97 speed');
+  advisor.handleGymMutations([{ type: 'childList', target: result.p.parentElement, addedNodes: [result.p] }]);
+  click('strength'); assert.equal(advisor.completedThisBatch.has('speed'), true);
+  fixture.energy = 80; result.p.textContent = 'You gained 58.63 strength';
+  advisor.handleGymMutations([{ type: 'characterData', target: { nodeType: 3, parentElement: result.p } }]);
+  advisor.refresh(); assert.equal(advisor.completedThisBatch.has('strength'), true);
+});
+
+test('web account replacement clears completed and saved normal batch state', () => {
+  const { fixture, advisor } = loadAdvisor('web');
+  advisor.refresh(); advisor.completedThisBatch.add('strength'); fixture.account = 2; advisor.refresh();
+  assert.equal(advisor.completedThisBatch.size, 0);
+  advisor.completedThisBatch.add('speed'); advisor.setNiceEnabled(true);
+  fixture.account = 3; advisor.refresh(); advisor.setNiceEnabled(false);
+  assert.equal(advisor.completedThisBatch.size, 0); assert.equal(advisor.pendingTraining.size, 0);
+});
+
+test('web reports unresolved settlement separately from confirmed execution', () => {
+  const { fixture, advisor, tiles, listeners } = loadAdvisor('web');
+  advisor.testGymObserver = { takeRecords: () => [] }; advisor.override = true; advisor.diagnostics.enable(); advisor.refresh();
+  const click = key => { tiles[key].input.value = '1'; listeners.get('click')({ isTrusted: true,
+    target: { closest: () => tiles[key].button }, preventDefault() {}, stopImmediatePropagation() {} }); };
+  click('speed'); fixture.energy = 90;
+  const result = nativeResultFixture(fixture, 'You gained 61.97 speed');
+  advisor.handleGymMutations([{ type: 'childList', target: result.p.parentElement, addedNodes: [result.p] }]);
+  advisor.refresh(); click('strength');
+  const events = JSON.parse(advisor.diagnostics.exportJSON()).events.filter(event => event.type === 'training' && event.data.action?.stat === 'speed');
+  assert.equal(events.filter(event => event.data.stage === 'outcome' && event.data.status === 'accepted').length, 1);
+  assert.equal(events.filter(event => event.data.stage === 'outcome' && event.data.status === 'unresolved').length, 0);
+  assert(events.some(event => event.data.stage === 'settlement' && event.data.status === 'unresolved' && event.data.reportedGain === '61.97'));
+});
+function webDiagnosticStore(load) {
+  const writes = [], closed = [];
+  return { writes, closed, load, close() { closed.push(true); },
+    async append(account, batch) { writes.push({ account, batch });
+      return { status: 'appended', metadata: { enabled: true, generation: 1, preferenceRevision: 2, count: writes.length } }; } };
+}
+const restoredDiagnosticMeta = { enabled: true, generation: 1, preferenceRevision: 2, count: 0 };
+
+test('web restored account records through the existing Nice session and persistence adapter', async () => {
+  const { fixture, advisor, context } = loadAdvisor('web');
+  context.indexedDB = { open() {} };
+  const store = webDiagnosticStore(async () => ({ metadata: restoredDiagnosticMeta, events: [] }));
+  advisor.diagnosticRuntime.openDiagnosticStore = async () => store;
+  const session = advisor.diagnosticRuntime.createNiceSession({ diagnostics: advisor.diagnostics,
+    read: () => null, readKey: () => '', request: async () => ({}), parsePerks: () => ({}) });
+  session.enable();
+  assert.equal(advisor.diagnostics.isEnabled(), false);
+  await diagnosticTick(); await diagnosticTick();
+  assert.equal(advisor.diagnostics.isEnabled(), true);
+  session.invalidate();
+  fixture.fireTimers(250); await diagnosticTick();
+  assert.equal(store.writes[0].account, 1);
+  const events = store.writes.flatMap(write => write.batch.events);
+  assert(events.some(event => event.type === 'environment' && event.data.platform === 'web'));
+  assert(events.some(event => event.type === 'state'));
+  assert(events.some(event => event.type === 'lifecycle' && event.data.status === 'reset'));
+});
+
+test('web account replacement rejects obsolete initialization and isolates the active recorder', async () => {
+  const { fixture, advisor, context } = loadAdvisor('web');
+  context.indexedDB = { open() {} }; let resolveOld;
+  const old = webDiagnosticStore(() => new Promise(resolve => { resolveOld = resolve; }));
+  const next = webDiagnosticStore(async () => ({ metadata: restoredDiagnosticMeta, events: [] }));
+  let opens = 0; advisor.diagnosticRuntime.openDiagnosticStore = async () => ++opens === 1 ? old : next;
+  advisor.diagnostics.isEnabled(); await diagnosticTick();
+  fixture.account = 2; assert.equal(advisor.diagnostics.isEnabled(), false);
+  await diagnosticTick(); await diagnosticTick(); assert.equal(advisor.diagnostics.isEnabled(), true);
+  resolveOld({ metadata: restoredDiagnosticMeta, events: [] }); await diagnosticTick();
+  advisor.diagnostics.record('calculation', { durationMs: 42 }); fixture.fireTimers(250); await diagnosticTick();
+  assert.equal(old.writes.length, 0); assert.equal(old.closed.length, 1);
+  assert.equal(next.writes[0].account, 2);
+  assert(next.writes[0].batch.events.some(event => event.data.durationMs === 42));
+  fixture.account = null; assert.equal(advisor.diagnostics.isEnabled(), false);
+});
+
+test('web storage failure retains account-scoped in-memory diagnostics and normal operation', async () => {
+  const { fixture, advisor, context } = loadAdvisor('web');
+  context.indexedDB = { open() {} };
+  advisor.diagnosticRuntime.openDiagnosticStore = async () => { throw Error('unavailable'); };
+  advisor.refresh(); await diagnosticTick(); advisor.diagnostics.enable();
+  assert.equal(advisor.diagnostics.isEnabled(), true); advisor.refresh();
+  assert(JSON.parse(advisor.diagnostics.exportJSON()).events.some(event => event.type === 'environment'));
+  fixture.account = 2; assert.equal(advisor.diagnostics.isEnabled(), false);
+  await diagnosticTick(); assert.deepEqual(JSON.parse(advisor.diagnostics.exportJSON()).events, []);
+});
+
+test('web manual recording stays in memory when the stored preference is disabled', async () => {
+  const { fixture, advisor, context } = loadAdvisor('web');
+  context.indexedDB = { open() {} };
+  const store = webDiagnosticStore(async () => ({ metadata: { ...restoredDiagnosticMeta, enabled: false }, events: [] }));
+  advisor.diagnosticRuntime.openDiagnosticStore = async () => store;
+  advisor.diagnostics.isEnabled(); await diagnosticTick(); await diagnosticTick();
+  advisor.diagnostics.enable(); assert.equal(advisor.diagnostics.isEnabled(), true);
+  advisor.diagnostics.record('calculation', { durationMs: 42 }); fixture.fireTimers(250); await diagnosticTick();
+  assert.equal(store.writes.length, 0);
+  assert(JSON.parse(advisor.diagnostics.exportJSON()).events.some(event => event.data.durationMs === 42));
+});
+
+test('web does not open diagnostics or record before account identity is verified', async () => {
+  const { fixture, advisor, context } = loadAdvisor('web');
+  context.indexedDB = { open() {} }; fixture.account = null; let opens = 0;
+  const store = webDiagnosticStore(async () => ({ metadata: restoredDiagnosticMeta, events: [] }));
+  advisor.diagnosticRuntime.openDiagnosticStore = async () => { opens++; return store; };
+  advisor.diagnostics.enable(); assert.equal(advisor.diagnostics.isEnabled(), false);
+  assert.equal(advisor.diagnostics.record('calculation', { durationMs: 1 }), false); assert.equal(opens, 0);
+  fixture.account = 3; assert.equal(advisor.diagnostics.isEnabled(), false);
+  await diagnosticTick(); await diagnosticTick(); assert.equal(advisor.diagnostics.isEnabled(), true);
+  fixture.fireTimers(250); await diagnosticTick(); assert.equal(store.writes[0].account, 3);
+});
+
+test('web does not record an old account request in the replacement recorder', async () => {
+  const { fixture, advisor } = loadAdvisor('web'); let request;
+  fixture.transport = options => { request = options; return { abort() {} }; };
+  advisor.diagnostics.enable();
+  const pending = advisor.requestGymApi('https://api.torn.com/v2/user/perks', 'abcdefghijklmnop');
+  fixture.account = 2; advisor.diagnostics.enable();
+  request.onload({ status: 200, responseText: '{}' }); await pending;
+  assert(!JSON.parse(advisor.diagnostics.exportJSON()).events.some(event => event.type === 'api'));
+});
 
 test('web capture handler enforces current Nice recommendation', () => {
   const { advisor, listeners, tiles } = loadAdvisor('web');
@@ -444,6 +776,64 @@ for (const edition of ['web', 'pda']) {
     assert.equal(tiles.strength.button.disabled, false);
   });
 
+  test(`${edition}: active native Woody ID resolves the live welcome and rejects ambiguity`, () => {
+    const { fixture, advisor, tiles } = loadAdvisor(edition);
+    const button = (id, state = 'active____k39r') => ({ classList: ['gymButton___t_KqU', state],
+      querySelectorAll: () => [{ className: `gymIcon___d4c6t gym-${id}___PCGvv` }], getAttribute: () => '' });
+    fixture.gymName = "Woody's Workout Club"; fixture.gymButtons = [button(3)];
+    assert.equal(advisor.readCurrentPage().gym.id, 3);
+    fixture.gymButtons = [button(14)]; assert.equal(advisor.readCurrentPage().gym, null);
+    fixture.gymName = 'Complete Cardio'; fixture.gymButtons = [button(3)];
+    assert.equal(advisor.readCurrentPage().gym, null);
+    fixture.gymName = "Woody's Workout Club"; fixture.gymButtons = [];
+    assert.equal(advisor.readCurrentPage().gym.id, 3);
+    fixture.gymButtons = [button(3)];
+    fixture.gymButtons.push(button(24, ''));
+    advisor.refresh(); assert.equal(tiles.strength.button.disabled, true);
+    fixture.gymButtons = [button(3), button(24)]; assert.equal(advisor.readCurrentPage().gym, null);
+    fixture.gymButtons = [button(999)]; assert.equal(advisor.readCurrentPage().gym, null);
+    fixture.gymButtons = [button(3)]; fixture.gymName = "George's";
+    assert.equal(advisor.readCurrentPage().gym, null);
+    fixture.gymButtons = []; assert.equal(advisor.readCurrentPage().gym.id, 24);
+  });
+
+  test(`${edition}: unverified gym blocks normal controls and restores them after a verified switch`, () => {
+    const { fixture, advisor, tiles } = loadAdvisor(edition);
+    const button = id => ({ classList: ['gymButton___t_KqU', 'active____k39r'],
+      querySelectorAll: () => [{ className: `gymIcon___d4c6t gym-${id}___PCGvv` }], getAttribute: () => '' });
+    advisor.diagnostics.enable(); fixture.gymButtons = [button(24), button(3)];
+    advisor.refresh(); advisor.refresh(); assert.equal(tiles.strength.button.disabled, true);
+    const evidence = JSON.parse(advisor.diagnostics.exportJSON()).events.filter(event =>
+      event.type === 'lifecycle' && event.data.reason === 'identity');
+    assert.equal(evidence.length, 1);
+    advisor.override = true; advisor.refresh(); assert.equal(tiles.strength.button.disabled, true);
+    // Unknown identity never authorizes re-enabling a control previously disabled by the advisor.
+    fixture.gymButtons = [button(24)]; advisor.refresh(); assert.equal(tiles.strength.button.disabled, false);
+    advisor.override = false; fixture.gymButtons = [button(999)]; advisor.refresh();
+    assert.equal(tiles.strength.button.disabled, true);
+    tiles.strength.classList.toggle('tt-gym-locked', true); fixture.gymButtons = [button(24)]; advisor.refresh();
+    assert.equal(tiles.strength.button.disabled, true);
+    tiles.strength.classList.toggle('tt-gym-locked', false); advisor.stacking = true; advisor.refresh();
+    assert.equal(tiles.strength.button.disabled, true);
+    advisor.stacking = false; advisor.refresh(); assert.equal(tiles.strength.button.disabled, false);
+    const manual = loadAdvisor(edition); manual.advisor.override = true;
+    manual.fixture.gymButtons = [button(999)]; manual.advisor.refresh();
+    assert.equal(manual.tiles.strength.button.disabled, false);
+    manual.advisor.stacking = true; manual.advisor.refresh(); assert.equal(manual.tiles.strength.button.disabled, true);
+  });
+
+  test(`${edition}: a gym switch cannot bypass restrictions before the next refresh`, () => {
+    const { fixture, advisor, tiles, listeners } = loadAdvisor(edition);
+    advisor.refresh(); fixture.gymName = "Woody's Workout Club";
+    fixture.gymButtons = [{ classList: ['gymButton___t_KqU', 'active____k39r'],
+      querySelectorAll: () => [{ className: 'gymIcon___d4c6t gym-3___PCGvv' }], getAttribute: () => '' }];
+    const tile = tiles.strength, control = { tagName: 'BUTTON', textContent: 'Train', closest: () => tile };
+    let blocked = false;
+    listeners.get('click')({ type: 'click', isTrusted: true, target: { closest: () => control },
+      preventDefault() { blocked = true; }, stopImmediatePropagation() {} });
+    assert.equal(blocked, true);
+  });
+
   test(`${edition}: stacking blocks controls, survives replacement, and restores recommendations`, () => {
     const { fixture, advisor, tiles, listeners } = loadAdvisor(edition);
     assert.equal(advisor.stacking, false);
@@ -585,6 +975,11 @@ for (const edition of ['web', 'pda']) {
     advisor.trackTrainingCompletion({ ...before, energy: 90 });
     assert.equal(advisor.completedThisBatch.size, 0);
     advisor.trackTrainingCompletion({ ...before, energy: 90, stats: { strength: 301 } });
+    if (edition === 'web') {
+      assert.equal(advisor.completedThisBatch.size, 0);
+      assert.equal(advisor.pendingTraining.size, 1);
+      return;
+    }
     assert.ok(advisor.completedThisBatch.has('strength'));
     assert.equal(advisor.pendingTraining.size, 0);
     advisor.trackTrainingCompletion({ ...before, energy: 90, stats: { strength: 301 } });
@@ -1357,8 +1752,226 @@ function settingsFixture(advisor, panel) {
   const details = { open: true, addEventListener(type, callback) { this[type] = callback; } };
   panel.querySelector = selector => selector === '.tga-form' ? form : selector === '.tga-settings' ? details : nodes.has(selector) ? form.querySelector(selector) : previous(selector);
   advisor.buildSettings(panel);
-  return { form, node: selector => form.querySelector(selector) };
+  return { form, details, node: selector => form.querySelector(selector) };
 }
+
+function webControlsStore() {
+  let metadata = { enabled: false, generation: 1, preferenceRevision: 1, count: 1, chargedBytes: 100, evicted: 0, rejected: 0, nextSequence: 2 };
+  let events = [{ sequence: 1, sessionId: '01'.repeat(16), timestamp: 1, type: 'calculation', data: { durationMs: 99 } }];
+  const gates = { enable: null, clear: null, load: null, append: null }, activity = { loads: 0, writes: 0, clears: 0 };
+  return { gates, activity, async load() { activity.loads++; if (gates.load) await gates.load.promise; return { metadata: { ...metadata }, events: structuredClone(events) }; },
+    async setEnabled(account, enabled) { if (gates.enable) await gates.enable.promise;
+      if (metadata.enabled !== enabled) metadata.preferenceRevision++; metadata.enabled = enabled; return { ...metadata }; },
+    async clear() { activity.clears++; if (gates.clear) await gates.clear.promise; events = []; metadata.generation++;
+      metadata.count = metadata.chargedBytes = metadata.evicted = metadata.rejected = 0; return { ...metadata }; },
+    async append(account, batch) { activity.writes++; if (gates.append) await gates.append.promise; for (const event of batch.events) events.push({ ...event, sequence: metadata.nextSequence++, sessionId: batch.sessionId });
+      metadata.count = events.length; return { status: 'appended', metadata: { ...metadata } }; }, close() {} };
+}
+function controlGate() {
+  let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject };
+}
+async function openWebDiagnosticControls(store, Channel) {
+  const loaded = loadAdvisor('web'); loaded.context.indexedDB = { open() {} };
+  if (Channel) loaded.context.BroadcastChannel = Channel;
+  loaded.advisor.diagnosticRuntime.openDiagnosticStore = async () => store;
+  loaded.advisor.diagnostics.isEnabled(); await diagnosticTick(); await diagnosticTick();
+  loaded.ui = settingsFixture(loaded.advisor, loaded.panel);
+  return loaded;
+}
+
+test('web persistent Settings enable, restore, disable, export and clear retained history', async () => {
+  const store = webControlsStore(), first = await openWebDiagnosticControls(store), { ui, fixture } = first;
+  assert.match(ui.node('.tga-diag-count').textContent, /1 recorded event/);
+  ui.node('.tga-diag-enabled').checked = true; await ui.node('.tga-diag-enabled').change();
+  assert.equal(first.advisor.diagnostics.isEnabled(), true);
+  fixture.fireTimers(250); await diagnosticTick();
+  const reloaded = await openWebDiagnosticControls(store);
+  assert.equal(reloaded.ui.node('.tga-diag-enabled').checked, true);
+  reloaded.ui.node('.tga-diag-enabled').checked = false; await reloaded.ui.node('.tga-diag-enabled').change();
+  assert.equal(reloaded.advisor.diagnostics.isEnabled(), false);
+  await reloaded.ui.node('.tga-diag-export').click();
+  const out = JSON.parse(reloaded.ui.node('.tga-diag-json').value);
+  assert(out.events.some(event => event.data.durationMs === 99));
+  assert(out.events.some(event => event.type === 'environment'));
+  await reloaded.ui.node('.tga-diag-clear').click();
+  assert.deepEqual((await store.load()).events, []);
+  assert.equal(reloaded.ui.node('.tga-diag-export').disabled, true);
+});
+
+test('web persistent Settings show pending state and report preference and clear failures', async () => {
+  const store = webControlsStore(), { ui } = await openWebDiagnosticControls(store);
+  store.gates.enable = controlGate(); ui.node('.tga-diag-enabled').checked = true;
+  const enabling = ui.node('.tga-diag-enabled').change(); await diagnosticTick();
+  assert.equal(ui.node('.tga-diag-enabled').disabled, true); assert.equal(ui.node('.tga-diag-clear').disabled, true);
+  store.gates.enable.reject(Error('failed')); await enabling;
+  assert.equal(ui.node('.tga-diag-enabled').checked, false);
+  assert.match(ui.node('.tga-diag-count').textContent, /operation failed/i);
+  const another = webControlsStore(), next = await openWebDiagnosticControls(another);
+  another.gates.clear = controlGate(); const clearing = next.ui.node('.tga-diag-clear').click(); await diagnosticTick();
+  assert.equal(next.ui.node('.tga-diag-export').disabled, true);
+  another.gates.clear.reject(Error('failed')); await clearing;
+  assert.match(next.ui.node('.tga-diag-count').textContent, /operation failed/i);
+  assert.equal((await another.load()).events.length, 1);
+});
+
+test('web discards an export when identity changes during its storage load', async () => {
+  const store = webControlsStore(), { ui, fixture, advisor } = await openWebDiagnosticControls(store);
+  store.gates.load = controlGate(); const exporting = ui.node('.tga-diag-export').click(); await diagnosticTick();
+  fixture.account = 2; advisor.diagnostics.isEnabled(); store.gates.load.resolve(); await exporting;
+  assert.equal(ui.node('.tga-diag-copy').hidden, true); assert.equal(ui.node('.tga-diag-json').value, '');
+});
+
+test('web in-memory Settings indicate session-only operation', async () => {
+  const { advisor, panel } = loadAdvisor('web'), ui = settingsFixture(advisor, panel);
+  assert.match(ui.node('.tga-diag-count').textContent, /Session only/);
+  ui.node('.tga-diag-enabled').checked = true; await ui.node('.tga-diag-enabled').change();
+  assert.equal(advisor.diagnostics.isEnabled(), true);
+  await ui.node('.tga-diag-export').click(); assert.equal(JSON.parse(ui.node('.tga-diag-json').value).schemaVersion, 1);
+  await ui.node('.tga-diag-clear').click(); assert.equal(JSON.parse(advisor.diagnostics.exportJSON()).events.length, 0);
+});
+
+function webBroadcastFixture() {
+  const channels = [];
+  class Channel {
+    constructor(name) { this.name = name; this.listeners = new Set(); this.closed = false; channels.push(this); }
+    addEventListener(type, callback) { this.listeners.add(callback); }
+    removeEventListener(type, callback) { this.listeners.delete(callback); }
+    postMessage(data) { for (const other of channels) if (other !== this && !other.closed && other.name === this.name)
+      for (const callback of other.listeners) callback({ data }); }
+    close() { this.closed = true; }
+  }
+  return { Channel, channels };
+}
+
+test('web lifecycle flushes pending events on hidden and pagehide without polling', async () => {
+  const store = webControlsStore(), { fixture, advisor, ui, listeners, windowListeners } = await openWebDiagnosticControls(store);
+  advisor.installDiagnosticLifecycle();
+  ui.node('.tga-diag-enabled').checked = true; await ui.node('.tga-diag-enabled').change();
+  fixture.visible = false; listeners.get('visibilitychange')(); await diagnosticTick();
+  assert.equal(store.activity.writes, 1);
+  advisor.diagnostics.record('calculation', { durationMs: 21 }); windowListeners.get('pagehide')(); await diagnosticTick();
+  assert.equal(store.activity.writes, 2);
+  ui.node('.tga-diag-enabled').checked = false; await ui.node('.tga-diag-enabled').change();
+  const before = { ...store.activity }; fixture.fireTimers(250); await diagnosticTick();
+  assert.deepEqual(store.activity, before);
+});
+
+test('web channels reconcile remote changes and clean up on account replacement', async () => {
+  const store = webControlsStore(), bus = webBroadcastFixture();
+  const first = await openWebDiagnosticControls(store, bus.Channel), second = await openWebDiagnosticControls(store, bus.Channel);
+  first.advisor.installDiagnosticLifecycle(); second.advisor.installDiagnosticLifecycle();
+  first.ui.node('.tga-diag-enabled').checked = true; await first.ui.node('.tga-diag-enabled').change();
+  await diagnosticTick(); await diagnosticTick();
+  assert.equal(second.ui.node('.tga-diag-enabled').checked, true);
+  await first.ui.node('.tga-diag-clear').click(); await diagnosticTick(); await diagnosticTick();
+  assert.equal(JSON.parse(second.advisor.diagnostics.exportJSON()).events.some(event => event.data.durationMs === 99), false);
+  first.ui.node('.tga-diag-enabled').checked = false; await first.ui.node('.tga-diag-enabled').change();
+  await diagnosticTick(); await diagnosticTick(); assert.equal(second.ui.node('.tga-diag-enabled').checked, false);
+  const retired = bus.channels[0]; first.fixture.account = 2; first.advisor.diagnostics.isEnabled();
+  assert.equal(retired.closed, true); assert.equal(retired.listeners.size, 0);
+  await diagnosticTick(); await diagnosticTick(); assert(bus.channels.some(channel => channel.name.endsWith('-2')));
+});
+
+test('web clearing retries persistent storage after a failed append', async () => {
+  const store = webControlsStore(), { fixture, ui } = await openWebDiagnosticControls(store);
+  ui.node('.tga-diag-enabled').checked = true; await ui.node('.tga-diag-enabled').change();
+  store.gates.append = controlGate(); fixture.fireTimers(250); await diagnosticTick();
+  store.gates.append.reject(Error('offline')); await diagnosticTick();
+  await ui.node('.tga-diag-clear').click();
+  assert.equal(store.activity.clears, 1); assert.deepEqual((await store.load()).events, []);
+});
+
+test('web reports a failed persistent clear retry without claiming deletion', async () => {
+  const store = webControlsStore(), { fixture, ui } = await openWebDiagnosticControls(store);
+  ui.node('.tga-diag-enabled').checked = true; await ui.node('.tga-diag-enabled').change();
+  store.gates.append = controlGate(); fixture.fireTimers(250); await diagnosticTick();
+  store.gates.append.reject(Error('offline')); await diagnosticTick();
+  store.gates.clear = controlGate(); const clearing = ui.node('.tga-diag-clear').click(); await diagnosticTick();
+  store.gates.clear.reject(Error('still offline')); await clearing;
+  assert.equal(store.activity.clears, 1); assert.equal((await store.load()).events.length, 1);
+  assert.match(ui.node('.tga-diag-count').textContent, /operation failed/i);
+  assert.match(ui.node('.tga-diag-count').textContent, /saved history unavailable/i);
+});
+
+test('web does not claim saved history was cleared when storage cannot be opened', async () => {
+  const { advisor, context, panel } = loadAdvisor('web'); context.indexedDB = { open() {} };
+  advisor.diagnosticRuntime.openDiagnosticStore = async () => { throw Error('blocked'); };
+  advisor.diagnostics.isEnabled(); await diagnosticTick();
+  const ui = settingsFixture(advisor, panel);
+  ui.node('.tga-diag-enabled').checked = true; await ui.node('.tga-diag-enabled').change();
+  assert.match(ui.node('.tga-diag-count').textContent, /saved history unavailable/i);
+  await ui.node('.tga-diag-clear').click();
+  assert.match(ui.node('.tga-diag-count').textContent, /operation failed/i);
+  assert(JSON.parse(advisor.diagnostics.exportJSON()).events.length > 0);
+});
+
+test('web remote history clearing invalidates previously displayed export', async () => {
+  const store = webControlsStore(), bus = webBroadcastFixture();
+  const first = await openWebDiagnosticControls(store, bus.Channel), second = await openWebDiagnosticControls(store, bus.Channel);
+  await second.ui.node('.tga-diag-export').click(); assert.equal(second.ui.node('.tga-diag-copy').hidden, false);
+  second.ui.details.open = false;
+  await first.ui.node('.tga-diag-clear').click(); await diagnosticTick();
+  assert.equal(second.ui.node('.tga-diag-copy').hidden, true); assert.equal(second.ui.node('.tga-diag-json').value, '');
+});
+
+test('web Settings update when scheduled persistence succeeds or fails', async () => {
+  const store = webControlsStore(), { fixture, ui } = await openWebDiagnosticControls(store);
+  ui.node('.tga-diag-enabled').checked = true; await ui.node('.tga-diag-enabled').change();
+  assert.match(ui.node('.tga-diag-count').textContent, /pending/);
+  const reads = store.activity.loads;
+  fixture.fireTimers(250); await diagnosticTick();
+  assert.equal(store.activity.loads, reads);
+  assert.doesNotMatch(ui.node('.tga-diag-count').textContent, /pending/);
+  assert.match(ui.node('.tga-diag-count').textContent, /4 recorded events/);
+  store.gates.append = controlGate();
+  ui.node('.tga-diag-enabled').checked = false; await ui.node('.tga-diag-enabled').change();
+  ui.node('.tga-diag-enabled').checked = true; await ui.node('.tga-diag-enabled').change();
+  fixture.fireTimers(250); await diagnosticTick(); store.gates.append.reject(Error('quota')); await diagnosticTick();
+  assert.match(ui.node('.tga-diag-count').textContent, /saved history unavailable/i);
+});
+
+test('web reconciles on return when channels are unavailable', async () => {
+  const store = webControlsStore(), { fixture, advisor, ui, listeners, windowListeners } = await openWebDiagnosticControls(store);
+  advisor.installDiagnosticLifecycle();
+  await store.setEnabled(1, true); fixture.visible = true; windowListeners.get('pageshow')();
+  await diagnosticTick(); await diagnosticTick(); assert.equal(ui.node('.tga-diag-enabled').checked, true);
+  await store.clear(1); await store.setEnabled(1, false); listeners.get('visibilitychange')();
+  await diagnosticTick(); await diagnosticTick();
+  assert.equal(ui.node('.tga-diag-enabled').checked, false);
+  assert.equal(JSON.parse(advisor.diagnostics.exportJSON()).events.length, 0);
+});
+
+test('web ignores delayed reconciliation after an account changes', async () => {
+  const store = webControlsStore(), { fixture, advisor, windowListeners } = await openWebDiagnosticControls(store);
+  advisor.installDiagnosticLifecycle(); store.gates.load = controlGate();
+  windowListeners.get('pageshow')(); await diagnosticTick(); fixture.account = 2;
+  advisor.diagnostics.isEnabled(); store.gates.load.resolve(); await diagnosticTick(); await diagnosticTick();
+  assert.equal(advisor.diagnostics.isEnabled(), false);
+  assert.equal(JSON.parse(advisor.diagnostics.exportJSON()).events.length, 0);
+});
+
+test('web retires a channel even while account initialization is still loading', async () => {
+  const store = webControlsStore(), bus = webBroadcastFixture(), loaded = loadAdvisor('web');
+  loaded.context.indexedDB = { open() {} }; loaded.context.BroadcastChannel = bus.Channel;
+  loaded.advisor.diagnosticRuntime.openDiagnosticStore = async () => store;
+  store.gates.load = controlGate(); loaded.advisor.diagnostics.isEnabled(); await diagnosticTick();
+  const old = bus.channels[0]; assert.equal(old.listeners.size, 1);
+  loaded.fixture.account = 2; loaded.advisor.diagnostics.isEnabled();
+  assert.equal(old.closed, true); assert.equal(old.listeners.size, 0);
+  store.gates.load.resolve(); await diagnosticTick(); await diagnosticTick();
+  assert.equal(loaded.advisor.diagnostics.isEnabled(), false);
+});
+
+test('web remains usable when channel creation is blocked', async () => {
+  const store = webControlsStore();
+  class BlockedChannel { constructor() { throw Error('blocked'); } }
+  const loaded = await openWebDiagnosticControls(store, BlockedChannel);
+  loaded.advisor.installDiagnosticLifecycle();
+  await store.setEnabled(1, true); loaded.windowListeners.get('pageshow')();
+  await diagnosticTick(); await diagnosticTick();
+  assert.equal(loaded.ui.node('.tga-diag-enabled').checked, true);
+});
 
 for (const edition of ['web', 'pda']) {
   test(`${edition}: manual override preserves quantities and normal allocation resumes`, () => {
@@ -1551,22 +2164,22 @@ for (const edition of ['web', 'pda']) test(`${edition}: training authorization r
 });
 
 
-for (const edition of ['web', 'pda']) test(`${edition}: diagnostic Settings lifecycle, export fallback and remount`, () => {
+for (const edition of ['web', 'pda']) test(`${edition}: diagnostic Settings lifecycle, export fallback and remount`, async () => {
   const { advisor, panel } = loadAdvisor(edition, { 'likidy-gym-advisor-api-key-v1': 'abcdefghijklmnop' });
   let ui = settingsFixture(advisor, panel);
   assert.equal(ui.node('.tga-diag-enabled').checked, false);
-  assert.match(ui.node('.tga-diag-count').textContent, /No events/);
+  assert.match(ui.node('.tga-diag-count').textContent, /0 (?:events recorded|recorded events)/);
   assert.equal(ui.node('.tga-diag-export').disabled, true);
-  ui.node('.tga-diag-enabled').checked = true; ui.node('.tga-diag-enabled').change();
+  ui.node('.tga-diag-enabled').checked = true; await ui.node('.tga-diag-enabled').change();
   let data = JSON.parse(advisor.diagnostics.exportJSON());
   assert(data.events.some(e => e.type === 'environment' && e.data.platform === edition));
   assert(data.events.some(e => e.type === 'settings'));
   assert(data.events.some(e => e.type === 'state' && e.data.energy === 100));
   const count = data.events.length;
-  ui.node('.tga-diag-enabled').checked = false; ui.node('.tga-diag-enabled').change();
+  ui.node('.tga-diag-enabled').checked = false; await ui.node('.tga-diag-enabled').change();
   advisor.refresh(); assert.equal(JSON.parse(advisor.diagnostics.exportJSON()).events.length, count);
   assert.equal(ui.node('.tga-diag-export').disabled, false);
-  ui.node('.tga-diag-export').click();
+  await ui.node('.tga-diag-export').click();
   assert.equal(ui.node('.tga-diag-copy').hidden, false);
   const json = ui.node('.tga-diag-json').value;
   assert.equal(JSON.parse(json).schemaVersion, 1); assert(!json.includes('abcdefghijklmnop'));
@@ -1574,28 +2187,28 @@ for (const edition of ['web', 'pda']) test(`${edition}: diagnostic Settings life
   ui = settingsFixture(advisor, panel);
   assert.equal(ui.node('.tga-diag-enabled').checked, false);
   assert.match(ui.node('.tga-diag-count').textContent, /recorded events/);
-  ui.node('.tga-diag-enabled').checked = true; ui.node('.tga-diag-enabled').change();
+  ui.node('.tga-diag-enabled').checked = true; await ui.node('.tga-diag-enabled').change();
   for (let i = 0; i < 510; i++) advisor.diagnostics.record('calculation', { durationMs: i });
   assert.match(ui.node('.tga-diag-count').textContent, /older discarded/);
-  ui.node('.tga-diag-enabled').checked = false; ui.node('.tga-diag-enabled').change();
-  ui.node('.tga-diag-clear').click();
-  assert.match(ui.node('.tga-diag-count').textContent, /No events/);
+  ui.node('.tga-diag-enabled').checked = false; await ui.node('.tga-diag-enabled').change();
+  await ui.node('.tga-diag-clear').click();
+  assert.match(ui.node('.tga-diag-count').textContent, /0 (?:events recorded|recorded events)/);
   assert.equal(ui.node('.tga-diag-export').disabled, true);
   const reloaded = loadAdvisor(edition);
   assert.equal(reloaded.advisor.diagnostics.isEnabled(), false);
   assert.equal(JSON.parse(reloaded.advisor.diagnostics.exportJSON()).events.length, 0);
 });
 
-for (const edition of ['web', 'pda']) test(`${edition}: diagnostic export initiates a named local JSON download when supported`, () => {
+for (const edition of ['web', 'pda']) test(`${edition}: diagnostic export initiates a named local JSON download when supported`, async () => {
   const { advisor, panel, document, context } = loadAdvisor(edition);
   let filename, content;
   context.Blob = class { constructor(parts) { content = parts.join(''); } };
-  context.URL = { createObjectURL: () => 'blob:local', revokeObjectURL() {} };
+  context.URL = class extends URL { static createObjectURL() { return 'blob:local'; } static revokeObjectURL() {} };
   const create = document.createElement;
   document.createElement = name => name === 'a' ? { download: '', click() { filename = this.download; } } : create(name);
   const ui = settingsFixture(advisor, panel);
-  ui.node('.tga-diag-enabled').checked = true; ui.node('.tga-diag-enabled').change();
-  ui.node('.tga-diag-export').click();
+  ui.node('.tga-diag-enabled').checked = true; await ui.node('.tga-diag-enabled').change();
+  await ui.node('.tga-diag-export').click();
   assert.match(filename, new RegExp(`^gym-advisor-${edition}-.*\\.json$`));
   assert.equal(JSON.parse(content).schemaVersion, 1);
   assert.equal(ui.node('.tga-diag-json').value, content);

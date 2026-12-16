@@ -57,8 +57,8 @@
             assignment: { profiles: [profile], order: [{ stat: statName }], stat: statName, target: { lower: number, upper: number }, complete: bool, tier: number, routeStatus: enumOf('supported', 'conditional', 'partial'), fixedEnergy: number, reservedEnergy: number },
             localLimit: limitEvidence, globalLimit: limitEvidence, selectionLimit: limitEvidence, detailLimit: limitEvidence, selectiveCoverage: bool,
             budgetUsed: limits, budgetLimit: limits, exhausted: bool, conditional: bool },
-          training: { stage: enumOf('authorization', 'dispatch', 'outcome'), status: 'code', reason: 'code', source: enumOf('previously-observed'), action, statsBefore: stats, statsAfter: stats,
-            estimatedGain: number, observedGain: number, energyBefore: number, energyAfter: number, valuesBefore: numbers, valuesAfter: numbers, happinessBefore: number, happinessAfter: number },
+          training: { stage: enumOf('authorization', 'dispatch', 'outcome', 'settlement'), status: 'code', reason: 'code', source: enumOf('previously-observed'), action, statsBefore: stats, statsAfter: stats,
+            estimatedGain: number, observedGain: number, reportedGain: 'decimal', energyBefore: number, energyAfter: number, valuesBefore: numbers, valuesAfter: numbers, happinessBefore: number, happinessAfter: number },
           precision: { stage: enumOf('acquisition', 'invalidation'), status: 'code', reason: 'code', stats },
           lifecycle: { status: 'code', reason: 'code', previousCorrelationId: number },
           recovery: { status: enumOf('covered-in-model', 'observed-precision-required-after-batch', 'conditional-continuation', 'unresolved-on-miss', 'candidate', 'insufficient-energy', 'limit', 'search-limit', 'unresolved', 'evaluated', 'already-qualified', 'protected', 'outside-model', 'precision-needed', 'unknown-perk', 'no-eligible-action', 'horizon-exhausted', 'no-target-intervals'), localStatus: enumOf('limit', 'evaluated', 'unresolved', 'already-qualified', 'protected', 'outside-model', 'precision-needed', 'unknown-perk', 'no-eligible-action', 'horizon-exhausted', 'no-target-intervals'), limit: limitEvidence, optimisticAllocationLowerBound: number, outOfGrid: number, action, targets: { strength: target, speed: target, defense: target, dexterity: target }, conditional: bool },
@@ -132,9 +132,19 @@
             targets: result?.phase === 'global' ? undefined : plan?.targets, conditional: true }, correlation);
         }
 
+        // Persistence revalidates both new and restored data against the same contracts.
+        function sanitizeDiagnosticEvent(event) {
+          if (!event || !Object.hasOwn(contracts, event.type) || !Number.isFinite(event.timestamp) || event.timestamp < 0) return null;
+          const data = copy(event.data, contracts[event.type]);
+          if (!data) return null;
+          const output = { timestamp: event.timestamp, type: event.type, data };
+          if (Number.isSafeInteger(event.correlationId) && event.correlationId >= 0) output.correlationId = event.correlationId;
+          return output;
+        }
+
         // Bytes are conservatively charged as UTF-16 JSON text, plus fixed event overhead.
         const MAX_EVENTS = 500, MAX_BYTES = 512 * 1024, EVENT_OVERHEAD = 128;
-        function createDiagnostics({ now = Date.now } = {}) {
+        function createDiagnostics({ now = Date.now, onRecorded } = {}) {
           let enabled = false, events = [], bytes = 0, sequence = 0, correlation = 0, evicted = 0, rejected = 0, onChange;
           function changed() { try { onChange?.(); } catch (_) { /* Diagnostics must not disrupt gameplay. */ } }
           function record(type, payload, correlationId) {
@@ -145,7 +155,8 @@
             const event = { sequence: ++sequence, timestamp: now(), type, data };
             // Correlation IDs are numeric and caller-assigned, never account identifiers.
             if (Number.isSafeInteger(correlationId) && correlationId >= 0) event.correlationId = correlationId;
-            const size = JSON.stringify(event).length * 2 + EVENT_OVERHEAD;
+            const serialized = JSON.stringify(event);
+            const size = serialized.length * 2 + EVENT_OVERHEAD;
             if (size > MAX_BYTES) { rejected++; changed(); return false; }
             while (events.length >= MAX_EVENTS || bytes + size > MAX_BYTES) {
               bytes -= events.shift().size;
@@ -153,6 +164,9 @@
             }
             events.push({ event, size });
             bytes += size;
+            if (typeof onRecorded === 'function') {
+              try { onRecorded(JSON.parse(serialized)); } catch (_) { /* Diagnostics must not disrupt gameplay. */ }
+            }
             changed();
             return true;
           }
@@ -169,7 +183,655 @@
               maxBytes: MAX_BYTES, chargedBytes: bytes, evicted, rejected }, events: events.map(entry => entry.event) }); }
           };
         }
-        module.exports = { createDiagnostics, recordPlannerDecision, MAX_EVENTS, MAX_BYTES };
+        module.exports = { createDiagnostics, recordPlannerDecision, sanitizeDiagnosticEvent, MAX_EVENTS, MAX_BYTES };
+      },
+      './diagnostic-store': (module, require) => {
+        'use strict';
+
+        const { sanitizeDiagnosticEvent, MAX_EVENTS, MAX_BYTES } = require('./diagnostics');
+        const DB_VERSION = 1, SCHEMA_VERSION = 1, EVENT_OVERHEAD = 128, MAX_BATCH = 100;
+        const initial = () => ({ schemaVersion: SCHEMA_VERSION, enabled: false, generation: 0,
+          preferenceRevision: 0, nextSequence: 1, count: 0, chargedBytes: 0, evicted: 0, rejected: 0 });
+        const natural = value => Number.isSafeInteger(value) && value >= 0;
+        function validMeta(meta) {
+          return meta && meta.schemaVersion === SCHEMA_VERSION && typeof meta.enabled === 'boolean' &&
+            ['generation', 'preferenceRevision', 'count', 'chargedBytes', 'evicted', 'rejected'].every(k => natural(meta[k])) &&
+            Number.isSafeInteger(meta.nextSequence) && meta.nextSequence > 0;
+        }
+        function sessionId(cryptoObject = globalThis.crypto) {
+          if (!cryptoObject?.getRandomValues) throw Error('Secure session ID unavailable');
+          const bytes = cryptoObject.getRandomValues(new Uint8Array(16));
+          return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+        }
+        function sanitizeStored(row, account) {
+          if (!row || row.account !== account || !Number.isSafeInteger(row.sequence) || row.sequence < 1 ||
+              typeof row.sessionId !== 'string' || !/^[0-9a-f]{32}$/.test(row.sessionId)) return null;
+          const event = sanitizeDiagnosticEvent(row.event);
+          if (!event) return null;
+          return { account, sequence: row.sequence, sessionId: row.sessionId, event };
+        }
+        function charge(row) { return JSON.stringify(row).length * 2 + EVENT_OVERHEAD; }
+
+        function openDiagnosticStore({ indexedDB = globalThis.indexedDB, name = 'likidy-gym-diagnostics-v1' } = {}) {
+          if (!indexedDB?.open) return Promise.reject(Error('IndexedDB unavailable'));
+          return new Promise((resolve, reject) => {
+            let request, blocked = false;
+            try { request = indexedDB.open(name, DB_VERSION); } catch (error) { reject(error); return; }
+            request.onupgradeneeded = () => {
+              const db = request.result;
+              if (!db.objectStoreNames.contains('metadata')) db.createObjectStore('metadata');
+              if (!db.objectStoreNames.contains('events')) {
+                const events = db.createObjectStore('events', { keyPath: ['account', 'sequence'] });
+                events.createIndex('account', 'account', { unique: false });
+              }
+            };
+            request.onerror = () => reject(request.error || Error('IndexedDB open failed'));
+            request.onblocked = () => { blocked = true; reject(Error('IndexedDB open blocked')); };
+            request.onsuccess = () => {
+              const db = request.result;
+              if (blocked) { db.close(); return; }
+              db.onversionchange = () => db.close();
+              resolve(createAdapter(db));
+            };
+          });
+        }
+        function createAdapter(db) {
+          function transact(account, mode, operation) {
+            if (!Number.isSafeInteger(account) || account <= 0) return Promise.reject(Error('Verified account required'));
+            return new Promise((resolve, reject) => {
+              let tx, result, failure;
+              try {
+                tx = db.transaction(['metadata', 'events'], mode);
+                const metadata = tx.objectStore('metadata'), events = tx.objectStore('events');
+                const metaRequest = metadata.get(account);
+                metaRequest.onsuccess = () => {
+                  try {
+                    const meta = metaRequest.result === undefined ? initial() : metaRequest.result;
+                    if (!validMeta(meta)) throw Error('Invalid diagnostic metadata');
+                    operation({ tx, metadata, events, meta, setResult: value => { result = value; } });
+                  } catch (error) { failure = error; tx.abort(); }
+                };
+                tx.oncomplete = () => resolve(result);
+                tx.onabort = () => reject(failure || tx.error || Error('Diagnostic transaction aborted'));
+                tx.onerror = () => {};
+              } catch (error) { reject(error); }
+            });
+          }
+          function all(events, account, callback) {
+            const request = events.index('account').getAll(account);
+            request.onsuccess = () => { try { callback(request.result); } catch (_) { events.transaction.abort(); } };
+          }
+          return {
+            close() { db.close(); },
+            load(account) {
+              return transact(account, 'readonly', ({ meta, events, setResult }) => {
+                all(events, account, rows => {
+                  const clean = rows.map(row => sanitizeStored(row, account)).filter(row => row && row.sequence < meta.nextSequence)
+                    .sort((a, b) => a.sequence - b.sequence);
+                  let bytes = clean.reduce((n, row) => n + charge(row), 0);
+                  while (clean.length > MAX_EVENTS || bytes > MAX_BYTES) bytes -= charge(clean.shift());
+                  setResult({ metadata: { ...meta }, corrupt: clean.length !== rows.length || meta.count !== clean.length || meta.chargedBytes !== bytes,
+                    events: clean.map(row => ({ ...row.event, sequence: row.sequence, sessionId: row.sessionId })) });
+                });
+              });
+            },
+            setEnabled(account, enabled) {
+              if (typeof enabled !== 'boolean') return Promise.reject(Error('Invalid recording preference'));
+              return transact(account, 'readwrite', ({ meta, metadata, setResult }) => {
+                if (meta.enabled !== enabled) {
+                  if (!Number.isSafeInteger(meta.preferenceRevision + 1)) throw Error('Preference revision exhausted');
+                  meta.enabled = enabled; meta.preferenceRevision++;
+                }
+                metadata.put(meta, account); setResult({ ...meta });
+              });
+            },
+            clear(account) {
+              return transact(account, 'readwrite', ({ meta, metadata, events, setResult }) => {
+                all(events, account, rows => {
+                  for (const row of rows) events.delete([account, row.sequence]);
+                  if (!Number.isSafeInteger(meta.generation + 1)) throw Error('History generation exhausted');
+                  meta.generation++; meta.count = meta.chargedBytes = meta.evicted = meta.rejected = 0;
+                  metadata.put(meta, account); setResult({ ...meta });
+                });
+              });
+            },
+            append(account, { generation, preferenceRevision, sessionId: id, events: batch } = {}) {
+              if (!natural(generation) || !natural(preferenceRevision) || !/^[0-9a-f]{32}$/.test(id || '') ||
+                  !Array.isArray(batch) || batch.length > MAX_BATCH) return Promise.reject(Error('Invalid diagnostic batch'));
+              const input = batch.map(sanitizeDiagnosticEvent);
+              if (input.some(event => !event)) return Promise.reject(Error('Invalid diagnostic event'));
+              return transact(account, 'readwrite', ({ meta, metadata, events, setResult }) => {
+                if (!meta.enabled || meta.generation !== generation || meta.preferenceRevision !== preferenceRevision) {
+                  setResult({ status: 'stale', metadata: { ...meta } }); return;
+                }
+                all(events, account, rows => {
+                  const retained = [];
+                  for (const row of rows) {
+                    const clean = sanitizeStored(row, account);
+                    if (!clean || clean.sequence >= meta.nextSequence) { if (row && Number.isSafeInteger(row.sequence)) events.delete([account, row.sequence]); continue; }
+                    const size = charge(clean);
+                    retained.push({ row: clean, size });
+                  }
+                  retained.sort((a, b) => a.row.sequence - b.row.sequence);
+                  meta.count = retained.length; meta.chargedBytes = retained.reduce((n, item) => n + item.size, 0);
+                  for (const event of input) {
+                    if (!Number.isSafeInteger(meta.nextSequence + 1)) { txAbort(); return; }
+                    const row = { account, sequence: meta.nextSequence++, sessionId: id, event };
+                    const size = charge(row);
+                    if (size > MAX_BYTES) { if (!Number.isSafeInteger(meta.rejected + 1)) throw Error('Rejected count exhausted'); meta.rejected++; continue; }
+                    retained.push({ row, size }); meta.count++; meta.chargedBytes += size; events.put(row);
+                  }
+                  while (meta.count > MAX_EVENTS || meta.chargedBytes > MAX_BYTES) {
+                    const item = retained.shift(); events.delete([account, item.row.sequence]);
+                    if (!Number.isSafeInteger(meta.evicted + 1)) throw Error('Eviction count exhausted');
+                    meta.count--; meta.chargedBytes -= item.size; meta.evicted++;
+                  }
+                  metadata.put(meta, account); setResult({ status: 'appended', metadata: { ...meta } });
+                  function txAbort() { throw Error('Diagnostic sequence exhausted'); }
+                });
+              });
+            }
+          };
+        }
+        module.exports = { openDiagnosticStore, sessionId, DB_VERSION, SCHEMA_VERSION, MAX_BATCH };
+      },
+      './diagnostic-persistence': (module, require) => {
+        'use strict';
+
+        const { createDiagnostics, MAX_EVENTS, MAX_BYTES } = require('./diagnostics');
+        const { sessionId, MAX_BATCH } = require('./diagnostic-store');
+
+        // The pending limit includes the batch currently being written. Committed history
+        // remains exclusively in the adapter; the recorder only holds this session.
+        async function createDiagnosticPersistence({ adapter, account, crypto = globalThis.crypto,
+          schedule = setTimeout, cancel = clearTimeout, delay = 250, now = Date.now, channel = null, abortSignal = null, onReconciled, onStatusChange } = {}) {
+          if (!Number.isSafeInteger(account) || account <= 0) throw Error('Verified account required');
+          if (!adapter || typeof adapter.load !== 'function' || typeof adapter.append !== 'function') throw Error('Storage adapter required');
+          if (!Number.isFinite(delay) || delay < 0 || delay > 1000) throw Error('Invalid write delay');
+
+          let metadata = null, id, state = 'initializing', timer = null, inFlight = null;
+          let preferenceChain = Promise.resolve(), preferenceRequests = 0, preferenceSequence = 0, clearing = 0;
+          let eventTicket = 0, exporting = false, resumeAfterClear = false;
+          let disposed = false, disposal = null, staleQueued = false, signalSequence = 0, reconciling = 0;
+          let generationVerified = false;
+          let pending = [], pendingBytes = 0, writingCount = 0, writingBytes = 0, dropped = 0;
+          function statusChanged() { if (!disposed) try { onStatusChange?.(); } catch (_) { /* Diagnostics must not disrupt gameplay. */ } }
+          function stopTimer() {
+            if (timer !== null) { cancel(timer); timer = null; }
+          }
+          function scheduleWrite() {
+            if (disposed || state !== 'ready' || timer !== null || inFlight || preferenceRequests || !pending.length) return;
+            try { timer = schedule(() => { timer = null; void flush(); }, delay); }
+            catch (_) { state = 'failed'; }
+          }
+          function add(event) {
+            if (state !== 'ready') return;
+            const size = JSON.stringify(event).length * 2 + 128;
+            pending.push({ event, size, ticket: ++eventTicket }); pendingBytes += size;
+            while (pending.length && (pending.length + writingCount > MAX_EVENTS || pendingBytes + writingBytes > MAX_BYTES)) {
+              pendingBytes -= pending.shift().size; dropped++;
+            }
+            scheduleWrite();
+          }
+          const recorder = createDiagnostics({ now, onRecorded: add });
+          const enableRecorder = recorder.enable;
+          recorder.enable = () => { if (!disposed) enableRecorder(); };
+
+          function flushThrough(boundary = Infinity) {
+            if (inFlight) return inFlight;
+            if (state !== 'ready' || !pending.length || pending[0].ticket > boundary) return Promise.resolve(false);
+            stopTimer();
+            let count = 0;
+            while (count < pending.length && count < MAX_BATCH && pending[count].ticket <= boundary) count++;
+            const batch = pending.splice(0, count);
+            writingCount = batch.length;
+            writingBytes = batch.reduce((sum, item) => sum + item.size, 0);
+            pendingBytes -= writingBytes;
+            inFlight = Promise.resolve().then(() => adapter.append(account, {
+              generation: metadata.generation, preferenceRevision: metadata.preferenceRevision,
+              sessionId: id, events: batch.map(item => item.event)
+            })).then(result => {
+              if (result.status === 'stale') {
+                pending = []; pendingBytes = 0; state = 'stale'; recorder.disable(); recorder.clear();
+                queueReconciliation();
+                return false;
+              }
+              if (result.status !== 'appended') throw Error('Invalid append result');
+              metadata = { ...result.metadata };
+              return true;
+            }).catch(() => {
+              // Do not retry an uncertain transaction automatically: it may have committed.
+              state = 'failed';
+              return false;
+            }).finally(() => {
+              writingCount = writingBytes = 0; inFlight = null;
+              scheduleWrite();
+              statusChanged();
+            });
+            return inFlight;
+          }
+          function flush() { return disposed ? Promise.resolve(false) : exporting ? (inFlight || Promise.resolve(false)) : flushThrough(); }
+          function setEnabled(enabled) {
+            if (typeof enabled !== 'boolean') return Promise.reject(Error('Invalid recording preference'));
+            if (disposed) return Promise.resolve(false);
+            const sequence = ++preferenceSequence;
+            preferenceRequests++;
+            if (!enabled) { recorder.disable(); stopTimer(); }
+            const operation = preferenceChain.then(async () => {
+              if (disposed || state !== 'ready') return false;
+              if (!enabled) {
+                if (inFlight && !(await inFlight)) return false;
+                while (pending.length && state === 'ready') {
+                  if (!(await flush())) return false;
+                }
+              }
+              if (disposed || state !== 'ready') return false;
+              try {
+                const updated = await adapter.setEnabled(account, enabled);
+                metadata = { ...updated };
+                signal();
+                if (enabled && sequence === preferenceSequence && !clearing && !reconciling && !disposed) recorder.enable();
+                return true;
+              } catch (_) {
+                recorder.disable(); state = 'failed';
+                return false;
+              }
+            }).finally(() => { preferenceRequests--; resumeRecording(); scheduleWrite(); });
+            preferenceChain = operation;
+            return operation;
+          }
+          function clear() {
+            if (disposed) return Promise.resolve(false);
+            // Capture is paused from invocation through completion. Calls to record during
+            // this interval return false; no event can cross the generation boundary.
+            clearing++; preferenceRequests++;
+            recorder.disable(); stopTimer();
+            const operation = preferenceChain.then(async () => {
+              if (disposed) return false;
+              pending = []; pendingBytes = 0;
+              if (state !== 'ready' && state !== 'failed') return false;
+              if (inFlight && !(await inFlight) && state !== 'failed') return false;
+              if (disposed) return false;
+              try {
+                const observedSignal = signalSequence;
+                metadata = { ...await adapter.clear(account) };
+                generationVerified = observedSignal === signalSequence;
+                if (id) state = 'ready';
+                recorder.clear(); dropped = 0;
+                signal();
+                resumeAfterClear = true;
+                return true;
+              } catch (_) {
+                state = 'failed';
+                return false;
+              }
+            }).finally(() => {
+              clearing--; preferenceRequests--;
+              resumeRecording();
+              scheduleWrite();
+            });
+            preferenceChain = operation;
+            return operation;
+          }
+          function resumeRecording() {
+            if (disposed || clearing || preferenceRequests || !resumeAfterClear) return;
+            if ((state === 'ready' || (state === 'failed' && generationVerified)) && metadata?.enabled) recorder.enable();
+            resumeAfterClear = false;
+          }
+          function exportJSON() {
+            if (disposed) return Promise.resolve(null);
+            preferenceRequests++; stopTimer();
+            const operation = preferenceChain.then(async () => {
+              if (disposed) return null;
+              exporting = true;
+              // The boundary is established when this serialized operation starts. Later
+              // local events stay queued until the authoritative load has completed.
+              const boundary = eventTicket;
+              const observedSignal = signalSequence;
+              const fallback = JSON.parse(recorder.exportJSON());
+              if (id) for (const event of fallback.events) event.sessionId = id;
+              function incomplete(reason) {
+                if (reason === 'stale' || !generationVerified || observedSignal !== signalSequence) {
+                  fallback.events = [];
+                  fallback.retention.chargedBytes = 0;
+                  fallback.retention.evicted = 0;
+                  fallback.retention.rejected = 0;
+                }
+                return JSON.stringify({ ...fallback, persistence: { complete: false, reason } });
+              }
+              if (state !== 'ready') return incomplete(state);
+              if (inFlight && !(await inFlight)) return incomplete(state);
+              while (pending.length && pending[0].ticket <= boundary) {
+                if (!(await flushThrough(boundary))) return incomplete(state);
+              }
+              try {
+                const loaded = await adapter.load(account);
+                if (observedSignal !== signalSequence) return incomplete('stale');
+                if (loaded.metadata.generation !== metadata.generation ||
+                    loaded.metadata.preferenceRevision !== metadata.preferenceRevision ||
+                    loaded.metadata.enabled !== metadata.enabled) {
+                  state = 'stale'; pending = []; pendingBytes = 0;
+                  recorder.disable(); recorder.clear(); queueReconciliation();
+                  return incomplete('stale');
+                }
+                if (loaded.corrupt) return incomplete('corrupt');
+                metadata = { ...loaded.metadata };
+                return JSON.stringify({ schemaVersion: 1, retention: { maxEvents: MAX_EVENTS, maxBytes: MAX_BYTES,
+                  chargedBytes: metadata.chargedBytes, evicted: metadata.evicted, rejected: metadata.rejected },
+                events: loaded.events, persistence: dropped ? { complete: false, reason: 'buffer-overflow', dropped } : { complete: true } });
+              } catch (_) {
+                state = 'failed';
+                return incomplete('failed');
+              }
+            }).then(result => disposed ? null : result)
+              .finally(() => { exporting = false; preferenceRequests--; resumeRecording(); scheduleWrite(); });
+            preferenceChain = operation;
+            return operation;
+          }
+          function signal() { try { if (!disposed) channel?.postMessage({ account }); } catch (_) { /* Optional transport. */ } }
+          function queueReconciliation() {
+            if (staleQueued || disposed) return;
+            staleQueued = true;
+            Promise.resolve().then(() => { staleQueued = false; if (!disposed) void reconcile(); });
+          }
+          function reconcile() {
+            if (disposed) return Promise.resolve(false);
+            preferenceRequests++; reconciling++; recorder.disable(); stopTimer();
+            const operation = preferenceChain.then(async () => {
+              if (disposed || (state !== 'ready' && state !== 'stale' && state !== 'failed')) return false;
+              if (inFlight) await inFlight;
+              if (disposed || (state !== 'ready' && state !== 'stale' && state !== 'failed')) return false;
+              try {
+                const observedSignal = signalSequence, failed = state === 'failed';
+                const loaded = await adapter.load(account), next = loaded.metadata;
+                if (disposed) return false;
+                if (observedSignal !== signalSequence) return false;
+                if (metadata && (next.generation < metadata.generation || next.preferenceRevision < metadata.preferenceRevision)) {
+                  if (state === 'ready' && generationVerified) resumeAfterClear = true;
+                  return false;
+                }
+                const generationChanged = metadata && next.generation > metadata.generation;
+                const preferenceChanged = metadata && next.preferenceRevision > metadata.preferenceRevision;
+                if (generationChanged || preferenceChanged || state === 'stale' || failed) {
+                  pending = []; pendingBytes = 0;
+                }
+                if (generationChanged) { recorder.clear(); dropped = 0; }
+                metadata = { ...next }; generationVerified = true;
+                if (!failed) state = 'ready';
+                resumeAfterClear = true;
+                return true;
+              } catch (_) { state = 'failed'; generationVerified = false; pending = []; pendingBytes = 0; return false; }
+            }).finally(() => {
+              preferenceRequests--; reconciling--; resumeRecording(); scheduleWrite();
+              if (!disposed) try { onReconciled?.(); } catch (_) { /* Diagnostics must not disrupt gameplay. */ }
+              statusChanged();
+            });
+            preferenceChain = operation;
+            return operation;
+          }
+          const onMessage = event => { if (!disposed && event?.data?.account === account) {
+            signalSequence++; generationVerified = false; statusChanged();
+            if (state !== 'initializing') void reconcile();
+          } };
+          const onAbort = () => { void dispose(); };
+          function dispose() {
+            if (disposal) return disposal;
+            disposed = true; stopTimer(); recorder.disable(); recorder.onChange(null); recorder.clear();
+            try { channel?.removeEventListener('message', onMessage); } catch (_) { /* Optional transport. */ }
+            abortSignal?.removeEventListener('abort', onAbort);
+            disposal = preferenceChain.then(async () => {
+              if (inFlight && !(await inFlight)) return false;
+              while (state === 'ready' && pending.length) if (!(await flushThrough())) return false;
+              return state === 'ready' || state === 'initializing';
+            });
+            return disposal;
+          }
+          if (abortSignal?.aborted) void dispose();
+          else abortSignal?.addEventListener('abort', onAbort, { once: true });
+          if (!disposed) {
+            try {
+              try { channel?.addEventListener('message', onMessage); } catch (_) { /* Optional transport. */ }
+              id = sessionId(crypto);
+              let loaded, observedSignal;
+              do {
+                observedSignal = signalSequence;
+                loaded = await adapter.load(account);
+              } while (!disposed && observedSignal !== signalSequence);
+              if (!disposed) {
+                metadata = { ...loaded.metadata }; generationVerified = true; state = 'ready';
+                if (metadata.enabled) recorder.enable();
+              }
+            } catch (_) {
+              if (!disposed) state = 'failed';
+            }
+          }
+          return { recorder, flush, setEnabled, clear, exportJSON, reconcile, dispose, status: () => ({ state, generationVerified, metadata: metadata && { ...metadata },
+            pending: pending.length, pendingBytes, writing: writingCount, writingBytes, dropped, ...(disposed ? { state: 'disposed', generationVerified: false, metadata: null, pending: 0, pendingBytes: 0, writing: 0, writingBytes: 0, dropped: 0 } : {}) }) };
+        }
+        module.exports = { createDiagnosticPersistence };
+      },
+      './training-settlement': (module, require) => {
+        'use strict';
+
+        const STATS = new Set(['strength', 'speed', 'defense', 'dexterity']);
+        const positive = value => Number.isSafeInteger(value) && value > 0;
+        const instant = value => typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= Number.MAX_SAFE_INTEGER;
+        const digits = value => typeof value === 'string' && /^(?:0|[1-9]\d{0,19})$/.test(value);
+        const gain = value => typeof value === 'string' && /^(?:0|[1-9]\d{0,19})(?:\.\d{1,20})?$/.test(value);
+        const marker = value => typeof value === 'string' && value.length > 0 && value.length <= 64;
+
+        // One caller-owned action at a time; all times use the same monotonic clock.
+        // External evidence must already be attributed and validated by its producer.
+        function createTrainingSettlement({ timeoutMs = 30000 } = {}) {
+          if (!positive(timeoutMs)) throw Error('Invalid settlement timeout');
+          let action = null, lastId = 0;
+          const snapshot = () => action ? { ...action } : { status: 'idle' };
+          function matches(e) {
+            return action && e && e.actionId === action.actionId && e.account === action.account;
+          }
+          function active() {
+            return action && action.status !== 'settled' && action.status !== 'unresolved';
+          }
+          function unresolved(reason) { action.status = 'unresolved'; action.reason = reason; }
+          function expired(at) {
+            if (at < (action.recheckAt ?? action.startedAt) + timeoutMs) return false;
+            unresolved(action.recheckAt === undefined ? 'timeout' : 'recheck-timeout'); return true;
+          }
+          function begin(input) {
+            if (action && action.status !== 'settled' && input && positive(input.actionId) &&
+                input.actionId > lastId && input.account === action.account) {
+              lastId = input.actionId;
+              if (active() || action.reason === 'timeout') unresolved('overlapping-action');
+              return false;
+            }
+            if (!input || !positive(input.actionId) || input.actionId <= lastId || !positive(input.account) ||
+                !positive(input.gym) || !STATS.has(input.stat) || !positive(input.count) ||
+                !positive(input.energyUsed) || !digits(input.beforeInteger) || !instant(input.startedAt) ||
+                !instant(input.startedAt + timeoutMs) ||
+                (input.baselineResultId != null && !marker(input.baselineResultId))) return false;
+            if (action && action.status !== 'settled') return false;
+            lastId = input.actionId;
+            action = { status: 'awaiting-execution', actionId: input.actionId, account: input.account,
+              gym: input.gym, stat: input.stat, count: input.count, energyUsed: input.energyUsed,
+              beforeInteger: input.beforeInteger, startedAt: input.startedAt,
+              baselineResultId: input.baselineResultId ?? null, reportedGain: null, finalInteger: null,
+              observedInteger: null, observedDelta: null, finalSource: null, reason: null };
+            return true;
+          }
+          function execution(e) {
+            if ((!active() && action?.reason !== 'timeout') || !matches(e) || e.fresh !== true ||
+                !instant(e.at) || e.at < action.startedAt || !marker(e.resultId) ||
+                e.resultId === action.baselineResultId || !gain(e.reportedGain)) return false;
+            if (action.executionAt !== undefined && e.at < action.executionAt) return false;
+            if (active()) expired(e.at);
+            if (e.stat !== action.stat || e.gym !== action.gym || e.count !== action.count || e.energyUsed !== action.energyUsed) {
+              unresolved('execution-conflict'); return false;
+            }
+            if (!active() || action.status === 'rechecking') {
+              if (action.reportedGain !== null && (e.resultId !== action.resultId || e.reportedGain !== action.reportedGain)) {
+                unresolved('execution-conflict');
+              }
+              return false;
+            }
+            if (action.status !== 'awaiting-execution') {
+              if (action.reportedGain === null) {
+                action.reportedGain = e.reportedGain; action.resultId = e.resultId;
+                return true;
+              }
+              if (e.resultId !== action.resultId || e.reportedGain !== action.reportedGain) unresolved('execution-conflict');
+              return false;
+            }
+            action.reportedGain = e.reportedGain;
+            action.resultId = e.resultId;
+            action.executionAt = e.at;
+            action.status = 'execution-observed';
+            return true;
+          }
+          function finalEvidence(e) {
+            if ((!active() && action?.reason !== 'timeout') || !matches(e) || e.fresh !== true ||
+                !instant(e.at) || e.at < (action.executionAt ?? action.startedAt) ||
+                (action.recheckAt !== undefined && e.at < action.recheckAt) ||
+                (action.finalAt !== undefined && e.at < action.finalAt) || !marker(e.evidenceId) ||
+                !['validated-log', 'verified-native'].includes(e.source) || !digits(e.finalInteger)) return false;
+            if (active()) expired(e.at);
+            if (e.stat !== action.stat || e.gym !== action.gym || e.count !== action.count ||
+                e.energyUsed !== action.energyUsed || e.beforeInteger !== action.beforeInteger ||
+                BigInt(e.finalInteger) < BigInt(action.beforeInteger) ||
+                (action.establishedFinalInteger !== undefined && e.finalInteger !== action.establishedFinalInteger)) {
+              unresolved('final-conflict'); return false;
+            }
+            if (!active()) return false;
+            if (action.finalInteger !== null) return true;
+            if (action.executionAt === undefined) action.executionAt = e.at;
+            action.establishedFinalInteger = e.finalInteger;
+            action.finalInteger = e.finalInteger; action.finalSource = e.source; action.finalAt = e.at;
+            action.finalEvidenceId = e.evidenceId;
+            action.status = 'settlement-pending';
+            return true;
+          }
+          function observe(e) {
+            if (!active() || action.status === 'awaiting-execution' || action.status === 'rechecking' || !matches(e) || e.stat !== action.stat ||
+                !instant(e.at) || e.at < action.executionAt || !digits(e.integer) ||
+                (action.lastObservationAt !== undefined && e.at < action.lastObservationAt)) return false;
+            if (expired(e.at)) return false;
+            action.lastObservationAt = e.at;
+            action.observedInteger = e.integer;
+            action.status = 'settlement-pending';
+            if (action.finalInteger !== null && e.at > action.finalAt && e.integer === action.finalInteger) {
+              action.observedDelta = (BigInt(e.integer) - BigInt(action.beforeInteger)).toString();
+              action.status = 'settled';
+            }
+            return true;
+          }
+          function checkTimeout(at) {
+            if (!active() || !instant(at) || at < action.startedAt) return false;
+            return expired(at);
+          }
+          function accountChanged(account) {
+            if (!action || account === action.account) return false;
+            if (action.status === 'settled') { action = null; return true; }
+            if (!active() && action.reason !== 'timeout') return false;
+            unresolved('account-changed'); return true;
+          }
+          // One explicit bounded recheck requires fresh authoritative evidence and a later observation.
+          function recheck(e) {
+            if (!action || action.status !== 'unresolved' || action.reason !== 'timeout' ||
+                !matches(e) || !instant(e.at) || e.at < action.startedAt + timeoutMs ||
+                !instant(e.at + timeoutMs)) return false;
+            action.recheckAt = e.at; action.status = 'rechecking'; action.reason = null;
+            action.finalInteger = null; action.finalSource = null; delete action.finalAt;
+            delete action.finalEvidenceId; action.observedInteger = null; action.observedDelta = null;
+            action.lastObservationAt = e.at;
+            return true;
+          }
+          // An acknowledgement releases the record without certifying a final stat.
+          function recover(e) {
+            if (!action || action.status !== 'unresolved' || !matches(e) || e.acknowledged !== true) return null;
+            const result = snapshot(); action = null; return result;
+          }
+          return { begin, execution, finalEvidence, observe, checkTimeout, accountChanged, recheck, recover, status: snapshot };
+        }
+        module.exports = { createTrainingSettlement };
+      },
+      './native-training-result': (module, require) => {
+        'use strict';
+
+        const STATS = new Set(['strength', 'speed', 'defense', 'dexterity']);
+        const hasPrefix = (node, prefix) => node?.nodeType === 1 &&
+          [...node.classList].some(token => token.startsWith(prefix));
+        // Compare decimal values exactly, without changing the reported precision.
+        const comparableGain = gain => {
+          const [whole, fraction = ''] = gain.split('.');
+          return whole + '.' + fraction.replace(/0+$/, '');
+        };
+        const sameResult = (left, right) => left?.status === 'present' && right?.status === 'present' &&
+          left.stat === right.stat && comparableGain(left.reportedGain) === comparableGain(right.reportedGain);
+
+        // Match the observed hierarchy, not just a generic alert or a generated suffix.
+        function nativeResult(root) {
+          if (!root?.querySelectorAll || root.isConnected === false) return { status: 'unavailable' };
+          const found = [...root.querySelectorAll('p[role="alert"]')].filter(node => {
+            const container = node.parentElement, wrapper = container?.parentElement;
+            const message = wrapper?.parentElement, content = message?.parentElement;
+            return hasPrefix(node, 'gained___') && container?.tagName === 'DIV' &&
+              wrapper?.tagName === 'DIV' && hasPrefix(wrapper, 'messageWrapper___') &&
+              message?.tagName === 'DIV' && hasPrefix(message, 'message___') &&
+              hasPrefix(message, 'success___') && hasPrefix(message, 'default___') &&
+              content?.tagName === 'DIV' && hasPrefix(content, 'gymContent___') && root.contains(content);
+          });
+          if (found.length > 1) return { status: 'ambiguous' };
+          if (!found.length) return { status: 'absent' };
+          const element = found[0];
+          const text = (element.textContent || '').trim();
+          const match = /^You gained ((?:0|[1-9]\d{0,19}|[1-9]\d{0,2}(?:,\d{3}){1,6})(?:\.\d{1,20})?) (strength|speed|defense|dexterity)$/i.exec(text);
+          if (!match) return { status: 'invalid', element, text: text.slice(0, 120) };
+          const gain = match[1].replace(/,/g, '');
+          if (gain.split('.')[0].length > 20) return { status: 'invalid', element, text: text.slice(0, 120) };
+          return { status: 'present', element, text, stat: match[2].toLowerCase(), reportedGain: gain };
+        }
+
+        // The caller drains its observer before capture, then passes only subsequent
+        // mutation records. This component does not install an observer or infer action attribution.
+        function captureNativeResult(root, expectedStat) {
+          const baseline = nativeResult(root);
+          const seen = new WeakSet();
+          let delivered = null, contradiction = null, ambiguous = false;
+          return {
+            evaluate(records) {
+              if (!STATS.has(expectedStat) || !Array.isArray(records)) return { status: 'invalid' };
+              if (contradiction) return { ...contradiction };
+              const current = nativeResult(root);
+              if (ambiguous || baseline.status === 'ambiguous' || baseline.status === 'unavailable' || current.status === 'ambiguous' || current.status === 'unavailable') {
+                ambiguous = true;
+                return { status: 'ambiguous' };
+              }
+              let changed = false;
+              for (const record of records) {
+                if (!record || typeof record !== 'object' || seen.has(record)) continue;
+                seen.add(record);
+                if (!current.element) continue;
+                if (record.type === 'characterData' && current.element.contains(record.target)) changed = true;
+                if (record.type === 'childList' && (current.element.contains(record.target) ||
+                    [...(record.addedNodes || [])].some(node => node === current.element || node.contains?.(current.element)))) changed = true;
+              }
+              if (!changed) return { status: 'stale' };
+              if (current.status !== 'present') return { status: 'invalid' };
+              if (delivered) {
+                if (sameResult(delivered, current)) return { status: 'stale' };
+                contradiction = { status: 'contradictory', stat: current.stat, reportedGain: current.reportedGain };
+                return { ...contradiction };
+              }
+              if (current.stat !== expectedStat || sameResult(baseline, current)) {
+                ambiguous = true;
+                return { status: 'ambiguous' };
+              }
+              delivered = current;
+              return { status: 'fresh', stat: current.stat, reportedGain: current.reportedGain };
+            }
+          };
+        }
+
+        module.exports = { nativeResult, captureNativeResult };
       },
       './nice-targets': (module, require) => {
         ﻿'use strict';
@@ -2684,6 +3346,28 @@
           const matches = [...sidebar].filter(id => header.has(id));
           return matches.length === 1 ? matches[0] : null;
         }
+        function nativeGymIds(button) {
+          const ids = new Set();
+          for (const icon of button.querySelectorAll('[class*="gym-"]')) for (const token of (icon.className?.toString() || '').split(/\s+/)) {
+            const match = token.match(/^gym-(\d+)(?:___[\w-]+)?$/);
+            if (match) ids.add(Number(match[1]));
+          }
+          return ids;
+        }
+        function resolveNativeGym(root, catalogue, text, fallback = null) {
+          const name = text.match(/\bWelcome to\s+([^!\n]{2,60})!/i)?.[1]?.trim().toLowerCase();
+          const named = catalogue.get(name) || fallback;
+          const buttons = [...(root?.querySelectorAll?.('button[class*="gymButton___"]') ?? [])];
+          const active = buttons.filter(button => [...button.classList].some(token => /^active___[\w-]+$/.test(token)));
+          if (!active.length) return buttons.length ? null : named || null;
+          if (active.length !== 1) return null;
+          const modifiers = [...active[0].classList].filter(token => /^[a-zA-Z][\w-]*___[\w-]+$/.test(token) &&
+            !/^(?:gymButton___|tt-|tga-)/i.test(token));
+          const ids = nativeGymIds(active[0]);
+          if (modifiers.length !== 1 || ids.size !== 1) return null;
+          const id = [...ids][0], gym = [...catalogue.values()].find(item => item.id === id);
+          return gym && (!named || named.id === id) ? gym : null;
+        }
         function readNativeGym({ document, location, catalogue, disabledByAdvisor, account, warStacking }) {
           if (document.visibilityState !== 'visible' || !document.hasFocus() ||
               !(location.pathname === '/gym.php' ||
@@ -2692,8 +3376,7 @@
           const root = document.querySelector('#gymroot');
           if (!root || !accountId(account) || warStacking) return null;
           const text = root.innerText || '';
-          const name = text.match(/\bWelcome to\s+([^!\n]{2,60})!/i)?.[1]?.trim().toLowerCase();
-          const entry = catalogue.get(name);
+          const entry = resolveNativeGym(root, catalogue, text);
           if (!entry || !integer(entry.energy) || !entry.energy) return null;
           const energyMatch = text.match(/\byou have\s+([\d,]+)\s*\/\s*([\d,]+)\s+energy(?:\s+available)?\b/i);
           const energyText = energyMatch?.[1];
@@ -2725,11 +3408,7 @@
           const gyms = new Map([[entry.id, { ...entry, available: true }]]);
           const observed = new Map();
           for (const button of root.querySelectorAll?.('button[class*="gymButton___"]') ?? []) {
-            const ids = new Set();
-            for (const icon of button.querySelectorAll('[class*="gym-"]')) for (const token of (icon.className?.toString() || '').split(/\s+/)) {
-              const match = token.match(/^gym-(\d+)(?:___[\w-]+)?$/);
-              if (match) ids.add(Number(match[1]));
-            }
+            const ids = nativeGymIds(button);
             if (ids.size !== 1) continue;
             const id = [...ids][0];
             const modifiers = [...button.classList].filter(c => /^[a-zA-Z][\w-]*___[\w-]+$/.test(c) &&
@@ -3056,7 +3735,7 @@
             suspend, resume, invalidate: reset, observe, beginDiagnostics, trainingStarted, recordTraining, acknowledgeTraining, calculate, evidenceFresh, evidenceExpiresAt, get correlationId() { return correlation; }, get hasTrainingIntent() { return !!intent; }, get enabled() { return enabled; } };
         }
 
-        module.exports = { createNiceSession, readNativeGym, nativeDigits, validateGymLog, validatePermissions, readSelfAccount, KEY_URL, permitsTraining };
+        module.exports = { createNiceSession, readNativeGym, resolveNativeGym, nativeGymIds, nativeDigits, validateGymLog, validatePermissions, readSelfAccount, KEY_URL, permitsTraining };
       }
     };
     const cache = Object.create(null);
@@ -3068,7 +3747,7 @@
       factories[name](module, load);
       return module.exports;
     }
-    return { ...load('./nice-session'), ...load('./diagnostics') };
+    return { ...load('./nice-session'), ...load('./diagnostics'), ...load('./diagnostic-store'), ...load('./diagnostic-persistence'), ...load('./training-settlement'), ...load('./native-training-result') };
   }
   // END GENERATED NICE ENGINE
 
@@ -3125,7 +3804,9 @@
     name.toLowerCase(), { id: i + 1, name, energy, dots: { strength, speed, defense, dexterity } }
   ]));
   const GYM_BY_ID = new Map(Array.from(GYM_BY_NAME.values()).map(gym => [gym.id, gym]));
+  const gymIdentityRuntime = createNiceRuntime();
   GYM_BY_NAME.set('the elites', GYM_BY_NAME.get('elites'));
+  GYM_BY_NAME.set("woody's workout club", GYM_BY_NAME.get("woody's workout"));
   GYM_BY_NAME.set("balboa's gym", GYM_BY_NAME.get('balboas gym'));
   GYM_BY_NAME.set('crims gym', GYM_BY_NAME.get('jail gym'));
  
@@ -3263,13 +3944,7 @@
     const readings = new Map();
     const root = document.querySelector('#gymroot');
     if (root) for (const button of root.querySelectorAll('button[class*="gymButton___"]')) {
-      const ids = new Set();
-      for (const icon of button.querySelectorAll('[class*="gym-"]')) {
-        for (const token of (icon.className?.toString() || '').split(/\s+/)) {
-          const match = token.match(/^gym-(\d+)(?:___[\w-]+)?$/);
-          if (match && GYM_BY_ID.has(Number(match[1]))) ids.add(Number(match[1]));
-        }
-      }
+      const ids = new Set([...gymIdentityRuntime.nativeGymIds(button)].filter(id => GYM_BY_ID.has(id)));
       if (ids.size !== 1) {
         for (const id of ids) readings.set(id, { state: 'unknown', price: null });
         continue;
@@ -3540,22 +4215,137 @@
     return selectGymKey(apiKey, PDA_KEY);
   }
  
-  const diagnostics = createNiceRuntime().createDiagnostics();
-  let normalCorrelation;
-  const enableDiagnostics = diagnostics.enable.bind(diagnostics);
-  diagnostics.enable = () => {
-    const wasEnabled = diagnostics.isEnabled();
-    enableDiagnostics();
-    if (!wasEnabled) {
+  // The Nice session retains this delegate while account-bound recorders change.
+  const diagnosticRuntime = createNiceRuntime();
+  let diagnosticAccount = null, diagnosticEpoch = 0, diagnosticAbort, diagnosticBridge, diagnosticStore, diagnosticChannel, diagnosticInitializing = false;
+  let diagnosticLastEnabled = false, diagnosticLastGeneration;
+  let diagnosticRecorder = diagnosticRuntime.createDiagnostics(), diagnosticChange, diagnosticBusy = false, diagnosticError = '', diagnosticPersistenceUnavailable = false;
+  function diagnosticChanged() { try { diagnosticChange?.(); } catch (_) {} }
+  function captureDiagnosticContext() {
       diagnostics.record('environment', { version: installedVersion() || '0.8.1', platform: 'web', mode: niceEnabled ? 'nice' : 'normal' });
       diagnostics.record('settings', { mode: niceEnabled ? 'nice' : 'normal', manualOverride: allowAnyTraining, warStacking, targets: target });
       const page = readCurrentPage();
       diagnostics.record('state', { stats: page.stats, happiness: page.happy, happinessEstimated: page.happyEstimated, energy: page.energy, gym: page.gym });
       niceSession?.beginDiagnostics?.(niceAuthorization?.result ?? niceResult);
-    }
+  }
+  function refreshDiagnosticAccount() {
+    const account = diagnosticRuntime.readSelfAccount(document);
+    if (account === diagnosticAccount) return;
+    const epoch = ++diagnosticEpoch, oldBridge = diagnosticBridge, oldStore = diagnosticStore, oldChannel = diagnosticChannel;
+    diagnosticAbort?.abort(); diagnosticBridge = diagnosticStore = diagnosticChannel = null;
+    try { oldChannel?.close(); } catch (_) {}
+    diagnosticRecorder.disable(); diagnosticRecorder.onChange(null); diagnosticRecorder.clear();
+    if (oldBridge) void oldBridge.dispose().finally(() => oldStore?.close());
+    else oldStore?.close();
+    diagnosticAccount = account; diagnosticRecorder = diagnosticRuntime.createDiagnostics();
+    diagnosticBusy = false; diagnosticError = ''; diagnosticPersistenceUnavailable = false; diagnosticLastEnabled = false; diagnosticLastGeneration = undefined;
+    diagnosticInitializing = !!account;
+    diagnosticRecorder.onChange(diagnosticChanged); diagnosticChanged();
+    if (!account) return;
+    if (typeof indexedDB === 'undefined' || !indexedDB?.open) { diagnosticInitializing = false; return; }
+    const controller = diagnosticAbort = new AbortController();
+    void (async () => {
+      let store, bridge, channel;
+      try {
+        store = await diagnosticRuntime.openDiagnosticStore();
+        if (controller.signal.aborted || epoch !== diagnosticEpoch) { store.close(); return; }
+        try { if (typeof BroadcastChannel === 'function') channel = new BroadcastChannel(`likidy-gym-diagnostics-${account}`); } catch (_) {}
+        diagnosticChannel = channel;
+        bridge = await diagnosticRuntime.createDiagnosticPersistence({ adapter: store, account, channel, abortSignal: controller.signal,
+          onStatusChange() {
+            if (!bridge || controller.signal.aborted || epoch !== diagnosticEpoch || diagnosticBridge !== bridge) return;
+            if (diagnosticRuntime.readSelfAccount(document) !== account) { refreshDiagnosticAccount(); return; }
+            diagnosticChanged();
+          },
+          onReconciled() {
+            if (controller.signal.aborted || epoch !== diagnosticEpoch || diagnosticBridge !== bridge) return;
+            if (diagnosticRuntime.readSelfAccount(document) !== account) { refreshDiagnosticAccount(); return; }
+            const enabled = bridge.recorder.isEnabled(), generation = bridge.status().metadata?.generation;
+            const capture = enabled && (!diagnosticLastEnabled || generation !== diagnosticLastGeneration);
+            diagnosticLastEnabled = enabled; diagnosticLastGeneration = generation;
+            if (capture) captureDiagnosticContext();
+          } });
+        if (controller.signal.aborted || epoch !== diagnosticEpoch || diagnosticRuntime.readSelfAccount(document) !== account) {
+          await bridge.dispose(); channel?.close(); store.close(); return;
+        }
+        diagnosticStore = store; diagnosticBridge = bridge; diagnosticRecorder = bridge.recorder; diagnosticInitializing = false;
+        diagnosticLastEnabled = diagnosticRecorder.isEnabled(); diagnosticLastGeneration = bridge.status().metadata?.generation;
+        diagnosticRecorder.onChange(diagnosticChanged); diagnosticChanged();
+        if (diagnosticRecorder.isEnabled()) captureDiagnosticContext();
+      } catch (_) {
+        try { channel?.close(); } catch (_) {}
+        store?.close();
+        // The account-local recorder remains available for explicitly enabled in-memory diagnostics.
+        if (epoch === diagnosticEpoch && !controller.signal.aborted) { diagnosticInitializing = false; diagnosticPersistenceUnavailable = true; diagnosticChanged(); }
+      }
+    })();
+  }
+  const diagnostics = {
+    isEnabled() { refreshDiagnosticAccount(); return !!diagnosticAccount && diagnosticRecorder.isEnabled(); },
+    record(...args) { refreshDiagnosticAccount(); return !!diagnosticAccount && diagnosticRecorder.record(...args); },
+    nextCorrelationId() { refreshDiagnosticAccount(); return diagnosticAccount ? diagnosticRecorder.nextCorrelationId() : undefined; },
+    enable() {
+      refreshDiagnosticAccount();
+      if (!diagnosticAccount || diagnosticInitializing) return;
+      // Settings persistence is not connected yet. A locally enabled recorder
+      // must not submit batches against a stored disabled preference.
+      if (diagnosticBridge && diagnosticRecorder === diagnosticBridge.recorder &&
+          diagnosticBridge.status().metadata?.enabled === false) {
+        diagnosticRecorder.onChange(null);
+        diagnosticRecorder = diagnosticRuntime.createDiagnostics();
+        diagnosticRecorder.onChange(diagnosticChanged);
+      }
+      const wasEnabled = diagnosticRecorder.isEnabled();
+      diagnosticRecorder.enable();
+      if (!wasEnabled) captureDiagnosticContext();
+    },
+    disable() { refreshDiagnosticAccount(); diagnosticRecorder.disable(); },
+    clear() { refreshDiagnosticAccount(); diagnosticRecorder.clear(); },
+    status() { refreshDiagnosticAccount(); return diagnosticRecorder.status(); },
+    exportJSON() { refreshDiagnosticAccount(); return diagnosticRecorder.exportJSON(); },
+    onChange(callback) { diagnosticChange = callback; }
   };
+  async function diagnosticControl(action, value) {
+    refreshDiagnosticAccount();
+    if (!diagnosticAccount || diagnosticInitializing || diagnosticBusy) return null;
+    const epoch = diagnosticEpoch, bridge = diagnosticBridge, recorder = diagnosticRecorder;
+    const persistent = bridge?.status().state === 'ready';
+    diagnosticBusy = true; diagnosticError = ''; diagnosticChanged();
+    try {
+      let result;
+      if (action === 'enable') {
+        const wasEnabled = recorder.isEnabled();
+        if (persistent) result = await bridge.setEnabled(value);
+        else { value ? recorder.enable() : recorder.disable(); result = true; }
+        refreshDiagnosticAccount();
+        if (epoch !== diagnosticEpoch) return null;
+        if (result && value && !wasEnabled && recorder.isEnabled()) captureDiagnosticContext();
+        diagnosticLastEnabled = recorder.isEnabled(); diagnosticLastGeneration = bridge?.status().metadata?.generation;
+      } else if (action === 'clear') {
+        if (bridge) result = await bridge.clear();
+        else if (diagnosticPersistenceUnavailable) result = false;
+        else { recorder.clear(); result = true; }
+        if (epoch === diagnosticEpoch) diagnosticLastGeneration = bridge?.status().metadata?.generation;
+      } else {
+        result = bridge ? await bridge.exportJSON() : recorder.exportJSON();
+      }
+      refreshDiagnosticAccount();
+      if (epoch !== diagnosticEpoch) return null;
+      if (result === false || result == null) diagnosticError = 'Diagnostics operation failed.';
+      return result;
+    } catch (_) {
+      refreshDiagnosticAccount();
+      if (epoch === diagnosticEpoch) diagnosticError = 'Diagnostics operation failed.';
+      return null;
+    } finally {
+      if (epoch === diagnosticEpoch) { diagnosticBusy = false; diagnosticChanged(); }
+    }
+  }
+  let normalCorrelation;
   async function requestGymApi(url, key, signal, correlation) {
     const tracing = diagnostics.isEnabled();
+    const traceEpoch = diagnosticEpoch;
+    const traceStillCurrent = () => { refreshDiagnosticAccount(); return traceEpoch === diagnosticEpoch; };
     const selection = tracing ? /\/v2\/key\/info(?:\?|$)/.test(url) ? 'key' : /\/v2\/user\/(basic|gym|perks|log)(?:\?|$)/.exec(url)?.[1] : undefined;
     const started = tracing ? performance.now() : 0;
     const controller = new AbortController();
@@ -3573,10 +4363,10 @@
         timer = setTimeout(() => { finish(Error('Request timed out')); controller.abort(); }, 12000);
         requestGymApiTransport(url, key, controller.signal, !!signal).then(value => finish(null, value), finish);
       });
-      if (tracing) diagnostics.record('api', { selection, status: 'success', durationMs: performance.now() - started, cache: 'none' }, correlation);
+      if (tracing && traceStillCurrent()) diagnostics.record('api', { selection, status: 'success', durationMs: performance.now() - started, cache: 'none' }, correlation);
       return payload;
     } catch (error) {
-      if (tracing) diagnostics.record('api', { selection, status: 'failure', durationMs: performance.now() - started,
+      if (tracing && traceStillCurrent()) diagnostics.record('api', { selection, status: 'failure', durationMs: performance.now() - started,
         error: error?.message === 'Request timed out' ? 'timeout' : signal?.aborted ? 'abort' : Number.isSafeInteger(error?.apiCode) ? 'api' : /^HTTP \d+$/.test(error?.message || '') ? 'http' : 'unknown', apiCode: error?.apiCode }, correlation);
       throw error;
     }
@@ -3753,7 +4543,7 @@
     const fallbackEnergy = text.match(/\bEnergy\s*:\s*([\d,]+)\s*\/\s*([\d,]+)/i);
     const gymText = text.match(/\bWelcome to\s+([^!\n]{2,60})!/i);
     const gymName = gymText?.[1]?.trim().toLowerCase() || '';
-    const gym = GYM_BY_NAME.get(gymName) || null;
+    const gym = gymIdentityRuntime.resolveNativeGym(document.querySelector('#gymroot'), GYM_BY_NAME, text);
     return { stats, energy: parseNumber((energyText || fallbackEnergy)?.[1]),
       happy: happy ?? 5025, happyEstimated: happy === null, gym, gymName };
   }
@@ -3792,18 +4582,19 @@
       <label class="tga-override"><input type="checkbox" class="tga-allow-any" ${allowAnyTraining ? 'checked' : ''}>
         Unlock all stats / gyms</label>
       <small class="tga-override-note">Allows manual training in any owned gym.</small>
-      <label class="tga-override"><input type="checkbox" class="tga-nice-enabled" ${niceEnabled ? 'checked' : ''}> Nice mode</label>
+      <label class="tga-override"><input type="checkbox" class="tga-nice-enabled" ${niceEnabled ? 'checked' : ''}> Nice merit mode</label>
+      <small class="tga-override-note">Plans training to achieve the Nice merit.</small>
       <small class="tga-override-note tga-nice-key-hint" hidden>Create a key with the required permissions using the link below.</small>
       <label class="tga-override"><input type="checkbox" class="tga-war-stacking" ${warStacking ? 'checked' : ''}>
         War stacking mode</label>
+      <small class="tga-override-note">Prevents training to preserve energy for war.</small>
       <div class="tga-key-row"><label>Torn API key<br><input type="password" class="tga-api-key" autocomplete="off" placeholder="16-character key" value=""></label>
       <a class="tga-key-link" href="${createNiceRuntime().KEY_URL}" target="_blank" rel="noopener noreferrer">Create a restricted Gym Advisor key</a>
       <button type="button" class="tga-key-clear">Clear key</button><small class="tga-key-status" role="status"></small></div>
       <div class="tga-actions"><button type="button" class="tga-save">Save</button><span role="status" class="tga-error"></span></div>
       <section class="tga-diagnostics" aria-label="Diagnostics"><strong>Diagnostics</strong>
         <label class="tga-override"><input type="checkbox" class="tga-diag-enabled" ${diagnostics.isEnabled() ? 'checked' : ''}> Enable diagnostic recording</label>
-        <small class="tga-override-note">Records troubleshooting information locally. Nothing is uploaded automatically.</small>
-        <small class="tga-override-note">Exports may contain private battle stats and gameplay information.</small>
+        <small class="tga-override-note">Local recording only. Exports may contain private stats.</small>
         <div class="tga-diag-count" role="status"></div>
         <div class="tga-actions"><button type="button" class="tga-diag-clear">Clear history</button><button type="button" class="tga-diag-export">Export diagnostics</button></div>
         <div class="tga-diag-copy" hidden><small class="tga-override-note">If the download did not start, select and copy this JSON.</small><textarea class="tga-diag-json" aria-label="Diagnostic JSON" readonly></textarea></div>
@@ -3816,24 +4607,57 @@
     const diagExport = form.querySelector('.tga-diag-export');
     const diagCopy = form.querySelector('.tga-diag-copy');
     const diagJson = form.querySelector('.tga-diag-json');
+    let settingsEpoch = diagnosticEpoch, displayedGeneration, displayedPersistent = false;
+    const invalidateExport = () => { diagJson.value = ''; diagCopy.hidden = true; displayedPersistent = false; };
+    const checkExportValidity = () => {
+      if (!displayedPersistent) return;
+      const current = diagnosticBridge?.status();
+      if (!current || !current.generationVerified || current.state !== 'ready' || current.metadata?.generation !== displayedGeneration)
+        invalidateExport();
+    };
     const syncDiagnostics = () => {
+      refreshDiagnosticAccount();
+      if (settingsEpoch !== diagnosticEpoch) { settingsEpoch = diagnosticEpoch; invalidateExport(); }
+      checkExportValidity();
       const status = diagnostics.status();
+      const bridgeStatus = diagnosticBridge?.status();
+      const persistent = bridgeStatus?.state === 'ready';
+      const saved = persistent ? bridgeStatus.metadata?.count || 0 : status.count;
+      const pending = persistent ? bridgeStatus.pending + bridgeStatus.writing : 0;
+      const evicted = persistent ? bridgeStatus.metadata?.evicted || 0 : status.evicted;
+      const rejected = persistent ? bridgeStatus.metadata?.rejected || 0 : status.rejected;
       diagCheck.checked = diagnostics.isEnabled();
-      diagCount.textContent = status.count ? `${status.count} recorded event${status.count === 1 ? '' : 's'}${status.evicted ? `; ${status.evicted} older discarded` : ''}${status.rejected ? `; ${status.rejected} not recorded` : ''}.` : 'No events recorded.';
-      diagClear.disabled = diagExport.disabled = !status.count && !status.evicted && !status.rejected;
+      diagCheck.disabled = diagnosticBusy || diagnosticInitializing || !diagnosticAccount;
+      diagCount.textContent = diagnosticInitializing ? 'Loading diagnostics…' : !diagnosticAccount ? 'Account not verified.' :
+        `${saved} recorded event${saved === 1 ? '' : 's'}${pending ? `; ${pending} pending` : ''}${evicted ? `; ${evicted} older discarded` : ''}${rejected ? `; ${rejected} not recorded` : ''}.${persistent ? '' : bridgeStatus || diagnosticPersistenceUnavailable ? ' Session only; saved history unavailable.' : ' Session only.'}${diagnosticError ? ` ${diagnosticError}` : ''}`;
+      const unavailable = diagnosticBusy || diagnosticInitializing || !diagnosticAccount;
+      const empty = !saved && !pending && !evicted && !rejected;
+      diagExport.disabled = unavailable || empty;
+      diagClear.disabled = unavailable || (empty && !diagnosticPersistenceUnavailable && (!bridgeStatus || bridgeStatus.state === 'ready'));
     };
     const diagSettings = panel.querySelector('.tga-settings');
-    diagnostics.onChange(() => { if (panel.isConnected !== false && diagSettings?.open) syncDiagnostics(); });
+    diagnostics.onChange(() => {
+      checkExportValidity();
+      if (settingsEpoch !== diagnosticEpoch || (panel.isConnected !== false && diagSettings?.open)) syncDiagnostics();
+    });
     if (diagSettings) diagSettings.ontoggle = syncDiagnostics;
-    diagCheck.addEventListener('change', () => {
-      if (diagCheck.checked) diagnostics.enable(); else diagnostics.disable();
+    diagCheck.addEventListener('change', async () => {
+      await diagnosticControl('enable', diagCheck.checked);
       syncDiagnostics();
     });
-    diagClear.addEventListener('click', () => {
-      diagnostics.clear(); diagJson.value = ''; diagCopy.hidden = true; syncDiagnostics();
+    diagClear.addEventListener('click', async () => {
+      if (await diagnosticControl('clear')) invalidateExport();
+      syncDiagnostics();
     });
-    diagExport.addEventListener('click', () => {
-      const json = diagnostics.exportJSON();
+    diagExport.addEventListener('click', async () => {
+      const epoch = diagnosticEpoch;
+      const json = await diagnosticControl('export');
+      refreshDiagnosticAccount();
+      if (!json || epoch !== diagnosticEpoch || panel.isConnected === false) { syncDiagnostics(); return; }
+      try { if (JSON.parse(json).persistence?.complete === false) diagnosticError = 'Export may be incomplete.'; } catch (_) {}
+      syncDiagnostics();
+      displayedPersistent = !!diagnosticBridge;
+      displayedGeneration = diagnosticBridge?.status().metadata?.generation;
       diagJson.value = json; diagCopy.hidden = false;
       let objectUrl;
       try {
@@ -3924,8 +4748,11 @@
       target = candidate;
       if (diagnostics.isEnabled()) diagnostics.record('settings', { targets: target });
       // Changing the ratio starts a new recommendation batch.
+      reportNormalUnresolved(normalIntent, 'snapshot');
       completedThisBatch.clear();
       pendingTraining.clear();
+      if (normalIntent && !normalIntent.executed) normalUncertainStats.add(normalIntent.key);
+      normalIntent = null;
       autoAttempts.clear();
       manualEdits.clear();
       batchEnergyLow = lastObservedEnergy;
@@ -3954,6 +4781,24 @@
   const manualEdits = new Map();
   const completedThisBatch = new Set();
   const pendingTraining = new Map();
+  const normalTrainingRuntime = createNiceRuntime();
+  let normalIntent = null, normalActionId = 0, gymObserver = null, normalAccount = normalTrainingRuntime.readSelfAccount(document);
+  const normalUncertainStats = new Set();
+  function reportNormalUnresolved(intent, reason) {
+    if (intent && diagnostics.isEnabled()) diagnostics.record('training', {
+      stage: intent.executed || intent.heuristicCompleted ? 'settlement' : 'outcome', status: 'unresolved', reason,
+      action: { stat: intent.key }, reportedGain: intent.executed ? intent.result?.reportedGain : undefined }, intent.correlation);
+  }
+  function syncNormalAccount() {
+    const account = normalTrainingRuntime.readSelfAccount(document);
+    if (account !== normalAccount) {
+      normalIntent?.settlement.accountChanged(account);
+      normalIntent = null; normalUncertainStats.clear(); completedThisBatch.clear(); pendingTraining.clear();
+      autoAttempts.clear(); manualEdits.clear(); lastObservedEnergy = batchEnergyLow = null;
+      savedNormalBatch = undefined; normalAccount = account; previousSignature = '';
+    }
+    return account;
+  }
   let lastObservedEnergy = null;
   let batchEnergyLow = null;
   let updatingNative = false;
@@ -4010,9 +4855,12 @@
     }
     if (Number.isFinite(page.energy) &&
         page.energy - batchEnergyLow >= Math.max(20, 2 * (page.gym?.energy ?? 10))) {
+      reportNormalUnresolved(normalIntent, 'snapshot');
       batchEnergyLow = page.energy;
       completedThisBatch.clear();
       pendingTraining.clear();
+      if (normalIntent && !normalIntent.executed) normalUncertainStats.add(normalIntent.key);
+      normalIntent = null;
       autoAttempts.clear();
       manualEdits.clear();
     }
@@ -4020,17 +4868,51 @@
  
     if (niceSession?.enabled && niceSession.recordTraining()) { clearTimeout(niceOutcomeTimer); niceOutcomeTimer = undefined; }
     for (const [key, intent] of pendingTraining) {
-      if (Date.now() - intent.at > 30000) {
+      if (Date.now() - intent.at > 30000 && (intent.nice || !normalIntent || normalIntent.key !== key)) {
         if (diagnostics.isEnabled() && !intent.nice) diagnostics.record('training', { stage: 'outcome', status: 'unresolved', action: { stat: key }, energyBefore: intent.before.energy, energyAfter: page.energy }, intent.correlation);
         pendingTraining.delete(key);
-      } else if (confirmedTraining(intent.before, page, key)) {
-        if (diagnostics.isEnabled() && !intent.nice) diagnostics.record('training', { stage: 'outcome', status: 'confirmed', action: { stat: key }, energyBefore: intent.before.energy, energyAfter: page.energy, valuesBefore: intent.before.stats, valuesAfter: page.stats, observedGain: page.stats[key] - intent.before.stats[key] }, intent.correlation);
+      } else if ((intent.nice || niceSession?.enabled) && confirmedTraining(intent.before, page, key)) {
         completedThisBatch.add(key);
         pendingTraining.delete(key);
         autoAttempts.delete(key);
         manualEdits.delete(key);
       }
     }
+    if (!normalIntent) return;
+    const intent = normalIntent, account = normalTrainingRuntime.readSelfAccount(document);
+    if (account !== intent.account || document.querySelector('#gymroot') !== intent.root || page.gym?.id !== intent.gym) {
+      if (account === intent.account && !intent.executed) normalUncertainStats.add(intent.key);
+      if (account === intent.account) reportNormalUnresolved(intent, 'snapshot');
+      intent.settlement.accountChanged(account === intent.account ? null : account);
+      pendingTraining.delete(intent.key); normalIntent = null; return;
+    }
+    if (intent.settlement.checkTimeout(performance.now())) {
+      if (!intent.executed) normalUncertainStats.add(intent.key);
+      reportNormalUnresolved(intent, 'expired');
+      pendingTraining.delete(intent.key); normalIntent = null; return;
+    }
+    if (intent.executed || intent.heuristicCompleted) return;
+    const spent = intent.before.energy - page.energy;
+    const partialEnergy = spent > 0 && spent < intent.cost && !!intent.result;
+    if ((intent.heuristicOnly && spent === intent.cost || partialEnergy) && confirmedTraining(intent.before, page, intent.key)) {
+      if (partialEnergy) { normalUncertainStats.add(intent.key); intent.heuristicOnly = true; intent.result = null; }
+      intent.heuristicCompleted = true;
+      completedThisBatch.add(intent.key); pendingTraining.delete(intent.key);
+      autoAttempts.delete(intent.key); manualEdits.delete(intent.key);
+      if (diagnostics.isEnabled()) diagnostics.record('training', { stage: 'outcome', status: 'estimated', source: 'native', reason: partialEnergy ? 'unknown-observation' : undefined,
+        action: { stat: intent.key }, energyBefore: intent.before.energy, energyAfter: page.energy }, intent.correlation);
+      return;
+    }
+    if (spent !== intent.cost || !intent.result) return;
+    const accepted = intent.settlement.execution({ actionId: intent.id, account, stat: intent.key, gym: intent.gym,
+      count: intent.count, energyUsed: intent.cost, fresh: true, at: performance.now(),
+      resultId: 'native-result', reportedGain: intent.result.reportedGain });
+    if (!accepted) return;
+    intent.executed = true;
+    completedThisBatch.add(intent.key); pendingTraining.delete(intent.key);
+    autoAttempts.delete(intent.key); manualEdits.delete(intent.key);
+    if (diagnostics.isEnabled()) diagnostics.record('training', { stage: 'outcome', status: 'accepted',
+      action: { stat: intent.key }, reportedGain: intent.result.reportedGain, energyBefore: intent.before.energy, energyAfter: page.energy }, intent.correlation);
   }
  
   function updateGainLabel(key, page) {
@@ -4197,7 +5079,9 @@
     control.disabled = disabled;
   }
  
+  let protectedGymId = null;
   function protectTrainControls(page, best, canVerify) {
+    protectedGymId = page.gym?.id ?? null;
     restricted = new Set();
     const niceActive = !!niceSession?.enabled;
     const current = niceActive ? niceSession.observe() : null;
@@ -4213,7 +5097,7 @@
       const niceBlock = niceActive && (!current || !evidenceFresh || current !== niceAuthorization?.snapshot ||
         niceAuthorization.result.status !== 'candidate' || advice?.affordable !== true ||
         advice.stat !== key || advice.action?.gym?.id !== current.activeGym || advice.action.cost > current.energy);
-      const block = warStacking || (niceSession?.enabled ? niceBlock : (!allowAnyTraining && !!(excluded || betterElsewhere)));
+      const block = warStacking || (niceSession?.enabled ? niceBlock : (!allowAnyTraining && !!(!page.gym || excluded || betterElsewhere)));
       tile.classList.toggle('tga-blocked', block);
       if (block) restricted.add(key);
  
@@ -4252,7 +5136,13 @@
     if (!tile) return;
     const key = ALL_STATS.find(stat => tile.className.includes(`${stat}___`));
     if (!key) return;
-    if (warStacking || restricted.has(key)) {
+    syncNormalAccount();
+    const train = /^train$/i.test((control?.textContent || control?.value || '').trim());
+    const liveGym = train && !warStacking && !allowAnyTraining && !niceSession?.enabled ? readCurrentPage().gym : null;
+    const identityBlocked = train && !warStacking && !allowAnyTraining && !niceSession?.enabled &&
+      (!liveGym || liveGym.id !== protectedGymId);
+    if (warStacking || restricted.has(key) || identityBlocked) {
+      if (identityBlocked) scheduleRefresh();
       if (diagnostics.isEnabled() && event.isTrusted && control?.tagName === 'BUTTON' && /^train$/i.test(control.textContent.trim()))
         diagnostics.record('training', { stage: 'authorization', status: 'rejected', reason: warStacking ? 'war-stacking' : 'advisor-restriction', action: { stat: key } }, niceSession?.correlationId ?? normalCorrelation ?? diagnostics.nextCorrelationId());
       event.preventDefault();
@@ -4303,7 +5193,37 @@
       if (Number.isFinite(before.energy) && Number.isFinite(before.stats[key])) {
         const correlation = diagnostics.isEnabled() ? (niceSession?.enabled ? niceSession.correlationId : normalCorrelation ?? diagnostics.nextCorrelationId()) : undefined;
       if (diagnostics.isEnabled() && !niceSession?.enabled) diagnostics.record('training', { stage: 'dispatch', status: 'started', action: { stat: key, gym: before.gym, count: nativeCountValue(findNativeCount(tile)) }, energyBefore: before.energy, valuesBefore: before.stats, happinessBefore: before.happy }, correlation);
-      pendingTraining.set(key, { before, at: Date.now(), correlation, nice: !!niceSession?.enabled });
+      if (niceSession?.enabled) pendingTraining.set(key, { before, at: Date.now(), correlation, nice: true });
+      else if (event.isTrusted && !nativeTrainUnavailable(control) && !tile.classList.contains('tt-gym-locked') &&
+          ![...tile.classList].some(name => /^locked___/.test(name))) {
+        const queued = gymObserver?.takeRecords?.() || [];
+        if (queued.length) handleGymMutations(queued);
+        const account = syncNormalAccount(), root = document.querySelector('#gymroot');
+        trackTrainingCompletion(before);
+        const count = nativeCountValue(findNativeCount(tile)), gym = before.gym?.id, cost = count * before.gym?.energy;
+        const overlap = normalIntent && !normalIntent.executed && !normalIntent.heuristicCompleted &&
+          !(normalIntent.ambiguityObserved && normalIntent.before.energy - before.energy === normalIntent.cost);
+        if (overlap) { normalUncertainStats.add(normalIntent.key); normalUncertainStats.add(key); }
+        if (normalIntent) {
+          normalIntent.settlement.begin({ actionId: normalIntent.id + 1, account: normalIntent.account });
+          if (diagnostics.isEnabled()) diagnostics.record('training', { stage: normalIntent.executed || normalIntent.heuristicCompleted ? 'settlement' : 'outcome', status: 'unresolved', action: { stat: normalIntent.key }, reportedGain: normalIntent.result?.reportedGain }, normalIntent.correlation);
+          pendingTraining.delete(normalIntent.key); normalIntent = null;
+        }
+        const settlement = normalTrainingRuntime.createTrainingSettlement(), id = ++normalActionId;
+        if (!overlap && account && root && count > 0 && Number.isSafeInteger(cost) && cost > 0 && Number.isSafeInteger(before.stats[key]) &&
+            settlement.begin({ actionId: id, account, gym, stat: key, count, energyUsed: cost,
+              beforeInteger: String(before.stats[key]), startedAt: performance.now() })) {
+          const heuristicOnly = normalUncertainStats.has(key);
+          normalIntent = { id, account, root, key, gym, count, cost, settlement, before, correlation,
+            capture: normalTrainingRuntime.captureNativeResult(root, key), result: null, executed: false, heuristicOnly };
+          pendingTraining.set(key, { before, at: Date.now(), correlation, nice: false });
+        } else if (diagnostics.isEnabled()) diagnostics.record('training', { stage: 'outcome', status: 'unresolved', action: { stat: key } }, correlation);
+      }
+      }
+      else if (!niceSession?.enabled && event.isTrusted && diagnostics.isEnabled()) {
+        const correlation = normalCorrelation ?? diagnostics.nextCorrelationId();
+        diagnostics.record('training', { stage: 'dispatch', status: 'started', action: { stat: key } }, correlation);
+        diagnostics.record('training', { stage: 'outcome', status: 'unresolved', action: { stat: key } }, correlation);
       }
     }
   }, true);
@@ -4398,8 +5318,17 @@
     const overrideCheck = settings?.querySelector('.tga-allow-any');
     if (niceCheck) niceCheck.checked = enabled;
     if (overrideCheck) overrideCheck.checked = allowAnyTraining;
-    if (enabled) savedNormalBatch = { completed: [...completedThisBatch], pending: [...pendingTraining],
-      attempts: [...autoAttempts], edits: [...manualEdits], lastObservedEnergy, batchEnergyLow };
+    if (enabled) {
+      const account = syncNormalAccount();
+      const queued = gymObserver?.takeRecords?.() || [];
+      if (queued.length) handleGymMutations(queued);
+      if (normalIntent) trackTrainingCompletion(readCurrentPage());
+      reportNormalUnresolved(normalIntent, 'mode-change');
+      if (normalIntent && !normalIntent.executed) normalUncertainStats.add(normalIntent.key);
+      savedNormalBatch = { account, completed: [...completedThisBatch],
+        pending: [...pendingTraining].filter(([, intent]) => intent.nice), uncertain: [...normalUncertainStats],
+        attempts: [...autoAttempts], edits: [...manualEdits], lastObservedEnergy, batchEnergyLow };
+    }
     if (!enabled) {
       for (const [input, saved] of allowAnyTraining ? [] : niceClearedCounts) {
         const tile = statTile(saved.key), history = nativeCounts.get(input);
@@ -4421,10 +5350,11 @@
     niceController = enabled ? enableNiceAcquisition() : undefined;
     niceResult = niceRequestedSnapshot = undefined;
     nicePending = false;
-    completedThisBatch.clear(); pendingTraining.clear(); autoAttempts.clear(); manualEdits.clear();
-    if (!enabled && savedNormalBatch) {
+    completedThisBatch.clear(); pendingTraining.clear(); normalIntent = null; normalUncertainStats.clear(); autoAttempts.clear(); manualEdits.clear();
+    if (!enabled && savedNormalBatch && savedNormalBatch.account === syncNormalAccount()) {
       for (const key of savedNormalBatch.completed) completedThisBatch.add(key);
       for (const [key, value] of savedNormalBatch.pending) pendingTraining.set(key, value);
+      for (const key of savedNormalBatch.uncertain) normalUncertainStats.add(key);
       for (const [key, value] of savedNormalBatch.attempts) autoAttempts.set(key, value);
       for (const [key, value] of savedNormalBatch.edits) manualEdits.set(key, value);
       lastObservedEnergy = savedNormalBatch.lastObservedEnergy;
@@ -4759,11 +5689,18 @@
     }, disable };
   }
 
+  let unrecognizedGymReported = false;
   function refresh() {
+    refreshDiagnosticAccount();
+    syncNormalAccount();
     if (document.hidden || (niceEnabled && typeof document.hasFocus === 'function' && !document.hasFocus())) return;
     const panel = createPanel();
     if (!panel) return;
     const data = readCurrentPage();
+    if (!data.gym && diagnostics.isEnabled()) {
+      if (!unrecognizedGymReported) diagnostics.record('lifecycle', { status: 'unavailable', reason: 'identity' });
+      unrecognizedGymReported = true;
+    } else unrecognizedGymReported = false;
     trackTrainingCompletion(data);
     const scan = scanUnlocked(data.gym);
     renderMembershipAlerts(panel, scan.alerts);
@@ -4821,12 +5758,73 @@
   }
 
   function handleGymMutations(records) {
+    if (normalIntent && !niceSession?.enabled) {
+      const intent = normalIntent;
+      if (normalTrainingRuntime.readSelfAccount(document) !== intent.account || document.querySelector('#gymroot') !== intent.root) {
+        if (normalTrainingRuntime.readSelfAccount(document) === intent.account && !intent.executed) normalUncertainStats.add(intent.key);
+        if (normalTrainingRuntime.readSelfAccount(document) === intent.account) reportNormalUnresolved(intent, 'snapshot');
+        intent.settlement.accountChanged(null); pendingTraining.delete(intent.key); normalIntent = null;
+      } else {
+        const evidence = intent.capture?.evaluate(records) || { status: 'stale' };
+        if (evidence.status === 'fresh' && !intent.heuristicOnly) intent.result = evidence;
+        else if (evidence.status === 'ambiguous' || evidence.status === 'contradictory') {
+          normalUncertainStats.add(intent.key);
+          const current = normalTrainingRuntime.nativeResult(intent.root);
+          if (current.status === 'present') normalUncertainStats.add(current.stat);
+          if (evidence.status === 'ambiguous' && !intent.executed && current.status === 'present' && current.stat === intent.key) {
+            if (!intent.ambiguityObserved) {
+              intent.result = null; intent.heuristicOnly = true; intent.ambiguityObserved = true;
+              scheduleRefresh();
+            }
+          } else {
+            if (evidence.status === 'contradictory' && intent.executed) intent.settlement.execution({ actionId: intent.id,
+              account: intent.account, stat: evidence.stat, gym: intent.gym, count: intent.count, energyUsed: intent.cost,
+              fresh: true, at: performance.now(), resultId: 'native-result', reportedGain: evidence.reportedGain });
+            if (intent.executed || intent.heuristicCompleted) completedThisBatch.delete(intent.key);
+            if (diagnostics.isEnabled()) diagnostics.record('training', { stage: intent.executed || intent.heuristicCompleted ? 'settlement' : 'outcome', status: 'unresolved', action: { stat: intent.key }, reportedGain: intent.result?.reportedGain }, intent.correlation);
+            pendingTraining.delete(intent.key); normalIntent = null;
+          }
+        }
+      }
+    }
     let relevant = false;
     for (const record of records) if (isRelevantGymMutation(record)) relevant = true;
     if (relevant) {
       if (niceSession?.enabled) niceSession.observe();
       scheduleRefresh();
     }
+  }
+
+  function flushDiagnosticLifecycle() {
+    refreshDiagnosticAccount();
+    const bridge = diagnosticBridge, epoch = diagnosticEpoch;
+    if (!bridge) return;
+    void (async () => {
+      // At most the bounded 500-event buffer can be pending at the boundary.
+      for (let i = 0; i < 5 && epoch === diagnosticEpoch; i++) {
+        const status = bridge.status();
+        if (!status.pending && !status.writing) break;
+        if (!(await bridge.flush())) break;
+      }
+      if (epoch === diagnosticEpoch) diagnosticChanged();
+    })();
+  }
+  function reconcileDiagnosticLifecycle() {
+    refreshDiagnosticAccount();
+    const bridge = diagnosticBridge, epoch = diagnosticEpoch;
+    if (!bridge) return;
+    void bridge.reconcile().then(() => { if (epoch === diagnosticEpoch) diagnosticChanged(); });
+  }
+  function installDiagnosticLifecycle() {
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) flushDiagnosticLifecycle(); else reconcileDiagnosticLifecycle();
+      scheduleRefresh();
+    });
+    window.addEventListener('pagehide', flushDiagnosticLifecycle);
+    window.addEventListener('pageshow', () => {
+      reconcileDiagnosticLifecycle();
+      if (niceEnabled && !niceSession?.enabled) { niceController = enableNiceAcquisition(); niceResult = niceRequestedSnapshot = undefined; nicePending = false; scheduleRefresh(); }
+    });
   }
 
   const style = document.createElement('style');
@@ -4952,7 +5950,7 @@
   setInterval(() => {
     if (!document.hidden && /^[a-z0-9]{16}$/i.test(activeKey())) loadPerks();
   }, PERK_REFRESH_MS);
-  const observer = new MutationObserver(records => {
+  const observer = gymObserver = new MutationObserver(records => {
     handleGymMutations(records);
     observeGymRoot();
   });
@@ -4974,8 +5972,5 @@
       scheduleRefresh();
     }
   }, true);
-  document.addEventListener('visibilitychange', scheduleRefresh);
-  window.addEventListener('pageshow', () => {
-    if (niceEnabled && !niceSession?.enabled) { niceController = enableNiceAcquisition(); niceResult = niceRequestedSnapshot = undefined; nicePending = false; scheduleRefresh(); }
-  });
+  installDiagnosticLifecycle();
 })();
