@@ -117,7 +117,7 @@ function createPlanner({ onDiagnostic } = {}) {
     }
     const result = progression({ stat, current: stats[stat], target, recoveryGroups: target.recoveryGroups ?? [], gyms,
       perk: perks[stat], happiness, ...(naturalHappinessMax == null ? {} : { naturalHappinessMax }),
-      transitionWindow: 700, available: Math.max(available, cheapest), maxTrains: Math.max(1, Math.floor(batchEnergy / cheapest)),
+      transitionWindow: 700, available: Math.max(available, cheapest), gymEnergyLimit: batchEnergy, maxTrains: Math.max(1, Math.floor(batchEnergy / cheapest)),
       localEnergyBudget: 700 + batchEnergy, localLimits: limits.local, budgetLedger: ledger });
     const finish = extra => {
       const output = { ...base, ...extra, budget: ledger.snapshot() };

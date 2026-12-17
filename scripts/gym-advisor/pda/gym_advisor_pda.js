@@ -3022,14 +3022,14 @@
 
         // Only batches whose upper envelope remains below the selected interval are
         // returned. Crossing a target hands control to the accepted local engine.
-        function progression({ stat, current, target, equivalentTargets = target?.equivalentTargets ?? [], recoveryGroups = [], gyms, perk, happiness, happinessUpper, naturalHappinessMax, transitionWindow = null, available, maxTrains, localLimits, localEnergyBudget, budgetLedger }) {
+        function progression({ stat, current, target, equivalentTargets = target?.equivalentTargets ?? [], recoveryGroups = [], gyms, perk, happiness, happinessUpper, naturalHappinessMax, transitionWindow = null, available, maxTrains, localLimits, localEnergyBudget, budgetLedger, gymEnergyLimit = available }) {
           if (naturalHappinessMax !== undefined && (!Number.isFinite(naturalHappinessMax) || naturalHappinessMax < 0 || naturalHappinessMax > 99999))
             return { status: 'unavailable' };
           // This immediate decision assumes no unobserved future happiness boost.
           // Recompute from fresh state whenever happiness or its natural maximum changes.
           if (happinessUpper === undefined) happinessUpper = naturalHappinessMax === undefined ? 99999 : Math.max(happiness, naturalHappinessMax);
           if (!NAMES.includes(stat) || !current || current.protected || !Number.isSafeInteger(target?.lower) ||
-              !Number.isFinite(happiness) || !Number.isFinite(happinessUpper) || happinessUpper < happiness || happinessUpper > 99999 || (transitionWindow !== null && (!Number.isSafeInteger(transitionWindow) || transitionWindow < 0)) || !Number.isSafeInteger(available) || available < 0 || !Number.isSafeInteger(maxTrains) || maxTrains < 1)
+              !Number.isFinite(happiness) || !Number.isFinite(happinessUpper) || happinessUpper < happiness || happinessUpper > 99999 || (transitionWindow !== null && (!Number.isSafeInteger(transitionWindow) || transitionWindow < 0)) || !Number.isSafeInteger(available) || available < 0 || !Number.isSafeInteger(gymEnergyLimit) || gymEnergyLimit < 0 || !Number.isSafeInteger(maxTrains) || maxTrains < 1)
             return { status: 'unavailable' };
           let transitionExhausted = false;
           const chargeTransition = n => { const ok = !budgetLedger || budgetLedger.charge('transitionWork', n); if (!ok) transitionExhausted = true; return ok; };
@@ -3070,13 +3070,13 @@
               ...(budgetLedger ? { budget: budgetLedger.snapshot() } : {}) };
           };
           if (Number(state.integer) >= target.lower) return handoff();
-          const gym = (gyms || []).filter(g => g?.available === true && Number.isSafeInteger(g.energy) && g.energy > 0 && g.energy <= available && g.dots?.[stat] > 0)
-            .sort((a,b) => b.dots[stat] - a.dots[stat])[0];
+          const gym = (gyms || []).filter(g => g?.available === true && Number.isSafeInteger(g.energy) && g.energy > 0 && g.energy <= gymEnergyLimit && g.dots?.[stat] > 0)
+            .sort((a,b) => b.dots[stat] - a.dots[stat] || a.energy - b.energy)[0];
           if (!gym) return { status: 'waiting' };
           const precise = current.kind === 'precise' ? Number(current.value) : null;
           if (precise !== null && !Number.isFinite(precise)) return { status: 'unavailable' };
           let ranges = solver.STRESS_CASES.map(() => precise === null ? [Number(state.integer), Number(state.integer) + 1] : [precise, precise]);
-          let count = 0, max = Math.min(maxTrains, Math.floor(available / gym.energy));
+          let count = 0, max = Math.min(maxTrains, Math.max(1, Math.floor(available / gym.energy)));
           // The maintained optimistic bound assumes the supplied happiness upper bound and
           // the positive-bias/doubled-spread scenario. It is conditional on the gain
           // model and not a formal floating-point proof. Query the highest possible
@@ -3236,7 +3236,7 @@
             }
             const result = progression({ stat, current: stats[stat], target, recoveryGroups: target.recoveryGroups ?? [], gyms,
               perk: perks[stat], happiness, ...(naturalHappinessMax == null ? {} : { naturalHappinessMax }),
-              transitionWindow: 700, available: Math.max(available, cheapest), maxTrains: Math.max(1, Math.floor(batchEnergy / cheapest)),
+              transitionWindow: 700, available: Math.max(available, cheapest), gymEnergyLimit: batchEnergy, maxTrains: Math.max(1, Math.floor(batchEnergy / cheapest)),
               localEnergyBudget: 700 + batchEnergy, localLimits: limits.local, budgetLedger: ledger });
             const finish = extra => {
               const output = { ...base, ...extra, budget: ledger.snapshot() };
@@ -4277,7 +4277,7 @@
         }
       }
     } else {
-      // Four-stat targets: greedy allocation with local improvements.
+      // Four-stat targets: greedy allocation.
       const counts = zeros();
       let spent = 0;
       while (spent + minEnergy <= energy) {

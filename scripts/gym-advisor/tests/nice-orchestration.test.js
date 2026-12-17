@@ -32,6 +32,59 @@ test('long routes retain assignments on energy changes and separate affordabilit
   assert.equal(afterTraining.status, 'candidate');
 });
 
+test('progression waits for a more efficient usable gym when energy is low', () => {
+  const model = require('../web/gym_advisor_web');
+  const silver = { ...model.GYM_BY_NAME.get('silver gym'), available: true };
+  const knuckle = { ...model.GYM_BY_NAME.get('knuckle heads'), available: true };
+  const args = { stats: { strength: { kind: 'precise', value: '100000', protected: false },
+    speed: { kind: 'native', value: '420', protected: true }, defense: { kind: 'native', value: '69', protected: true },
+    dexterity: { kind: 'native', value: '0', protected: true } }, gyms: [silver, knuckle],
+    perks: { strength: 1, speed: 1, defense: 1, dexterity: 1 }, happiness: 5025,
+    naturalHappinessMax: 5025, sessionEnergy: 150, activeGym: silver.id };
+  for (const available of [0, 5, 10, 25]) {
+    const result = createPlanner().plan({ ...args, available });
+    assert.equal(result.phase, 'progression');
+    assert.equal(result.recommendation.action.gym.id, knuckle.id);
+    assert.equal(result.recommendation.action.count, available >= 20 ? 2 : 1);
+    assert.equal(result.status, available < 10 ? 'insufficient-energy' : 'candidate');
+    assert.equal(result.recommendation.affordable, available >= 10);
+  }
+  const unavailable = createPlanner().plan({ ...args, gyms: [silver, { ...knuckle, available: false }], available: 5 });
+  assert.equal(unavailable.recommendation.action.gym.id, silver.id);
+  const beyondCapacity = createPlanner().plan({ ...args, sessionEnergy: 5, available: 5 });
+  assert.equal(beyondCapacity.recommendation.action.gym.id, silver.id);
+});
+test('progression prefers the cheaper gym when dots are equal', () => {
+  const cheap = { id: 2, available: true, energy: 5, dots: { strength: 3.4 } };
+  const expensive = { id: 1, available: true, energy: 10, dots: { strength: 3.4 } };
+  const result = createPlanner().plan({ ...input(100000, 3.4), gyms: [expensive, cheap],
+    stats: { ...stats(100000), defense: { kind: 'native', value: '69', protected: true } },
+    happiness: 5025, naturalHappinessMax: 5025, sessionEnergy: 150, available: 5 });
+  assert.equal(result.phase, 'progression'); assert.equal(result.status, 'candidate');
+  assert.equal(result.recommendation.action.gym.id, cheap.id);
+});
+
+test('equivalent progression gyms use deterministic catalogue order', () => {
+  const gyms = [3, 2].map(id => ({ id, available: true, energy: 5, dots: { strength: 3.4 } }));
+  const args = { ...input(100000, 3.4), stats: { ...stats(100000), defense: { kind: 'native', value: '69', protected: true } },
+    happiness: 5025, naturalHappinessMax: 5025, sessionEnergy: 150, available: 5 };
+  for (const order of [gyms, [...gyms].reverse()]) {
+    const result = createPlanner().plan({ ...args, gyms: order });
+    assert.equal(result.phase, 'progression'); assert.equal(result.recommendation.action.gym.id, 2);
+  }
+});
+test('near a precise target the planner keeps a covered lower-gain gym', () => {
+  const model = require('../web/gym_advisor_web');
+  const gyms = ["woody's workout", 'knuckle heads'].map(name => ({ ...model.GYM_BY_NAME.get(name), available: true }));
+  const observations = { strength: { kind: 'precise', value: '6969', protected: true },
+    speed: { kind: 'precise', value: '107754.1645148972', protected: false },
+    defense: { kind: 'precise', value: '420420', protected: true }, dexterity: { kind: 'precise', value: '0', protected: true } };
+  const result = createPlanner().plan({ stats: observations, gyms, perks: { strength: 1, speed: 1, defense: 1, dexterity: 1 },
+    happiness: 4895, naturalHappinessMax: 5025, sessionEnergy: 150, available: 5, activeGym: gyms[0].id });
+  assert.equal(result.status, 'candidate'); assert.equal(result.recommendation.action.gym.id, gyms[0].id);
+  assert.equal(result.recommendation.action.cost, 5);
+});
+
 test('coarse progression uses affordable energy instead of the full session', () => {
   const result = createPlanner().plan({ ...input(60, .01), happiness: 0, naturalHappinessMax: 0,
     sessionEnergy: 150, available: 50 });

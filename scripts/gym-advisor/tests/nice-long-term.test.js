@@ -69,6 +69,18 @@ test('progression stays affordable and strictly below a target; close targets ha
   assert.equal(progression({ ...base, available:0 }).status, 'waiting');
 });
 
+test('waiting for the strongest gym preserves a nearby cheaper precision opportunity', () => {
+  const { progression } = require('../src/nice-long-term');
+  const model = require('../web/gym_advisor_web');
+  const gyms = ["woody's workout", 'knuckle heads'].map(name => ({ ...model.GYM_BY_NAME.get(name), available: true }));
+  const result = progression({ stat: 'speed', current: { kind: 'precise', value: '107754.1645148972', protected: false },
+    target: { lower: 107769, upper: 107770 }, gyms, perk: 1, happiness: 4895, naturalHappinessMax: 5025,
+    transitionWindow: 700, available: 5, gymEnergyLimit: 150, maxTrains: 30, localEnergyBudget: 850,
+    localLimits: { maxWork: 1000000, maxBytes: 8000000 } });
+  assert.equal(result.status, 'precision-handoff');
+  assert(result.local.candidates.some(candidate => candidate.kind === 'covered' && candidate.action.gym.id === gyms[0].id && candidate.action.cost === 5));
+});
+
 test('a cheap narrow target is not treated as a safe first batch', () => {
   const { progression } = require('../src/nice-long-term');
   const near = { stat:'strength', current:{kind:'native',value:'68',protected:false}, target:{lower:69,upper:70},

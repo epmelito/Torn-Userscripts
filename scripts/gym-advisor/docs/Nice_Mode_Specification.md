@@ -214,6 +214,10 @@ Diagnostic history is in memory only, limited to 500 events and 512 KiB of charg
 
 Live verification remains open for Tampermonkey and Torn PDA, including actual API and key behavior, dynamic navigation and remounts, specialist gym eligibility, log delivery latency and same-second ambiguity, precision continuity, export fallback, browser responsiveness and peak memory. Conditional planning estimates and selective coverage remain subject to model uncertainty and computational limits. This provisional checkpoint does not establish a completion guarantee or final WP05 acceptance.
 
+A synthetic progression case showed that filtering gyms by current energy could recommend a 5 E Silver Gym train while a more efficient 10 E Knuckle Heads train was available after waiting. Progression now selects among verified session-usable gyms before assessing affordability; batch sizes remain limited to available energy once a train is affordable. Equal-dot gyms prefer lower energy, with catalogue order breaking remaining ties. The precision handoff can still select a lower-gain gym for a target. This finding does not quantify total merit energy savings or establish the causes of the earlier unrecorded gym cases.
+
+The normal-mode four-stat allocator remains greedy. A synthetic mixed-cost case left 5 E for later while improving modeled ratio balance; exhaustive allocation has not demonstrated sufficient practical benefit. No normal-mode allocation behavior was changed.
+
 Live planner regression for the dedicated optimization work package: precise speed `107754.1645148972`, happiness `4895`, target interval `[107769, 107770)`. Precision acquisition succeeded; no supported immediate route was found under the recorded conditions, search limits were not exhausted, and the planner retained the unresolved target assignment. Preserve this case for investigation; this observation does not establish why the route was unsupported.
 
 ### Personal UAT and controlled beta acceptance
