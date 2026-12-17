@@ -2,6 +2,12 @@
 
 This is the authoritative palette and design specification for future custom userscript UI. Do not introduce shared runtime styling dependencies solely for visual consistency or retroactively restyle existing scripts.
 
+## Navigation and authority
+
+[AGENTS.md](../AGENTS.md) determines skill invocation. For user-facing interfaces and analytical presentation, [userscript-ui](../.agents/skills/userscript-ui/SKILL.md) provides methodology and conditional reference loading. [Frontend design](../.agents/skills/frontend-design/SKILL.md) supports new designs or material redesigns; [web design guidelines](../.agents/skills/web-design-guidelines/SKILL.md) provide pinned local rules for explicit compliance reviews. [Engineering](../.agents/skills/userscript-engineering/SKILL.md) and [verification](../.agents/skills/userscript-verification/SKILL.md) cover runtime behavior and evidence, respectively; [performance standards](performance-standards.md) govern applicable performance requirements. See [external design provenance](../.agents/skills/EXTERNAL-DESIGN.md) for licenses and limitations. Load each only when its stated condition applies; links do not impose recursive reading.
+
+Repository standards, approved user decisions and task scope prevail over external design preferences.
+
 ## Non-war palette
 
 | Role | Color |
@@ -51,3 +57,16 @@ This is the authoritative palette and design specification for future custom use
 - Responsive sizing, isolated styling and preservation of native layouts.
 - War interfaces prioritize native Torn integration and minimal clutter.
 - Gym Advisor intentionally retains its existing theme.
+
+## User-facing language and terminology
+
+- Use plain, natural, concise English and established Torn terminology where appropriate.
+- Use sentence case for headings, labels and controls, except proper names and established acronyms.
+- Give controls specific, action-oriented labels and use consistent terms for equivalent concepts.
+- Avoid unnecessary implementation identifiers, technical jargon, redundant wording and filler.
+- Clearly distinguish loading, refreshing, stale, unavailable, empty and error states; offer actionable recovery where possible.
+- Use progressive disclosure for supplementary explanations.
+- Distinguish observed, calculated, estimated and unavailable information accurately, with meaningful units and unambiguous timestamps.
+- Do not simplify wording in ways that compromise analytical accuracy.
+
+These repository language standards override conflicting external style preferences.

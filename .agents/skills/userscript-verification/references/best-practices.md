@@ -1,0 +1,29 @@
+# Verification playbook
+
+Researched 2026-12-06. Repository instructions and performance standards govern acceptance. Choose the smallest set of checks that satisfies them and resolves material risks; stop when sufficient evidence exists. Failure, a changed implementation or an unresolved concern can justify another check, not an automatic exhaustive matrix.
+
+## Choose checks by change and risk
+
+- Documentation-only: inspect the affected diff, links and whitespace; verify any claims against their sources. Do not invent runtime tests for prose.
+- Local logic change: run required syntax and existing focused tests; add a small regression for a meaningful boundary or failure where practical. Exercise maintained source, not a copied implementation that can pass while production code fails.
+- DOM or navigation change: use an existing sanitized fixture or lightweight browser harness if appropriate. Cover the affected initial state and a representative replacement/remount; test responsive layouts only where layout affects behavior. Account for native DOM uncertainty and report live verification still needed.
+- Async, timer or interoperability change: select the failure and ordering cases that could change the result, including stale response, cleanup or another script's ownership where relevant. Mock time and network only at boundaries; avoid live API traffic for deterministic tests.
+- Performance-sensitive change: apply all mandatory baseline, functional, browser and live requirements in `docs/performance-standards.md`. Choose additional profiling only for affected costs and interactions. Missing required evidence remains outstanding; stopping avoids redundant work, not mandatory checks.
+
+Use existing tools and fixtures. [Node test runner](https://nodejs.org/api/test.html) and, when already available, Playwright [network mocking](https://playwright.dev/docs/mock), [clock](https://playwright.dev/docs/clock), [extensions](https://playwright.dev/docs/chrome-extensions), and [test practices](https://playwright.dev/docs/best-practices) are examples, not required dependencies. Extension simulation does not establish actual userscript manager or PDA behavior.
+
+## Focused lifecycle and async tests
+
+Drive the actual entrypoint with sanitized DOM and controlled dependencies. For a route lifecycle, mount, replace the relevant root, then unmount; assert one injection/listener, current-node updates, no updates to detached nodes, and cleanup of owned observer/timer/request work where observable. For races, hold two promises, resolve the newer before the older, and assert only current data is applied; also resolve after teardown and assert no mutation. Test error and abort paths if changed. For timers, advance a controlled clock past throttling or expiry and verify calculations use absolute time and refresh correctly on return. Do not mirror internal implementation details when observable behavior suffices.
+
+For shared scripts, exercise the affected producer/consumer attributes and both initialization orders, plus sort/filter ownership and rerender where relevant. Test absent or unknown values and units. A fixture proves only its modeled DOM and mocks, so identify assumptions requiring the real manager or game.
+
+## Profiling and benchmark design
+
+Define the actual path and boundary first: startup, warm input-to-native dispatch, recurring visible/background work, rendering, network, storage or memory. Record browser/manager, device, route, configuration, workload size and active scripts. Capture comparable baseline and candidate traces under the same conditions; use representative game states and ordinary gameplay, not additional resource expenditure. Separate script execution from native render, server and human delay. Inspect traces for long tasks, style/layout, DOM mutations, request counts and detached nodes only when relevant. Compare overhead of instrumentation and keep it outside production hot paths. See [Chrome performance](https://developer.chrome.com/docs/devtools/performance), [reference](https://developer.chrome.com/docs/devtools/performance/reference), [memory](https://developer.chrome.com/docs/devtools/memory-problems), and [V8 real workloads](https://v8.dev/blog/real-world-performance).
+
+Use `performance.now()` for elapsed durations, not wall-clock subtraction. Warm up when measuring warm behavior, preserve separate cold/startup observations, and record independent sample count and timer resolution. Alternate or repeat runs when drift, background load or observed variance could affect the conclusion; do not repeat once evidence is sufficient without a reason. Median and P95 describe individual samples only when enough independent observations exist; a small sample gives an unstable tail. If each operation is below clock resolution, time a batch and divide by count, but label it a batch mean: it cannot establish individual P95. Compare variability and instrumentation overhead with the observed difference; overlapping noisy results support an inconclusive finding, not an improvement claim. [High precision timing](https://developer.mozilla.org/en-US/docs/Web/API/Performance_API/High_precision_timing).
+
+## Evidence and stopping
+
+Separate source inspection, synthetic tests, browser profiles and live Torn/Tampermonkey/PDA evidence. Report exact scenario, baseline and candidate, sample sizes, results and unresolved assumptions. A syntax check does not demonstrate runtime compatibility; a successful mock does not verify actual endpoint behavior. Stop after applicable mandatory checks pass and remaining material risks are resolved or explicitly reported as outstanding. A failed, unavailable or deferred mandatory check is not a pass and may block release under the standard. [Skill evaluations](https://developers.openai.com/blog/eval-skills) distinguish behavioral evidence from [format validity](https://agentskills.io/specification).

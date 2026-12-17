@@ -1,5 +1,28 @@
 # Gym Advisor Web changelog
 
+## 0.8.1
+
+- Fix overlapping gain previews on locked stat tiles.
+- Hide gain previews while a stat is restricted by Gym Advisor or locked by TornTools.
+
+## 0.8.0
+
+- Includes the standard gym membership notifications and membership discovery corrections documented in 0.7.0.
+- Add War stacking mode to block training and suspend recommendations, automatic count updates and gain previews until the mode is turned off.
+- Refine stat gain and multi-train estimates, and display gain previews to two decimal places.
+- Correct gym catalogue multipliers for Pioneer Fitness, Anabolic Anomalies and Jail Gym.
+- Gain scaling above 50 million remains provisional and has not been independently confirmed against the revised spreadsheet.
+
+## 0.7.0
+
+- Notify when standard gym memberships become available for purchase, including their price when available.
+- Correct gym membership discovery and ownership handling, exclude unavailable gyms from recommendations, and correct the Balboas Gym and Frontline Fitness catalogue IDs.
+- Release verification: a genuine live unlock and the native `seen___` state remain unverified; the user explicitly accepted these outstanding checks.
+
+## 0.6.2
+
+- Fixed happiness detection in narrow responsive layouts where Torn displays only the current happiness value.
+
 ## 0.6.1
 
 - Aligned the userscript description across Web and PDA metadata; functionality is unchanged.

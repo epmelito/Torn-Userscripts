@@ -1,0 +1,379 @@
+{
+  "inputSha256": "38d4b42e02f97a0ff869d41db0a822646b26f2f384972fe53ce8d0211710197c",
+  "syntheticArchiveSha256": "18fdc5b6909b28361a58cff22887819046203426e611da738717a396d579dfd2",
+  "referenceManifestSha256": "5bf03bb7dcec3dc0259ac97e21a3fb7538e922200af8d664884c0a80c1b1cc0f",
+  "referenceSha256": {
+    "phase6b_feature_screen.py": "4f9477aa6dcbbce32220230695ec8b35825daabadef64a89a5692bcc2335a315",
+    "phase6b_remaining_features.py": "cbd000276570613b4f86fd380f908f26f71bc0a8f07193121bb3883f9a1782c2",
+    "phase6c_strategy_reproduction.py": "f8996dc205554775b96e2bac7aab571567d805f0e4ed49ab59aff70529d50381",
+    "phase6e_portfolio.py": "12faa1f88f5c949a57a631e5e3d44725cb18e047f2e6fe0d7b17bf34417cac99",
+    "Smart Stock Vault-10.3.1.user.js": "1cbdd4a1e0950f48ccfa813ea2e478cad813c6e2c2ff24d7daa3992adafe0454",
+    "tornsy_hourly_20230801_20261208.zip": "5d5b4088c8c47b2edc99d976bdd6aea53833b6a048cf0f24fb48795a87c44b54",
+    "phase6g_frozen_plan.json": "ad8cdda62f1b2fed1222038598f92fbc15d79e617a6f460c4c58a184fbf93acf"
+  },
+  "versions": {
+    "python": "3.13.5",
+    "numpy": "2.3.5",
+    "pandas": "2.2.3",
+    "numba": "0.65.1"
+  },
+  "referenceUniverse": [
+    "ASS",
+    "BAG",
+    "CBD",
+    "CNC",
+    "ELT",
+    "EVL",
+    "EWM",
+    "FHG",
+    "GRN",
+    "HRG",
+    "IIL",
+    "IOU",
+    "IST",
+    "LAG",
+    "LOS",
+    "LSC",
+    "MCS",
+    "MSG",
+    "MUN",
+    "PRN",
+    "PTS",
+    "SYM",
+    "SYS",
+    "TCC",
+    "TCI",
+    "TCM",
+    "TCP",
+    "TCT",
+    "TGP",
+    "THS",
+    "TMI",
+    "TSB",
+    "WLT",
+    "WSU",
+    "YAZ"
+  ],
+  "partialMarketHourVariant": {
+    "symbol": "SYM",
+    "offset": 719,
+    "rejectedByLoader": true
+  },
+  "probes": [
+    {
+      "symbol": "ASS",
+      "signalOffset": 23,
+      "dip7Rank": null,
+      "dip7Eligible": false,
+      "shareGrowth24h": null,
+      "dipFlowEligible": false,
+      "range20Rank": null,
+      "range20Eligible": false
+    },
+    {
+      "symbol": "ASS",
+      "signalOffset": 24,
+      "dip7Rank": null,
+      "dip7Eligible": false,
+      "shareGrowth24h": 0.0,
+      "dipFlowEligible": false,
+      "range20Rank": null,
+      "range20Eligible": false
+    },
+    {
+      "symbol": "ASS",
+      "signalOffset": 167,
+      "dip7Rank": null,
+      "dip7Eligible": false,
+      "shareGrowth24h": 0.0,
+      "dipFlowEligible": false,
+      "range20Rank": null,
+      "range20Eligible": false
+    },
+    {
+      "symbol": "ASS",
+      "signalOffset": 168,
+      "dip7Rank": -0.020000000000000018,
+      "dip7Eligible": true,
+      "shareGrowth24h": 0.020000000000000018,
+      "dipFlowEligible": true,
+      "range20Rank": null,
+      "range20Eligible": false
+    },
+    {
+      "symbol": "BAG",
+      "signalOffset": 168,
+      "dip7Rank": -0.030000000000000027,
+      "dip7Eligible": true,
+      "shareGrowth24h": 0.020000000000000018,
+      "dipFlowEligible": true,
+      "range20Rank": null,
+      "range20Eligible": false
+    },
+    {
+      "symbol": "ASS",
+      "signalOffset": 718,
+      "dip7Rank": 0.0,
+      "dip7Eligible": false,
+      "shareGrowth24h": 0.0,
+      "dipFlowEligible": false,
+      "range20Rank": null,
+      "range20Eligible": false
+    },
+    {
+      "symbol": "ASS",
+      "signalOffset": 719,
+      "dip7Rank": -0.020000000000000018,
+      "dip7Eligible": true,
+      "shareGrowth24h": 0.0,
+      "dipFlowEligible": false,
+      "range20Rank": 0.0,
+      "range20Eligible": true
+    },
+    {
+      "symbol": "CBD",
+      "signalOffset": 719,
+      "dip7Rank": 0.0,
+      "dip7Eligible": false,
+      "shareGrowth24h": 0.0,
+      "dipFlowEligible": false,
+      "range20Rank": null,
+      "range20Eligible": false
+    },
+    {
+      "symbol": "CNC",
+      "signalOffset": 719,
+      "dip7Rank": -0.01000000000000012,
+      "dip7Eligible": true,
+      "shareGrowth24h": 0.0,
+      "dipFlowEligible": false,
+      "range20Rank": 0.0,
+      "range20Eligible": true
+    },
+    {
+      "symbol": "ELT",
+      "signalOffset": 719,
+      "dip7Rank": -0.010000000000000009,
+      "dip7Eligible": true,
+      "shareGrowth24h": 0.0,
+      "dipFlowEligible": false,
+      "range20Rank": 0.0,
+      "range20Eligible": true
+    },
+    {
+      "symbol": "EVL",
+      "signalOffset": 719,
+      "dip7Rank": -0.009999999999999898,
+      "dip7Eligible": false,
+      "shareGrowth24h": 0.0,
+      "dipFlowEligible": false,
+      "range20Rank": 0.0,
+      "range20Eligible": true
+    },
+    {
+      "symbol": "EWM",
+      "signalOffset": 719,
+      "dip7Rank": -0.09999999999999998,
+      "dip7Eligible": true,
+      "shareGrowth24h": 0.009999999999999787,
+      "dipFlowEligible": false,
+      "range20Rank": 0.0,
+      "range20Eligible": true
+    },
+    {
+      "symbol": "FHG",
+      "signalOffset": 719,
+      "dip7Rank": -0.09999999999999998,
+      "dip7Eligible": true,
+      "shareGrowth24h": 0.010000000000000009,
+      "dipFlowEligible": true,
+      "range20Rank": 0.0,
+      "range20Eligible": true
+    },
+    {
+      "symbol": "GRN",
+      "signalOffset": 719,
+      "dip7Rank": -0.09999999999999998,
+      "dip7Eligible": true,
+      "shareGrowth24h": 0.010000000000000231,
+      "dipFlowEligible": true,
+      "range20Rank": 0.0,
+      "range20Eligible": true
+    },
+    {
+      "symbol": "HRG",
+      "signalOffset": 719,
+      "dip7Rank": 0.009999999999999787,
+      "dip7Eligible": false,
+      "shareGrowth24h": 0.0,
+      "dipFlowEligible": false,
+      "range20Rank": 0.19999999999999715,
+      "range20Eligible": true
+    },
+    {
+      "symbol": "IIL",
+      "signalOffset": 719,
+      "dip7Rank": 0.010000000000000009,
+      "dip7Eligible": false,
+      "shareGrowth24h": 0.0,
+      "dipFlowEligible": false,
+      "range20Rank": 0.2,
+      "range20Eligible": true
+    },
+    {
+      "symbol": "IOU",
+      "signalOffset": 719,
+      "dip7Rank": 0.010000000000000231,
+      "dip7Eligible": false,
+      "shareGrowth24h": 0.0,
+      "dipFlowEligible": false,
+      "range20Rank": 0.20000000000000284,
+      "range20Eligible": false
+    },
+    {
+      "symbol": "SYM",
+      "signalOffset": 719,
+      "dip7Rank": -0.15000000000000002,
+      "dip7Eligible": true,
+      "shareGrowth24h": 0.020000000000000018,
+      "dipFlowEligible": true,
+      "range20Rank": 0.0,
+      "range20Eligible": true
+    },
+    {
+      "symbol": "ASS",
+      "signalOffset": 720,
+      "dip7Rank": null,
+      "dip7Eligible": false,
+      "shareGrowth24h": null,
+      "dipFlowEligible": false,
+      "range20Rank": null,
+      "range20Eligible": false
+    },
+    {
+      "symbol": "ASS",
+      "signalOffset": 721,
+      "dip7Rank": null,
+      "dip7Eligible": false,
+      "shareGrowth24h": null,
+      "dipFlowEligible": false,
+      "range20Rank": null,
+      "range20Eligible": false
+    }
+  ],
+  "compiledRankings": [
+    {
+      "signalOffset": 168,
+      "dip7": [
+        {
+          "symbol": "BAG",
+          "score": -0.030000000000000027
+        },
+        {
+          "symbol": "ASS",
+          "score": -0.020000000000000018
+        }
+      ],
+      "dip_flow": [
+        {
+          "symbol": "BAG",
+          "score": -0.030000000000000027
+        },
+        {
+          "symbol": "ASS",
+          "score": -0.020000000000000018
+        }
+      ],
+      "range20": []
+    },
+    {
+      "signalOffset": 719,
+      "dip7": [
+        {
+          "symbol": "SYM",
+          "score": -0.15000000000000002
+        },
+        {
+          "symbol": "EWM",
+          "score": -0.09999999999999998
+        },
+        {
+          "symbol": "FHG",
+          "score": -0.09999999999999998
+        },
+        {
+          "symbol": "GRN",
+          "score": -0.09999999999999998
+        },
+        {
+          "symbol": "ASS",
+          "score": -0.020000000000000018
+        },
+        {
+          "symbol": "CNC",
+          "score": -0.01000000000000012
+        },
+        {
+          "symbol": "ELT",
+          "score": -0.010000000000000009
+        }
+      ],
+      "dip_flow": [
+        {
+          "symbol": "SYM",
+          "score": -0.15000000000000002
+        },
+        {
+          "symbol": "GRN",
+          "score": -0.09999999999999998
+        },
+        {
+          "symbol": "FHG",
+          "score": -0.09999999999999998
+        }
+      ],
+      "range20": [
+        {
+          "symbol": "GRN",
+          "score": 0.0
+        },
+        {
+          "symbol": "FHG",
+          "score": 0.0
+        },
+        {
+          "symbol": "EWM",
+          "score": 0.0
+        },
+        {
+          "symbol": "EVL",
+          "score": 0.0
+        },
+        {
+          "symbol": "SYM",
+          "score": 0.0
+        },
+        {
+          "symbol": "ASS",
+          "score": 0.0
+        },
+        {
+          "symbol": "ELT",
+          "score": 0.0
+        },
+        {
+          "symbol": "CNC",
+          "score": 0.0
+        },
+        {
+          "symbol": "HRG",
+          "score": 0.19999999999999715
+        },
+        {
+          "symbol": "IIL",
+          "score": 0.2
+        }
+      ]
+    }
+  ]
+}

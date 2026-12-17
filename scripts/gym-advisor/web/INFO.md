@@ -9,17 +9,23 @@ Set target percentages for Strength, Defense, Speed, and Dexterity. Gym Advisor 
 - **Custom stat ratios:** Select the stats to train and configure your preferred percentages.
 - **Automatic train suggestions:** Calculates and fills recommended train counts directly into Torn's gym interface.
 - **Best gym recommendations:** Identifies efficient gyms for each stat based on observed unlock information.
+- **Membership notifications:** Shows when a standard gym membership is available for purchase, with its price when available.
 - **Training protection:** Prevents training excluded stats or training in a less efficient gym when a better unlocked gym is identified.
-- **Estimated stat gains:** Previews expected gains and updates estimates when train counts change.
+- **War stacking mode:** Blocks all Train controls and suspends training recommendations, automatic count updates and gain previews while enabled.
+- **Estimated stat gains:** Previews estimated gains to two decimal places, including multi-train estimates, and updates them when train counts change.
 - **Live happiness support:** Uses current happiness for training estimates, including during happy jumps. If unavailable, uses an explicitly labeled 5,025 happiness estimate.
 - **Perk support:** Uses the Torn API to account for active gym training bonuses.
 - **Smart input management:** Updates recommendations as energy becomes available and clears stale or completed training allocations.
-- **Manual override:** Bypasses Gym Advisor's training restrictions when you want to train freely; remains enabled until you turn it off.
+- **Manual override:** Unlock all stats / gyms bypasses Gym Advisor's normal training restrictions until you turn it off. War stacking mode takes precedence.
 - **Saved preferences:** Remembers target ratios and settings between sessions.
+
+Estimates are not guaranteed; gain scaling above 50 million in a stat remains provisional.
 
 ### Getting started
 
 Install through Tampermonkey, open Torn's gym, and configure your preferred stat ratios under **Settings**.
+
+To enable stacking protection, open **Settings** and check **War stacking mode**. Uncheck it to resume normal recommendations and training behavior. The change applies immediately and is remembered between sessions.
 
 Enter your Torn API key in Settings to enable perk-adjusted estimates.
 

@@ -1,0 +1,306 @@
+{
+  "referenceSha256": {
+    "phase6e_portfolio.py": "12faa1f88f5c949a57a631e5e3d44725cb18e047f2e6fe0d7b17bf34417cac99",
+    "phase6g_frozen_plan.json": "ad8cdda62f1b2fed1222038598f92fbc15d79e617a6f460c4c58a184fbf93acf"
+  },
+  "versions": {
+    "python": "3.13.5",
+    "numpy": "2.3.5",
+    "pandas": "2.2.3",
+    "numba": "0.65.1"
+  },
+  "frozen": {
+    "initial": 100000000,
+    "configs": [
+      {
+        "rule": "dip7",
+        "cap_hours": 336,
+        "target_net": 0.01,
+        "slots": 5,
+        "entry_interval_hours": 24,
+        "exit_interval_hours": 8,
+        "utc_offset_hours": 0,
+        "fee": 0.001,
+        "stop_net": null,
+        "native_mode": 0,
+        "role": "primary"
+      },
+      {
+        "rule": "dip7",
+        "cap_hours": 336,
+        "target_net": 0.01,
+        "slots": 10,
+        "entry_interval_hours": 24,
+        "exit_interval_hours": 8,
+        "utc_offset_hours": 0,
+        "fee": 0.001,
+        "stop_net": null,
+        "native_mode": 0,
+        "role": "prespecified risk or schedule sensitivity"
+      },
+      {
+        "rule": "dip7",
+        "cap_hours": 336,
+        "target_net": 0.01,
+        "slots": 5,
+        "entry_interval_hours": 24,
+        "exit_interval_hours": 8,
+        "utc_offset_hours": 6,
+        "fee": 0.001,
+        "stop_net": null,
+        "native_mode": 0,
+        "role": "prespecified risk or schedule sensitivity"
+      },
+      {
+        "rule": "dip7",
+        "cap_hours": 336,
+        "target_net": 0.01,
+        "slots": 10,
+        "entry_interval_hours": 24,
+        "exit_interval_hours": 8,
+        "utc_offset_hours": 6,
+        "fee": 0.001,
+        "stop_net": null,
+        "native_mode": 0,
+        "role": "prespecified risk or schedule sensitivity"
+      },
+      {
+        "rule": "dip_flow",
+        "cap_hours": 336,
+        "target_net": 0.01,
+        "slots": 5,
+        "entry_interval_hours": 24,
+        "exit_interval_hours": 8,
+        "utc_offset_hours": 0,
+        "fee": 0.001,
+        "stop_net": null,
+        "native_mode": 0,
+        "role": "primary"
+      },
+      {
+        "rule": "dip_flow",
+        "cap_hours": 336,
+        "target_net": 0.01,
+        "slots": 10,
+        "entry_interval_hours": 24,
+        "exit_interval_hours": 8,
+        "utc_offset_hours": 0,
+        "fee": 0.001,
+        "stop_net": null,
+        "native_mode": 0,
+        "role": "prespecified risk or schedule sensitivity"
+      },
+      {
+        "rule": "dip_flow",
+        "cap_hours": 336,
+        "target_net": 0.01,
+        "slots": 5,
+        "entry_interval_hours": 24,
+        "exit_interval_hours": 8,
+        "utc_offset_hours": 6,
+        "fee": 0.001,
+        "stop_net": null,
+        "native_mode": 0,
+        "role": "prespecified risk or schedule sensitivity"
+      },
+      {
+        "rule": "dip_flow",
+        "cap_hours": 336,
+        "target_net": 0.01,
+        "slots": 10,
+        "entry_interval_hours": 24,
+        "exit_interval_hours": 8,
+        "utc_offset_hours": 6,
+        "fee": 0.001,
+        "stop_net": null,
+        "native_mode": 0,
+        "role": "prespecified risk or schedule sensitivity"
+      },
+      {
+        "rule": "range20",
+        "cap_hours": 336,
+        "target_net": 0.01,
+        "slots": 5,
+        "entry_interval_hours": 24,
+        "exit_interval_hours": 8,
+        "utc_offset_hours": 0,
+        "fee": 0.001,
+        "stop_net": null,
+        "native_mode": 0,
+        "role": "primary"
+      },
+      {
+        "rule": "range20",
+        "cap_hours": 336,
+        "target_net": 0.01,
+        "slots": 10,
+        "entry_interval_hours": 24,
+        "exit_interval_hours": 8,
+        "utc_offset_hours": 0,
+        "fee": 0.001,
+        "stop_net": null,
+        "native_mode": 0,
+        "role": "prespecified risk or schedule sensitivity"
+      },
+      {
+        "rule": "range20",
+        "cap_hours": 336,
+        "target_net": 0.01,
+        "slots": 5,
+        "entry_interval_hours": 24,
+        "exit_interval_hours": 8,
+        "utc_offset_hours": 6,
+        "fee": 0.001,
+        "stop_net": null,
+        "native_mode": 0,
+        "role": "prespecified risk or schedule sensitivity"
+      },
+      {
+        "rule": "range20",
+        "cap_hours": 336,
+        "target_net": 0.01,
+        "slots": 10,
+        "entry_interval_hours": 24,
+        "exit_interval_hours": 8,
+        "utc_offset_hours": 6,
+        "fee": 0.001,
+        "stop_net": null,
+        "native_mode": 0,
+        "role": "prespecified risk or schedule sensitivity"
+      }
+    ]
+  },
+  "inputSha256": "6f8d7dd0baaae5e469fc00c7b2b0473cc2849f57dea0c8be61987dd40345e1a9",
+  "diagnostics": [
+    {
+      "input": {
+        "name": "negative-with-fee",
+        "entryPrice": 91.0,
+        "valuationPrice": 90.0,
+        "fee": 0.001
+      },
+      "targetPrice": 92.002002002002,
+      "netReturn": -0.011978021978022002,
+      "entryHour": 24,
+      "targetAssessmentHour": 32,
+      "deadlineHour": 360,
+      "historicalExitHour": 360,
+      "historicalLateExits": 0,
+      "positionsAtHours": {
+        "32": 1,
+        "359": 1,
+        "360": 0,
+        "361": 0
+      }
+    },
+    {
+      "input": {
+        "name": "negative-without-fee",
+        "entryPrice": 91.0,
+        "valuationPrice": 90.0,
+        "fee": 0.0
+      },
+      "targetPrice": 91.91,
+      "netReturn": -0.01098901098901095,
+      "entryHour": 24,
+      "targetAssessmentHour": 32,
+      "deadlineHour": 360,
+      "historicalExitHour": 360,
+      "historicalLateExits": 0,
+      "positionsAtHours": {
+        "32": 1,
+        "359": 1,
+        "360": 0,
+        "361": 0
+      }
+    },
+    {
+      "input": {
+        "name": "deadline-gap",
+        "entryPrice": 100.0,
+        "valuationPrice": 99.0,
+        "fee": 0.001,
+        "gapAtDeadline": true
+      },
+      "targetPrice": 101.10110110110111,
+      "netReturn": -0.010990000000000055,
+      "entryHour": 24,
+      "targetAssessmentHour": 32,
+      "deadlineHour": 360,
+      "historicalExitHour": 361,
+      "historicalLateExits": 1,
+      "positionsAtHours": {
+        "32": 1,
+        "359": 1,
+        "360": null,
+        "361": 0
+      }
+    },
+    {
+      "input": {
+        "name": "target-below",
+        "entryPrice": 91.0,
+        "valuationPrice": 90.0,
+        "fee": 0.001,
+        "completedClose": 92.00200200200199
+      },
+      "targetPrice": 92.002002002002,
+      "netReturn": -0.011978021978022002,
+      "entryHour": 24,
+      "targetAssessmentHour": 32,
+      "deadlineHour": 360,
+      "historicalExitHour": 360,
+      "historicalLateExits": 0,
+      "positionsAtHours": {
+        "32": 1,
+        "359": 1,
+        "360": 0,
+        "361": 0
+      }
+    },
+    {
+      "input": {
+        "name": "target-equal-adverse-open",
+        "entryPrice": 91.0,
+        "valuationPrice": 90.0,
+        "fee": 0.001,
+        "completedClose": 92.002002002002
+      },
+      "targetPrice": 92.002002002002,
+      "netReturn": -0.011978021978022002,
+      "entryHour": 24,
+      "targetAssessmentHour": 32,
+      "deadlineHour": 360,
+      "historicalExitHour": 32,
+      "historicalLateExits": 0,
+      "positionsAtHours": {
+        "32": 0,
+        "359": 0,
+        "360": 0,
+        "361": 0
+      }
+    },
+    {
+      "input": {
+        "name": "target-above",
+        "entryPrice": 91.0,
+        "valuationPrice": 90.0,
+        "fee": 0.001,
+        "completedClose": 92.00200200200202
+      },
+      "targetPrice": 92.002002002002,
+      "netReturn": -0.011978021978022002,
+      "entryHour": 24,
+      "targetAssessmentHour": 32,
+      "deadlineHour": 360,
+      "historicalExitHour": 32,
+      "historicalLateExits": 0,
+      "positionsAtHours": {
+        "32": 0,
+        "359": 0,
+        "360": 0,
+        "361": 0
+      }
+    }
+  ]
+}

@@ -1,7 +1,7 @@
 # Torn Userscripts: ChatGPT operating contract
 
-Version: 1.1
-Updated: 2026-12-04
+Version: 1.4
+Updated: 2026-12-10
 
 ## Purpose and authority
 
@@ -19,6 +19,8 @@ Default to Codex direct-edit mode. Avoid returning entire replacement `.user.js`
 
 ## Work cadence and scope
 
+For each Codex work package, ChatGPT must explicitly name the applicable skills selected using the authoritative invocation rules in `AGENTS.md`, or state that none apply. Instruct Codex explicitly to read and apply each reference document the task needs, including its relevant scope; do not rely on recursive reference loading. Reassess and report skill selection if the scope materially changes. These are instructions for ChatGPT preparing the package; Codex follows the package, `AGENTS.md` and the applicable skills and standards.
+
 Read `docs/ui-standards.md` when designing or modifying relevant UI; it is the authoritative palette and design specification for custom userscripts.
 
 When planning work, ChatGPT must identify the applicable performance classification in `docs/performance-standards.md`. Every relevant Codex work package must explicitly instruct Codex to read and apply that standard and specify the affected performance-sensitive paths, task-specific constraints and required verification; do not rely solely on Codex discovering it through `AGENTS.md`. Before accepting changes, review implementation evidence against the standard, track outstanding measurements and prevent unsupported performance claims. Enforce the applicable performance acceptance requirements before release, including the standard's provision for explicit user acceptance of documented limitations.
@@ -33,17 +35,21 @@ Minimize token consumption through focused context retrieval, bounded implementa
 
 The VS Code workspace contains separate public and private userscript repositories; discover their roots from the local workspace configuration. Authorized shared maintenance may cover both repositories in one work package; scope feature development to its intended repository. Independently verify each repository's root, origin, branch, working tree, and applicable instructions before editing, and run Git operations and validation separately in each. Preserve unrelated changes and never transfer or expose private code or contents through the public repository.
 
-Routine corrections can occur on the current branch with local commits when requested. Issues, feature branches, PRs, and independent review artifacts are optional, not mandatory. Use heavier review for major features or high-impact changes to account data, security, automation, or releases. Never force-push, discard local work, or publish without explicit authorization.
+Routine corrections can occur on the current branch with local commits when requested. Routine maintenance needs no issue or PR. For substantial applications, use issues for coherent, independently verifiable work packages; one issue may contain multiple implementation slices, and PRs remain optional. GitHub issue and PR mutations are user executed through PowerShell and GitHub CLI. Use heavier review for major features or high-impact changes to account data, security, automation, or releases. Never force-push, discard local work, or publish without explicit authorization.
 
-Prefer existing simple patterns. No unnecessary architecture, build systems, abstractions, broad audits, or process documentation. Preserve working behavior and changes previously approved. Do not change both desktop and PDA editions unless the requested behavior requires it, and assess the companion edition whenever relevant.
+Prefer existing simple patterns. Vanilla JavaScript remains the default; TypeScript and isolated build tooling are approved for Stock Market Monitor for analytical complexity and runtime portability. No unnecessary architecture, build systems, abstractions, broad audits, or process documentation. Preserve working behavior and changes previously approved. Do not change both desktop and PDA editions unless the requested behavior requires it, and assess the companion edition whenever relevant.
 
-Owner-authored code is all rights reserved by default. Preserve applicable third-party licenses, copyright notices, and attribution; do not remove or relicense third-party material without verified authority.
+Public scripts are intended for redistribution with verified rights. Public derivatives use distinct identities and their own approved publication and update sources; version numbering does not isolate updates. Follow the version rules in `AGENTS.md` and verify manager compatibility before relying on automatic distribution. Owner-authored code is all rights reserved by default. Preserve applicable third-party licenses, copyright notices, and attribution; do not remove or relicense third-party material without verified authority.
 
 The user disables non-war scripts during active wars. Require aggressive, evidence-based optimization for scripts that execute during active wars, particularly attack initiation, combat execution, hospital timing, and target selection. General-purpose scripts retain normal efficiency, correctness, and maintainability standards. Define explicit performance acceptance criteria and feature-specific budgets within approved task scopes, not permanent feature-level instruction files.
 
 Pursue maximum competitive advantage within Torn's rules. Where rules are ambiguous, investigate official wording, staff clarifications, and established precedents before rejecting or proposing an approach. Distinguish explicit prohibitions from unresolved interpretations; neither silence nor widespread adoption establishes permission. Present material uncertainty and account risk for user approval before implementation. Never knowingly violate explicit rules.
 
 ## Verification and reporting
+
+Where the workflow calls for independent review, independent ChatGPT review fulfills that step in place of a duplicate Codex review. Codex remains responsible for implementation checks and verification evidence.
+
+Request the minimum checks that satisfy applicable requirements and resolve material risks; stop when evidence is sufficient. Do not request redundant tests, exhaustive matrices or repeated benchmarks without concrete justification. Preserve mandatory performance verification and report outstanding evidence.
 
 Treat `node --check` as syntax evidence, not a browser test. Use targeted browser DevTools inspection (Elements, Console, Network, Performance, and other relevant panels) when it materially improves implementation certainty, correctness, or performance validation. Provide precise, reproducible diagnostics and required game states, within Torn's rules. Scale investigation to risk and uncertainty, with deeper measurement for performance-critical war scripts; avoid redundant testing and unnecessary in-game resource expenditure. Request targeted tests and a full affected diff when valuable; do not demand a test framework where none exists. Treat Codex's test report as evidence to assess, not proof of live PDA or Tampermonkey behavior. The user confirms actual gameplay UI behavior before a release.
 

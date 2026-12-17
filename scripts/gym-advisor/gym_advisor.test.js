@@ -5,8 +5,8 @@ const { test } = require('node:test');
 const vm = require('node:vm');
 
 // Small UI fixtures: run the real reader, renderer and autofill without a DOM dependency.
-function loadAdvisor(edition) {
-  const fixture = { energy: 100, happyText: 'Happy: 5,025 / 5,025', bars: [], writes: [] };
+function loadAdvisor(edition, saved = {}) {
+  const fixture = { energy: 100, happyText: 'Happy: 5,025 / 5,025', valueText: null, bars: [], writes: [], gymButtons: [] };
   class Input {
     constructor(key) { this.key = key; this.type = 'number'; this._value = '0'; }
     get value() { return this._value; }
@@ -20,10 +20,14 @@ function loadAdvisor(edition) {
   const listeners = new Map();
   const tiles = Object.fromEntries(['strength', 'defense', 'speed', 'dexterity'].map((key, i) => {
     const input = new Input(key);
+    const button = { textContent: 'Train', disabled: false, dataset: {} };
+    const classes = new Set();
     return [key, {
-      input, value: [300, 100, 300, 400][i], className: `${key}___fixture`,
-      classList: { toggle() {} }, attributes: new Map(),
+      input, button, value: [300, 100, 300, 400][i], className: `${key}___fixture`,
+      classList: { toggle(name, on) { if (on) classes.add(name); else classes.delete(name); },
+        contains: name => classes.has(name), [Symbol.iterator]: () => classes[Symbol.iterator]() }, attributes: new Map(),
       querySelector(selector) {
+        if (selector === 'button.torn-btn') return this.button;
         return selector.includes('propertyValue') ? { textContent: this.value === null ? '' : String(this.value) } : null;
       },
       querySelectorAll: selector => selector === 'input' ? [input] : [],
@@ -44,7 +48,7 @@ function loadAdvisor(edition) {
     get innerText() {
       return `Welcome to George's!\nYou have ${fixture.energy ?? '?'} / 150 energy available`;
     },
-    querySelectorAll: () => []
+    querySelectorAll: () => fixture.gymButtons
   };
   const document = {
     hidden: false, activeElement: null,
@@ -52,6 +56,9 @@ function loadAdvisor(edition) {
     getElementById: () => panel,
     querySelector(selector) {
       if (selector === '#gymroot') return gym;
+      if (selector === '#sidebarroot [class*="happy___"] [class*="barValue___"]') {
+        return fixture.valueText === null ? null : { textContent: fixture.valueText };
+      }
       return Object.entries(tiles).find(([key]) => selector.includes(`${key}___`))?.[1] ?? null;
     },
     querySelectorAll: selector => selector.startsWith('#barHappy') ? fixture.bars : [],
@@ -61,13 +68,17 @@ function loadAdvisor(edition) {
   // Expose closure state only in this VM; stop before mounting styles, observers or timers.
   const hooks = `globalThis.advisor = {
     readCurrentPage, refresh, trackTrainingCompletion, updateNativeCounts, pageContext,
+    renderMembershipAlerts, renderWarStackingNotice,
     completedThisBatch, pendingTraining, manualEdits, autoAttempts,
+    get stacking() { return warStacking; },
+    set stacking(value) { warStacking = value; previousSignature = ''; },
+    set override(value) { allowAnyTraining = value; previousSignature = ''; },
     get nativeData() { return lastNativeData; },
     get nativePlan() { return lastNativePlan; },
     get nativePicks() { return lastNativePicks; }
   }; return;`;
   const context = { document, window: {}, module: { exports: {} },
-    localStorage: { getItem: () => null }, HTMLInputElement: Input,
+    localStorage: { getItem: key => saved[key] ?? null }, HTMLInputElement: Input,
     Event: class { constructor(type) { this.type = type; } } };
   vm.runInNewContext(source.replace("  const style = document.createElement('style');", hooks), context);
   return { fixture, advisor: context.advisor, panel, tiles, document, listeners };
@@ -83,6 +94,49 @@ function resourceBar(text, attributes = {}) {
 }
 
 for (const edition of ['web', 'pda']) {
+  test(`${edition}: gain preview styling excludes both restricted tile classes`, () => {
+    const source = readFileSync(join(__dirname, edition, `gym_advisor_${edition}.js`), 'utf8');
+    const selector = source.match(/([^\n{}]+)::after\s*\{\s*content:attr\(data-tga-gain\)/)?.[1].trim();
+    assert.equal(selector, '#gymroot li[data-tga-gain]:not(.tt-gym-locked):not(.tga-blocked)');
+  });
+
+  test(`${edition}: dedicated responsive value takes precedence and rejects malformed content`, () => {
+    const { fixture, advisor } = loadAdvisor(edition);
+    fixture.happyText = 'Happy: 4,000 / 5,025';
+    fixture.bars = [resourceBar('3,000 / 5,025')];
+    for (const [text, expected] of [
+      ['5025', 5025], ['5,025 / 5,025', 5025], ['0', 0],
+      ['99,999 / 5,025', 99999], [' 1,234 ', 1234]
+    ]) {
+      fixture.valueText = text;
+      assert.equal(advisor.readCurrentPage().happy, expected);
+      assert.equal(advisor.readCurrentPage().happyEstimated, false);
+    }
+    fixture.happyText = '';
+    fixture.bars = [];
+    for (const text of ['', ' ', '50%', 'Maximum: 5,025', 'level 500', '1,2', '1 / ?', '/ 5,025']) {
+      fixture.valueText = text;
+      assert.equal(advisor.readCurrentPage().happyEstimated, true, text);
+    }
+    fixture.valueText = null;
+    assert.equal(advisor.readCurrentPage().happyEstimated, true);
+  });
+
+  test(`${edition}: responsive transitions and missing values recover on refresh`, () => {
+    const { fixture, advisor, panel } = loadAdvisor(edition);
+    fixture.happyText = '';
+    for (const [text, expected, estimated] of [
+      ['2,000 / 5,025', 2000, false], ['1500', 1500, false],
+      [null, 5025, true], ['0', 0, false], ['6,000 / 5,025', 6000, false]
+    ]) {
+      fixture.valueText = text;
+      advisor.refresh();
+      assert.equal(advisor.nativeData.happy, expected);
+      assert.equal(advisor.nativeData.happyEstimated, estimated);
+      assert.equal(panel.querySelector('.tga-meta').textContent.includes('Happy unavailable'), estimated);
+    }
+  });
+
   for (const current of ['5,025', '99,999', '0']) {
     test(`${edition}: current happiness ${current} outside gymroot, not maximum`, () => {
       const { fixture, advisor } = loadAdvisor(edition);
@@ -122,6 +176,107 @@ for (const edition of ['web', 'pda']) {
     advisor.refresh();
     assert.equal(advisor.nativeData.happyEstimated, false);
     assert.doesNotMatch(panel.querySelector('.tga-meta').textContent, /Happy|estimating/);
+  });
+
+  test(`${edition}: conflicting membership and incomplete energy retain button ownership until safe recovery`, () => {
+    const { fixture, advisor, tiles } = loadAdvisor(edition);
+    const membership = (id, state) => ({
+      classList: ['gymButton___abc', `${state}___xyz`],
+      querySelectorAll: () => [{ className: `gym-${id}___abc` }],
+      getAttribute: () => ''
+    });
+    fixture.gymButtons = [membership(24, 'active'), membership(32, 'active')];
+    advisor.refresh();
+    assert.equal(tiles.strength.button.disabled, true);
+    fixture.gymButtons = [membership(24, 'new')];
+    fixture.energy = null;
+    advisor.refresh();
+    assert.equal(tiles.strength.button.disabled, true);
+    fixture.energy = 100;
+    tiles.strength.classList.toggle('tt-gym-locked', true);
+    advisor.refresh();
+    assert.equal(advisor.nativePlan, null);
+    assert.equal(tiles.strength.button.disabled, true);
+    fixture.gymButtons = [membership(24, 'active')];
+    advisor.refresh();
+    assert.equal(tiles.strength.button.disabled, true);
+    tiles.strength.classList.toggle('tt-gym-locked', false);
+    tiles.strength.classList.toggle('locked___native', true);
+    advisor.refresh();
+    assert.equal(tiles.strength.button.disabled, true);
+    tiles.strength.classList.toggle('locked___native', false);
+    advisor.refresh();
+    assert.equal(tiles.strength.button.disabled, false);
+  });
+
+  test(`${edition}: stacking blocks controls, survives replacement, and restores recommendations`, () => {
+    const { fixture, advisor, tiles, listeners } = loadAdvisor(edition);
+    assert.equal(advisor.stacking, false);
+    advisor.override = true;
+    tiles.defense.button.disabled = true;
+    tiles.speed.classList.toggle('tt-gym-locked', true);
+    advisor.refresh();
+    assert.ok(advisor.nativePlan);
+    advisor.stacking = true;
+    const writes = fixture.writes.length;
+    advisor.refresh();
+    assert.ok(Object.values(tiles).every(tile => tile.button.disabled));
+    assert.equal(advisor.nativePlan, null);
+    assert.equal(fixture.writes.length, writes);
+    assert.ok(Object.values(tiles).every(tile => !tile.attributes.has('data-tga-gain')));
+    const replacement = { textContent: 'Train', value: '', tagName: 'BUTTON', disabled: false, dataset: {},
+      closest: () => tiles.strength };
+    tiles.strength.button = replacement;
+    // Model a new native button before the observer's scheduled refresh.
+    let prevented = false;
+    const event = { type: edition === 'pda' ? 'touchstart' : 'click',
+      target: { closest: () => replacement }, preventDefault() { prevented = true; }, stopImmediatePropagation() {} };
+    listeners.get(event.type)(event);
+    assert.equal(prevented, true);
+    advisor.stacking = false;
+    advisor.refresh();
+    assert.equal(tiles.defense.button.disabled, true);
+    assert.equal(tiles.speed.button.disabled, true);
+    assert.ok(advisor.nativePlan);
+    assert.equal(loadAdvisor(edition, { 'likidy-gym-war-stacking-v1': 'true' }).advisor.stacking, true);
+  });
+
+  test(`${edition}: stacking and membership notices coexist and stacking notice is removed`, () => {
+    const { advisor, panel, document } = loadAdvisor(edition);
+    const order = [];
+    function element(tag) {
+      return { tag, id: '', dataset: {}, children: [], textContent: '',
+        setAttribute() {}, appendChild(child) { this.children.push(child); },
+        replaceChildren() { this.children = []; },
+        remove() { const i = order.indexOf(this); if (i >= 0) order.splice(i, 1); },
+        get nextElementSibling() { const i = order.indexOf(this); return i < 0 ? null : order[i + 1] ?? null; },
+        insertAdjacentElement(_where, child) { child.remove(); order.splice(order.indexOf(this), 0, child); }
+      };
+    }
+    const list = element('ul');
+    order.push(list);
+    panel.parentElement = { querySelector: () => list };
+    document.createElement = element;
+    document.getElementById = id => order.find(node => node.id === id) ?? null;
+    advisor.stacking = true;
+    advisor.renderMembershipAlerts(panel, { 15: '$3,000,000' });
+    advisor.renderWarStackingNotice(panel);
+    advisor.renderMembershipAlerts(panel, { 15: '$3,000,000' });
+    advisor.renderWarStackingNotice(panel);
+    assert.deepEqual(order.map(node => node.id), ['tga-war-stacking-alert', 'tga-membership-alert', '']);
+    advisor.stacking = false;
+    advisor.renderWarStackingNotice(panel);
+    assert.deepEqual(order.map(node => node.id), ['tga-membership-alert', '']);
+  });
+
+  test(`${edition}: decimal readings and gain preview retain precision`, () => {
+    const { fixture, advisor, tiles } = loadAdvisor(edition);
+    fixture.valueText = '5,025.75 / 9,999.5';
+    tiles.strength.value = 1234.56;
+    advisor.refresh();
+    assert.equal(advisor.nativeData.happy, 5025.75);
+    assert.equal(advisor.nativeData.stats.strength, 1234.56);
+    assert.match(tiles.strength.attributes.get('data-tga-gain'), /Est\. \+[\d,]+\.\d{2} STR/);
   });
 
   test(`${edition}: happiness changes recalculate plans and gain previews`, () => {
