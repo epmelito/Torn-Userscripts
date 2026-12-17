@@ -57,7 +57,7 @@
             assignment: { profiles: [profile], order: [{ stat: statName }], stat: statName, target: { lower: number, upper: number }, complete: bool, tier: number, routeStatus: enumOf('supported', 'conditional', 'partial'), fixedEnergy: number, reservedEnergy: number },
             localLimit: limitEvidence, globalLimit: limitEvidence, selectionLimit: limitEvidence, detailLimit: limitEvidence, selectiveCoverage: bool,
             budgetUsed: limits, budgetLimit: limits, exhausted: bool, conditional: bool },
-          training: { stage: enumOf('authorization', 'dispatch', 'outcome', 'settlement'), status: 'code', reason: 'code', source: enumOf('previously-observed'), action, statsBefore: stats, statsAfter: stats,
+          training: { stage: enumOf('authorization', 'dispatch', 'outcome', 'settlement'), status: 'code', reason: 'code', source: enumOf('previously-observed', 'native'), action, statsBefore: stats, statsAfter: stats,
             estimatedGain: number, observedGain: number, reportedGain: 'decimal', energyBefore: number, energyAfter: number, valuesBefore: numbers, valuesAfter: numbers, happinessBefore: number, happinessAfter: number },
           precision: { stage: enumOf('acquisition', 'invalidation'), status: 'code', reason: 'code', stats },
           lifecycle: { status: 'code', reason: 'code', previousCorrelationId: number },

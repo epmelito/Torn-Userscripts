@@ -82,6 +82,16 @@ test('contracts exclude credentials and arbitrary errors and snapshot objects', 
   assert.equal(out.events[1].data.error, 'timeout');
 });
 
+test('training outcome source survives export while unknown sources remain excluded', () => {
+  const d = createDiagnostics(); d.enable();
+  for (const source of ['native', 'previously-observed', 'SECRET'])
+    d.record('training', { stage: 'outcome', status: 'estimated', source });
+  const events = read(d).events;
+  assert.equal(events[0].data.source, 'native');
+  assert.equal(events[1].data.source, 'previously-observed');
+  assert.equal(events[2].data.source, undefined);
+});
+
 test('normalized planner input is captured independently and replays', () => {
   const input = { stats: { strength: { kind: 'native', value: '60', protected: false },
     speed: { kind: 'native', value: '420', protected: true }, defense: { kind: 'native', value: '696969', protected: true },
@@ -110,12 +120,15 @@ test('standalone Web and PDA expose the same diagnostic contract', () => {
     const recorded = [];
     const d = runtime.createDiagnostics({ now: () => 123, onRecorded: event => recorded.push(event) }); d.enable();
     d.record('api', { selection: 'gym', status: 'failure', error: 'network', message: 'secret' }, 1);
+    d.record('training', { stage: 'outcome', status: 'estimated', source: 'native' }, 2);
+    assert.equal(read(d).events[1].data.source, 'native');
     assert.deepEqual(recorded, read(d).events);
     return d.exportJSON();
   });
   assert.equal(exports[0], exports[1]);
   assert.equal(exports[0], (() => { const d = createDiagnostics({ now: () => 123 }); d.enable();
-    d.record('api', { selection: 'gym', status: 'failure', error: 'network' }, 1); return d.exportJSON(); })());
+    d.record('api', { selection: 'gym', status: 'failure', error: 'network' }, 1);
+    d.record('training', { stage: 'outcome', status: 'estimated', source: 'native' }, 2); return d.exportJSON(); })());
 });
 
 test('standalone runtimes expose the shared diagnostic persistence APIs', () => {
