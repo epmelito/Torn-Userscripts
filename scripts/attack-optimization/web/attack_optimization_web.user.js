@@ -173,7 +173,7 @@
     button.id = BUTTON_ID;
     button.type = 'button';
     button.textContent = 'ATTACK';
-    Object.assign(button.style, { position: 'absolute', zIndex: '2', left: '50%', bottom: '40px', transform: 'translateX(-50%)', width: '160px', maxWidth: '90%', minWidth: '0', boxSizing: 'border-box', height: '34px', border: '1px solid #656565', borderRadius: '5px', backgroundColor: '#262626', color: '#f1f1f1', font: '600 13px/1.2 Arial,sans-serif', boxShadow: 'none', textTransform: 'uppercase', opacity: '1', animation: 'none', transition: 'none' });
+    Object.assign(button.style, { position: 'absolute', zIndex: '2', left: '50%', top: '6px', transform: 'translateX(-50%)', width: '160px', maxWidth: '90%', minWidth: '0', boxSizing: 'border-box', height: '34px', border: '1px solid #656565', borderRadius: '5px', backgroundColor: '#262626', color: '#f1f1f1', font: '600 13px/1.2 Arial,sans-serif', boxShadow: 'none', textTransform: 'uppercase', opacity: '1', animation: 'none', transition: 'none' });
     const targetRoute = location.pathname + location.search;
     button.dataset.attackRoute = targetRoute;
     button.addEventListener('click', event => {

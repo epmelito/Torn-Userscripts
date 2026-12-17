@@ -134,7 +134,7 @@ try {
     check(button.left >= panel.left && button.right <= panel.right && button.top >= panel.top && button.bottom <= panel.bottom, 'button inside panel at ' + width + 'px');
     const strip = defenderWindow.querySelector('.nativeStatusStrip___fixture').getBoundingClientRect();
     check(button.bottom <= strip.top - 6, 'button clears represented status strip at ' + width + 'px');
-    check(button.top >= defenderWindow.querySelector('.characterFeet___fixture').getBoundingClientRect().bottom, 'button remains below represented feet');
+    check(Math.abs(button.top - panel.top - 6) < 1 && Math.abs((button.left + button.right) - (panel.left + panel.right)) < 1, 'button top centered at ' + width + 'px');
   }
   defenderWindow.style.width = '';
   const controllerRect = controller.getBoundingClientRect();
@@ -182,7 +182,7 @@ try {
     check(buttons.length === 1 && buttons[0].parentElement === expected, 'reconcile ' + (narrow ? 'shared' : 'desktop'));
     const strip = expected.querySelector('.nativeStatusStrip___fixture').getBoundingClientRect();
     check(buttons[0].getBoundingClientRect().bottom <= strip.top - 6, 'button clears represented status strip after replacement');
-    check(buttons[0].getBoundingClientRect().top >= expected.querySelector('.characterFeet___fixture').getBoundingClientRect().bottom, 'button stays below represented feet after replacement');
+    check(Math.abs(buttons[0].getBoundingClientRect().top - expected.getBoundingClientRect().top - 6) < 1, 'button stays at top after replacement');
     const nativeStart = root.querySelector('.dialogButtons___a button');
     check(action(root, document) === nativeStart, 'entry selection after replacement');
     nativeStart.disabled = true; check(action(root, document) === null, 'blocked entry after replacement'); nativeStart.disabled = false;

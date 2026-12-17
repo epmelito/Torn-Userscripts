@@ -129,7 +129,7 @@
             display.setAttribute('role', 'timer');
             display.setAttribute('aria-live', 'off');
             display.style.cssText = [
-                'position:absolute', 'left:50%', 'top:6px', 'transform:translateX(-50%)',
+                'position:absolute', 'left:50%', 'bottom:65px', 'transform:translateX(-50%)',
                 'width:160px', 'max-width:90%', 'min-width:0', 'box-sizing:border-box', 'pointer-events:none',
                 'z-index:2', 'height:34px', 'display:flex',
                 'justify-content:center', 'align-items:center',

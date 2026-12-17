@@ -190,7 +190,7 @@ test('mount uses the defender window and never duplicates', () => {
   f.doc.getElementById = () => created;
   f.doc.createElement = () => ({ style: {}, dataset: {}, addEventListener(type, fn) { this.listener = fn; } });
   assert.equal(mount(f.doc, route), true); assert.equal(created.textContent, 'ATTACK');
-  assert.deepEqual(created.style, { position: 'absolute', zIndex: '2', left: '50%', bottom: '40px', transform: 'translateX(-50%)', width: '160px', maxWidth: '90%', minWidth: '0', boxSizing: 'border-box', height: '34px', border: '1px solid #656565', borderRadius: '5px', backgroundColor: '#262626', color: '#f1f1f1', font: '600 13px/1.2 Arial,sans-serif', boxShadow: 'none', textTransform: 'uppercase', opacity: '1', animation: 'none', transition: 'none' });
+  assert.deepEqual(created.style, { position: 'absolute', zIndex: '2', left: '50%', top: '6px', transform: 'translateX(-50%)', width: '160px', maxWidth: '90%', minWidth: '0', boxSizing: 'border-box', height: '34px', border: '1px solid #656565', borderRadius: '5px', backgroundColor: '#262626', color: '#f1f1f1', font: '600 13px/1.2 Arial,sans-serif', boxShadow: 'none', textTransform: 'uppercase', opacity: '1', animation: 'none', transition: 'none' });
   assert.equal(mount(f.doc, route), false);
   const start = f.setup(element('Start fight')); start.submit = true; f.buttons = [start]; f.dialog = true;
   created.listener({ isTrusted: true, detail: 1, stopImmediatePropagation() {} }); assert.equal(start.clicks, 1);
