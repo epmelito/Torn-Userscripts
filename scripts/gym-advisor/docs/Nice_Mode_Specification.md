@@ -186,6 +186,10 @@ Browser benchmark medians were 35.3 ms for the recorded-account fixture and 30.3
 
 Live Torn performance, peak memory, high-stat search coverage and PDA verification remain outstanding. The interface must use current top-level affordability, not historical affordability in cached supporting evidence. Nice remains dormant pending its interface and training protection.
 
+### WP04.3b intermediate settlement barrier
+
+Nice creates the shared training-settlement controller for an authorized manual action in both editions. Pending and unresolved actions block further Nice authorization and planning; native success indicators, animated values, timeout and acknowledgement alone cannot clear the barrier. After the 30-second settlement timeout, Check again can acquire current precision using the section 5 contract. A later matching native observation and explicit Resume planning retire the original action as unresolved and revalidate the next plan; they do not prove execution or settlement. The action-specific candidate lookup does not yet establish local action ownership or supply final evidence. Current precision retains the approved no-undetected-fractional-change assumption. Live Web/PDA behavior, log latency and performance remain unverified.
+
 ### WP04.3 integrated verification checkpoint
 
 **Development checkpoint, December 2026.** Web persistent diagnostics, native gym recognition and the revised Settings wording are live verified. The shared training-settlement and native-result acquisition foundations are independently accepted. Web normal-mode settlement, including corrections W01–W06, is accepted offline; final live verification is pending while the user stacks energy for war. The latest full regression run passed 460 tests with two skipped. These results do not accept PDA settlement, Nice settlement or WP05.

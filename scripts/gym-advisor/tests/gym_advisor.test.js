@@ -79,7 +79,7 @@ function loadAdvisor(edition, saved = {}, pdaBridge = false, pdaKey = null) {
       get textContent() { return [this._text, ...this.children.map(child => child.textContent)].join(' '); },
       set textContent(value) { this._text = value; }, attributes: {},
       appendChild(child) { this.children.push(child); }, setAttribute(name, value) { this.attributes[name] = value; },
-      getAttribute(name) { return this.attributes[name] ?? null; }, addEventListener() {} }),
+      getAttribute(name) { return this.attributes[name] ?? null; }, addEventListener(type, handler) { this['on' + type] = handler; } }),
     body: { get innerText() { return `${gym.innerText}\n${fixture.happyText}`; } },
     getElementById: () => panel,
     querySelector(selector) {
@@ -707,6 +707,63 @@ test('pda discards delayed planning after the native snapshot changes', async ()
   assert.equal(advisor.niceResult.status, 'qualified');
 });
 
+for (const edition of ['web', 'pda']) test(`${edition}: unresolved recovery controls reflect validated current precision`, () => {
+  const { advisor, panel } = loadAdvisor(edition);
+  const stats = Object.fromEntries(['strength', 'speed', 'defense', 'dexterity'].map(key => [key, { value: '100' }]));
+  const snapshot = { stats, activeGym: 2, energy: 100 };
+  const session = { enabled: true, recoveryReady: false, observe: () => snapshot, evidenceFresh: () => false };
+  advisor.niceIntegration = { enabled: true, session, controller: {}, result: { status: 'training-outcome-unresolved' }, snapshot };
+  advisor.updateNice(panel, advisor.readCurrentPage());
+  const view = panel.querySelector('.tga-nice');
+  assert(view.children.some(child => child.textContent === 'Check again'));
+  assert(!view.children.some(child => child.textContent === 'Resume planning'));
+  session.recoveryReady = true; advisor.updateNice(panel, advisor.readCurrentPage());
+  assert(view.children.some(child => child.textContent === 'Resume planning'));
+  assert(view.children.some(child => child.textContent === 'Current stat verified. Resume planning.'));
+});
+
+for (const edition of ['web', 'pda']) test(`${edition}: production controls recover current precision without settling the action`, async () => {
+  const { fixture, advisor, panel, tiles, listeners } = loadAdvisor(edition);
+  const { createNiceSession } = require('../src/nice-session');
+  const stats = Object.fromEntries(['strength', 'speed', 'defense', 'dexterity'].map(key => [key, { kind: 'native', value: key === 'strength' ? '300' : '100', protected: false }]));
+  const gym = { id: 2, name: "George's", energy: 10, available: true, dots: { strength: 2 } };
+  let time = 100000, plans = 0;
+  let page = { account: 1, view: {}, route: '/gym.php', energy: 100, energyMax: 150, happiness: 5000,
+    stats, success: { strength: false }, gyms: [gym], activeGym: 2 };
+  const requests = [], categories = ['faction','job','property','education','enhancer','book','stock','merit'];
+  const session = createNiceSession({ read: () => page, readKey: () => 'abcdefghijklmnop', now: () => time, monotonicNow: () => time,
+    diagnostics: advisor.diagnostics, parsePerks: () => ({ factors: { strength: 1, speed: 1, defense: 1, dexterity: 1 }, unknown: [] }),
+    request: async path => { requests.push(path);
+      if (path === '/v2/key/info') return { info: { selections: { user: ['basic','gym','perks','log'] }, access: { log: { custom_permissions: false } } } };
+      if (path === '/v2/user/basic') return { profile: { id: 1 } };
+      if (path.startsWith('/v2/user/perks')) return { perks: Object.fromEntries(categories.map(x => [x, []])) };
+      if (path.startsWith('/v2/user/gym')) return { gym: { id: 2, unlocked_gyms: [{ id: 2, available: true }] } };
+      return { log: [{ id: 'later', timestamp: 101, details: { id: 5300 }, data: { gym: 2, trains: 1, energy_used: 10, strength_before: '300.1', strength_after: 301.25 } }] };
+    }, plan: () => { plans++; return { status: 'candidate', phase: 'progression', recommendation: { stat: 'strength', affordable: true, action: { gym, count: 1, cost: 10 } } }; } });
+  advisor.diagnostics.enable(); session.enable(); const result = await session.calculate({}); const snapshot = session.observe();
+  const controller = { calculate: options => session.calculate(options) };
+  advisor.niceIntegration = { enabled: true, session, controller, result, snapshot };
+  tiles.strength.input.value = '1'; const button = tiles.strength.button; let blocked = false;
+  listeners.get('click')({ type: 'click', isTrusted: true, target: { closest: () => button }, preventDefault() { blocked = true; }, stopImmediatePropagation() {} });
+  assert.equal(blocked, false); assert.equal(session.hasTrainingIntent, true); const beforePlans = plans;
+  time += 30000; const waiting = await session.calculate({}); assert.equal(waiting.status, 'training-outcome-unresolved');
+  advisor.niceIntegration = { enabled: true, session, controller, result: waiting, snapshot: session.observe() };
+  advisor.updateNice(panel, advisor.readCurrentPage());
+  const check = panel.querySelector('.tga-nice').children.find(child => child.textContent === 'Check again'); assert(check?.onclick); check.onclick();
+  await new Promise(resolve => setImmediate(resolve)); fixture.flushRefresh();
+  assert.equal(requests.filter(path => path.includes('/user/log?')).length, 1);
+  assert.equal(session.recoveryReady, false); assert.equal(plans, beforePlans);
+  time++; page = { ...page, energy: 90, stats: { ...page.stats, strength: { ...page.stats.strength, value: '301' } } };
+  fixture.energy = 90; tiles.strength.value = 301; advisor.refresh(); await new Promise(resolve => setImmediate(resolve)); fixture.flushRefresh();
+  assert.equal(session.recoveryReady, true); assert.equal(session.hasTrainingIntent, true);
+  const resume = panel.querySelector('.tga-nice').children.find(child => child.textContent === 'Resume planning'); assert(resume?.onclick); resume.onclick();
+  await new Promise(resolve => setImmediate(resolve)); fixture.flushRefresh();
+  assert.equal(session.hasTrainingIntent, false); assert(plans > beforePlans);
+  const events = JSON.parse(advisor.diagnostics.exportJSON()).events;
+  assert(events.some(e => e.type === 'training' && e.data.status === 'unresolved'));
+  assert(!events.some(e => e.type === 'training' && e.data.status === 'confirmed'));
+});
+
 test('pda qualification suspends recommendations and keeps controls protected', () => {
   const { advisor, panel, tiles } = loadAdvisor('pda');
   const snapshot = { activeGym: 2, energy: 100, stats: Object.fromEntries(
@@ -1174,7 +1231,7 @@ for (const edition of ['web', 'pda']) test(`${edition}: Nice intent survives nor
     happiness: 5000, energy: 100, energyMax: 150, activeGym: 2,
     gyms: [{ id: 2, energy: 5, available: true, dots: { strength: 2 } }] };
   const session = api.createNiceSession({ read: () => page, readKey: () => '', request: async () => ({}), parsePerks: () => ({}) });
-  session.enable(); session.trainingStarted('strength');
+  session.enable(); session.trainingStarted('strength', { gym: { id: 2 }, count: 1, cost: 5 });
   advisor.niceState = { session, authorization: null };
   advisor.pendingTraining.set('strength', { before: { energy: 100, stats: { strength: 100 } }, at: Date.now() });
   page = { ...page, energy: 95, stats: { ...stats, strength: { ...stats.strength, value: '101' } } };
@@ -1183,7 +1240,7 @@ for (const edition of ['web', 'pda']) test(`${edition}: Nice intent survives nor
   assert.equal((await session.calculate({})).status, 'awaiting-training-outcome');
   page = { ...page, success: { strength: true } };
   advisor.trackTrainingCompletion({ energy: 95, stats: { strength: 101 }, gym: { energy: 5 } });
-  assert.equal((await session.calculate({})).status, 'missing-api-key');
+  assert.equal((await session.calculate({})).status, 'awaiting-training-outcome');
 });
 
 for (const edition of ['web', 'pda']) test(`${edition}: mode exit and reentry retain the unresolved session intent`, async () => {
@@ -1195,7 +1252,7 @@ for (const edition of ['web', 'pda']) test(`${edition}: mode exit and reentry re
     happiness: 5000, energy: 100, energyMax: 150, activeGym: 2,
     gyms: [{ id: 2, energy: 5, available: true, dots: { strength: 2 } }] };
   const session = api.createNiceSession({ read: () => page, readKey: () => '', request: async () => ({}), parsePerks: () => ({}) });
-  session.enable(); session.trainingStarted('strength');
+  session.enable(); session.trainingStarted('strength', { gym: { id: 2 }, count: 1, cost: 5 });
   advisor.niceIntegration = { enabled: true, session, controller: { disable: () => session.disable() } };
   advisor.setNiceEnabled(false);
   advisor.setNiceEnabled(true);
@@ -1326,7 +1383,7 @@ for (const edition of ['web', 'pda']) test(`${edition}: observer-driven delayed 
     happiness: 5000, energy: 100, energyMax: 150, activeGym: 2,
     gyms: [{ id: 2, energy: 5, available: true, dots: { strength: 2 } }] };
   const session = api.createNiceSession({ read: () => page, readKey: () => '', request: async () => ({}), parsePerks: () => ({}) });
-  session.enable(); session.trainingStarted('strength', { cost: 5 });
+  session.enable(); session.trainingStarted('strength', { gym: { id: 2 }, count: 1, cost: 5 });
   const snapshot = session.observe();
   advisor.niceIntegration = { enabled: true, session, controller: { calculate: options => session.calculate(options) },
     result: { status: 'awaiting-training-outcome' }, snapshot };
@@ -1349,8 +1406,8 @@ for (const edition of ['web', 'pda']) test(`${edition}: observer-driven delayed 
   page = { ...page, success: { strength: true } };
   advisor.handleGymMutations([{ type: 'attributes', attributeName: 'class', oldValue: tiles.strength.className, target: tiles.strength }]);
   fixture.flushRefresh();
-  assert.equal(session.hasTrainingIntent, false);
-  assert.equal((await session.calculate({})).status, 'missing-api-key');
+  assert.equal(session.hasTrainingIntent, true);
+  assert.equal((await session.calculate({})).status, 'awaiting-training-outcome');
 });
 
 for (const edition of ['web', 'pda']) test(`${edition}: availability transitions update readiness and preserve authorization`, () => {
@@ -1531,7 +1588,7 @@ for (const edition of ['web', 'pda']) test(`${edition}: return revalidates chang
 
 for (const edition of ['web', 'pda']) test(`${edition}: suspension keeps unresolved training intent protected`, async () => {
   const h = await focusHarness(edition);
-  assert.equal(h.session.trainingStarted('strength', { cost: 10 }), true);
+  assert.equal(h.session.trainingStarted('strength', { gym: { id: 2 }, count: 2, cost: 10 }), true);
   h.advisor.niceIntegration = { enabled: true, session: h.session, controller: h.controller,
     result: { status: 'awaiting-training-outcome' }, snapshot: h.session.observe(), authorization: null };
   h.fixture.focused = false; h.windowListeners.get('blur')();
@@ -2365,12 +2422,14 @@ for (const edition of ['web', 'pda']) test(`${edition}: enabling after an actual
   let blocked = false;
   listeners.get('click')({ type: 'click', isTrusted: true, target: { closest: () => control }, preventDefault() { blocked = true; }, stopImmediatePropagation() {} });
   assert.equal(blocked, false);
+  listeners.get('click')({ type: 'click', isTrusted: true, target: { closest: () => control }, preventDefault() { blocked = true; }, stopImmediatePropagation() {} });
+  assert.equal(blocked, true);
   page = { ...page, energy: 5, success: { strength: true }, stats: { ...page.stats, strength: { ...page.stats.strength, value: '61' } } };
-  assert(session.recordTraining());
+  assert.equal(session.recordTraining(), false);
   const events = JSON.parse(advisor.diagnostics.exportJSON()).events;
   assert(events.some(e => e.type === 'decision' && e.data.source === 'previously-calculated' && e.correlationId === id));
   assert(events.some(e => e.type === 'training' && e.data.status === 'consumed' && e.correlationId === id));
-  assert(events.some(e => e.type === 'training' && e.data.status === 'confirmed' && e.correlationId === id));
+  assert(!events.some(e => e.type === 'training' && e.data.status === 'confirmed' && e.correlationId === id));
 });
 
 for (const edition of ['web', 'pda']) test(`${edition}: active Nice validates replacements transactionally and accepts broader permissions`, async () => {
