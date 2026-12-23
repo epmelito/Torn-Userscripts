@@ -1,13 +1,14 @@
 // ==UserScript==
 // @name         Likidy's Attack Hospital Timer
 // @namespace    ej.torn.attack-hospital-timer
-// @version      1.1.0
-// @description  Shows an attack target's hospital countdown in the character window.
+// @version      1.2.0
+// @description  Shows hospital countdowns for attack targets and your own status on My Faction.
 // @match        https://www.torn.com/*
 // @run-at       document-idle
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_registerMenuCommand
+// @grant        GM_addValueChangeListener
 // @grant        GM_xmlhttpRequest
 // @connect      api.torn.com
 // ==/UserScript==
@@ -16,6 +17,7 @@
     'use strict';
 
     const storageKey = 'ej_hospital_timer_public_key';
+    const personalSettingKey = 'ej_personal_hospital_enabled';
     const displayId = 'ej-attack-hospital-countdown';
     const refreshMs = 30_000;
     const retryMs = 45_000;
@@ -82,8 +84,206 @@
         return h ? `${h}:${m}:${s}` : `${m}:${s}`;
     }
 
+    function createPersonalTimer(env) {
+        const { document: doc, window: win, now, getValue, setValue, listen } = env;
+        let enabled = getValue(personalSettingKey, false) === true, settingsChanged = null;
+        let active = false, timer = null, observer = null, observerRoot = null, observedFaction = null, observedHeader = null;
+        let faction = null, header = null, heading = null, links = null, divider = null, display = null, layoutHeader = null, layoutStyle = null;
+        let key = null, storageLength = -1, raw = null, until = null, nextDiscovery = 0, storageUnavailable = false;
+
+        function inScope() {
+            const url = new URL(win.location.href);
+            return url.hostname === 'www.torn.com' && url.pathname === '/factions.php' && url.searchParams.get('step') === 'your';
+        }
+        function removeDisplay() {
+            if (display) display.remove();
+            display = null;
+            if (layoutHeader) layoutHeader.removeAttribute('data-ej-personal-hospital');
+            layoutHeader = null;
+            if (layoutStyle) layoutStyle.remove();
+            layoutStyle = null;
+        }
+        function stop() {
+            active = false;
+            if (timer !== null) win.clearTimeout(timer);
+            timer = null;
+            observer?.disconnect(); observer = null; observerRoot = null; observedFaction = null; observedHeader = null;
+            faction = null; header = null; heading = null; links = null; divider = null; removeDisplay();
+            key = null; storageLength = -1; raw = null; until = null; nextDiscovery = 0; storageUnavailable = false;
+        }
+        function readExpiry() {
+            if (storageUnavailable && now() < nextDiscovery) return;
+            try {
+                const storage = win.sessionStorage;
+                const length = storage.length;
+                let value = key === null ? null : storage.getItem(key);
+                if (now() >= nextDiscovery || (key !== null && (value === null || length !== storageLength))) {
+                    const matches = [];
+                    for (let i = 0; i < length; i++) {
+                        const candidate = storage.key(i);
+                        if (/^sidebarData\d+$/.test(candidate || '')) matches.push(candidate);
+                    }
+                    storageLength = length; nextDiscovery = now() + 10000;
+                    const nextKey = matches.length === 1 ? matches[0] : null;
+                    if (nextKey !== key) { key = nextKey; raw = null; until = null; }
+                    value = key === null ? null : storage.getItem(key);
+                }
+                storageUnavailable = false;
+                if (value === null) { raw = null; until = null; return; }
+                if (value === raw) return;
+                raw = value; until = null;
+                let parsed;
+                try { parsed = JSON.parse(value); } catch (_) { return; }
+                const icons = parsed?.statusIcons?.icons;
+                if (!icons || typeof icons !== 'object' || Array.isArray(icons)) return;
+                const hospital = icons.hospital;
+                if (!hospital || typeof hospital !== 'object') return;
+                const expiry = hospital.timerExpiresAt;
+                if (Number.isSafeInteger(expiry) && expiry > 0) until = expiry;
+            } catch (_) { key = null; storageLength = -1; raw = null; until = null; storageUnavailable = true; nextDiscovery = now() + 10000; }
+        }
+        function reconcileHeader() {
+            if (!active) return;
+            if (!faction?.isConnected) faction = doc.querySelector('#factions');
+            const root = faction?.parentElement || null;
+            const next = faction?.querySelector(':scope > .content-title') || null;
+            if (header !== next) { removeDisplay(); header = next; }
+            heading = header?.querySelector(':scope > #skip-to-content') || null;
+            links = header?.querySelector(':scope > .links-top-wrap') || null;
+            divider = header?.querySelector(':scope > hr.page-head-delimiter') || null;
+            if (root !== observerRoot || faction !== observedFaction || header !== observedHeader) {
+                observer?.disconnect(); observer = null; observerRoot = root; observedFaction = faction; observedHeader = header;
+                if (root) {
+                    observer = new win.MutationObserver(() => { reconcileHeader(); render(); });
+                    observer.observe(root, { childList: true });
+                    observer.observe(faction, { childList: true });
+                    if (header) observer.observe(header, { childList: true });
+                }
+            }
+        }
+        function render() {
+            if (!header || !heading || !links || !divider || !until || until <= Math.floor(now() / 1000)) { removeDisplay(); return; }
+            if (heading.nextElementSibling !== links) {
+                if (!display || heading.nextElementSibling !== display || display.nextElementSibling !== links) removeDisplay();
+                if (!display) return;
+            }
+            if (!display) {
+                display = doc.createElement('span');
+                display.id = 'ej-personal-hospital-countdown';
+                display.style.cssText = 'min-width:0;overflow:hidden;text-align:center;font:600 12px/1.5 Arial,sans-serif;white-space:nowrap;';
+                layoutStyle = doc.createElement('style');
+                layoutStyle.textContent = `[data-ej-personal-hospital] { display:grid !important; grid-template-columns:max-content minmax(0,1fr) max-content; }
+[data-ej-personal-hospital] > #skip-to-content { grid-area:1 / 1; align-self:baseline; }
+[data-ej-personal-hospital] > .links-top-wrap { grid-area:1 / 3; }
+[data-ej-personal-hospital] > .clear { display:none; }
+[data-ej-personal-hospital] > hr.page-head-delimiter { grid-area:2 / 1 / 3 / 4; width:100%; box-sizing:border-box; align-self:center; }
+[data-ej-personal-hospital] > #ej-personal-hospital-countdown { grid-area:1 / 2; align-self:baseline; }`;
+                doc.head.appendChild(layoutStyle);
+                layoutHeader = header; layoutHeader.setAttribute('data-ej-personal-hospital', '');
+                header.insertBefore(display, links);
+            }
+            const seconds = until - Math.floor(now() / 1000);
+            const text = `Hospital: ${format(seconds)}`;
+            if (display.textContent !== text) display.textContent = text;
+            const color = seconds > 1200 ? '#fb923c' : '#4ade80';
+            if (display.dataset.color !== color) { display.style.color = color; display.dataset.color = color; }
+        }
+        function tick() {
+            timer = null;
+            if (!active) return;
+            if (!inScope() || doc.visibilityState !== 'visible') { stop(); return; }
+            readExpiry();
+            if (!faction?.isConnected) reconcileHeader();
+            render();
+            timer = win.setTimeout(tick, 1000 - now() % 1000);
+        }
+        function navigate() {
+            if (!enabled) return;
+            if (!inScope() || doc.visibilityState !== 'visible') { stop(); return; }
+            if (!active) { active = true; tick(); }
+            else { readExpiry(); reconcileHeader(); render(); }
+        }
+        function applyEnabled(value) {
+            if (enabled === value) return;
+            enabled = value;
+            if (enabled) navigate(); else stop();
+            settingsChanged?.(enabled);
+        }
+        listen(personalSettingKey, (_key, _old, value) => applyEnabled(value === true));
+        return {
+            navigate, visibility: navigate,
+            isEnabled: () => enabled,
+            setEnabled(value) { const next = value === true; applyEnabled(next); setValue(personalSettingKey, next); },
+            onSettingsChange(callback) { settingsChanged = callback; }
+        };
+    }
+
+    function createProfileSettings(env, personal) {
+        const { document: doc, window: win } = env;
+        const id = 'ej-attack-hospital-timer-settings';
+        let bootstrap = null, checkbox = null, panel = null;
+        function remove() {
+            checkbox = null;
+            panel?.remove(); panel = null;
+        }
+        function profileState() {
+            const url = new URL(win.location.href);
+            if (url.hostname !== 'www.torn.com' || url.pathname !== '/profiles.php') return { status: 'other' };
+            const ids = url.searchParams.getAll('XID');
+            if (ids.length !== 1 || !/^[1-9]\d*$/.test(ids[0])) return { status: 'other' };
+            const links = doc.querySelectorAll('[class^="menuInfoRow___"] a[class^="menuValue___"], [class*=" menuInfoRow___"] a[class^="menuValue___"], [class^="menuInfoRow___"] a[class*=" menuValue___"], [class*=" menuInfoRow___"] a[class*=" menuValue___"]');
+            if (links.length !== 1) return { status: 'pending' };
+            let own;
+            try { own = new URL(links[0].href, 'https://www.torn.com'); } catch (_) { return { status: 'pending' }; }
+            const ownIds = own.searchParams.getAll('XID');
+            if (own.origin !== 'https://www.torn.com' || own.pathname !== '/profiles.php' || ownIds.length !== 1 || !/^[1-9]\d*$/.test(ownIds[0])) return { status: 'pending' };
+            if (ownIds[0] !== ids[0]) return { status: 'other' };
+            const root = one(doc, '#profileroot');
+            const container = root && one(root, '.user-profile');
+            const anchor = container && one(container, ':scope > .medals-wrapper');
+            return anchor ? { status: 'ready', anchor } : { status: 'pending' };
+        }
+        function mount(anchor) {
+            const existing = doc.querySelectorAll(`[id="${id}"]`);
+            if (existing.length === 1 && existing[0].parentElement === anchor.parentElement && existing[0] === panel) return;
+            remove();
+            for (const node of existing) node.remove();
+            panel = doc.createElement('details'); panel.id = id;
+            panel.style.cssText = 'display:block;width:100%;box-sizing:border-box;margin:10px 0;padding:15px;background:#333;color:#ccc;border:1px solid #444;border-radius:5px;font:12px Arial,sans-serif;';
+            const summary = doc.createElement('summary'); summary.textContent = 'Attack Hospital Timer Settings';
+            summary.style.cssText = 'font-weight:700;line-height:12px;cursor:pointer;'; panel.appendChild(summary);
+            const note = doc.createElement('p'); note.textContent = 'Changes save automatically and apply immediately.';
+            note.style.cssText = 'color:#aaa;margin:12px 0 8px;line-height:1.4;'; panel.appendChild(note);
+            const row = doc.createElement('label'); row.style.cssText = 'display:flex;align-items:center;flex-wrap:wrap;gap:4px 6px;margin:6px 0;min-height:28px;';
+            checkbox = doc.createElement('input'); checkbox.type = 'checkbox'; checkbox.checked = personal.isEnabled();
+            checkbox.addEventListener('change', () => personal.setEnabled(checkbox.checked));
+            const label = doc.createElement('span'); label.textContent = 'Personal hospital timer';
+            row.appendChild(checkbox); row.appendChild(label); panel.appendChild(row); anchor.before(panel);
+        }
+        function navigate() {
+            if (bootstrap) { bootstrap(); bootstrap = null; }
+            const state = profileState();
+            if (state.status === 'ready') { mount(state.anchor); return; }
+            remove();
+            if (state.status !== 'pending') return;
+            const route = win.location.href;
+            const observer = new win.MutationObserver(() => {
+                if (win.location.href !== route) { remove(); bootstrap?.(); bootstrap = null; return; }
+                const current = profileState();
+                if (current.status === 'pending') return;
+                if (current.status === 'ready') mount(current.anchor); else remove();
+                bootstrap?.(); bootstrap = null;
+            });
+            observer.observe(doc.documentElement, { childList: true, subtree: true });
+            const timeout = win.setTimeout(() => { observer.disconnect(); bootstrap = null; }, 15000);
+            bootstrap = () => { observer.disconnect(); win.clearTimeout(timeout); };
+        }
+        personal.onSettingsChange(value => { if (checkbox) checkbox.checked = value; });
+        return { navigate };
+    }
+
     function createTimer(env) {
-        const { document: doc, window: win, now, getValue, setValue, menu, send } = env;
+        const { document: doc, window: win, now, getValue, setValue, menu, send, personal, profileSettings } = env;
         let apiKey = String(getValue(storageKey, '') || '').trim();
         let state = fresh(null), generation = 0, request = null, display = null, displayColor = null;
         let updateTimer = null, apiTimer = null, positionTimer = null, observer = null, observerTimer = null;
@@ -300,6 +500,8 @@
             if (positionTimer === null) positionTimer = win.setTimeout(reconcile, 0);
         }
         function navigate() {
+            personal?.navigate();
+            profileSettings?.navigate();
             const target = currentTarget();
             if (target !== state.targetId) reset(target);
             else if (target && state.completed) { state.completed = false; state.nextRequest = Math.max(state.nextRequest, state.lastRequest + refreshMs); }
@@ -310,6 +512,7 @@
             boundedReconcile();
         }
         function visibility() {
+            personal?.visibility();
             if (doc.visibilityState !== 'visible') {
                 cancelTimer(updateTimer); updateTimer = null;
                 cancelTimer(apiTimer); apiTimer = null;
@@ -325,7 +528,7 @@
         });
         menu('Hospital timer: Clear API key', () => { apiKey = ''; setValue(storageKey, ''); reset(currentTarget()); });
         menu('Hospital timer: Diagnostics', () => {
-            win.alert(['Hospital timer v1.1.0', `Attack target: ${currentTarget() || 'Not detected'}`, `API key stored: ${apiKey ? 'Yes' : 'No'}`,
+            win.alert(['Hospital timer v1.2.0', `Attack target: ${currentTarget() || 'Not detected'}`, `API key stored: ${apiKey ? 'Yes' : 'No'}`,
                 `API result: ${lastApiResult}`, `Countdown active: ${state.active ? 'Yes' : 'No'}`,
                 `Character window: ${findPanel(doc) ? 'Found' : 'Not found'}`, `External timer: ${display?.isConnected ? 'Present' : 'Absent'}`,
                 `Last error: ${lastError || 'None'}`, 'This diagnostic never displays your API key.'].join('\n'));
@@ -363,8 +566,11 @@
     }
 
     if (typeof module !== 'undefined' && module.exports) {
-        module.exports = { readTargetId, findPanel, format, createTimer };
+        module.exports = { readTargetId, findPanel, format, createTimer, createPersonalTimer, createProfileSettings };
     } else {
-        createTimer({ document, window, now: Date.now, getValue: GM_getValue, setValue: GM_setValue, menu: GM_registerMenuCommand, send: GM_xmlhttpRequest });
+        const personal = createPersonalTimer({ document, window, now: Date.now, getValue: GM_getValue, setValue: GM_setValue,
+            listen: GM_addValueChangeListener });
+        const profileSettings = createProfileSettings({ document, window }, personal);
+        createTimer({ document, window, now: Date.now, personal, profileSettings, getValue: GM_getValue, setValue: GM_setValue, menu: GM_registerMenuCommand, send: GM_xmlhttpRequest });
     }
 })();

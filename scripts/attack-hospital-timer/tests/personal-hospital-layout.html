@@ -1,0 +1,51 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+.content-title { position:relative; }
+.content-title h4 { float:left; margin:0; font:700 16px/24px Arial; }
+.links-top-wrap { float:right; font:14px/24px Arial; }
+.clear { clear:both; }
+.page-head-delimiter { border:0; border-top:1px solid #888; margin:0; }
+</style>
+<div id="factions"><div class="content-title"><h4 id="skip-to-content" class="left">Faction</h4><div class="links-top-wrap"><a class="view-wars">Faction Warfare</a></div><div class="clear"></div><hr class="page-head-delimiter"></div></div>
+<pre id="result">RUNNING</pre>
+<script>window.module = { exports: {} };</script>
+<script src="../web/attack_hospital_timer_web.user.js"></script>
+<script>
+try {
+    const { createPersonalTimer } = module.exports;
+    const raw = JSON.stringify({ statusIcons: { icons: { hospital: { timerExpiresAt: 2000000000 } } } });
+    const sessionStorage = { length: 1, key: () => 'sidebarData1', getItem: () => raw };
+    const fakeWindow = { location: { href: 'https://www.torn.com/factions.php?step=your&type=1' }, sessionStorage,
+        MutationObserver, setTimeout: window.setTimeout.bind(window), clearTimeout: window.clearTimeout.bind(window) };
+    const personal = createPersonalTimer({ document, window: fakeWindow, now: () => 1999999000000,
+        getValue: () => true, setValue() {}, listen() {} });
+    personal.navigate();
+    const header = document.querySelector('.content-title'), heading = header.querySelector('h4');
+    const links = header.querySelector('.links-top-wrap');
+    const countdown = header.querySelector('#ej-personal-hospital-countdown');
+    function baseline(el) {
+        const marker = document.createElement('span');
+        marker.style.cssText = 'display:inline-block;width:0;height:0;vertical-align:baseline;';
+        el.appendChild(marker);
+        const y = marker.getBoundingClientRect().top;
+        marker.remove();
+        return y;
+    }
+    const results = [];
+    for (const width of [800, 500, 280, 210]) {
+        header.style.width = `${width}px`;
+        const h = heading.getBoundingClientRect(), l = links.getBoundingClientRect();
+        const c = countdown.getBoundingClientRect();
+        const headingBaseline = baseline(heading), countdownBaseline = baseline(countdown);
+        if (Math.abs((h.right + l.left - c.left - c.right) / 2) > 1 ||
+            c.left < h.right - 0.1 || c.right > l.left + 0.1 || Math.abs(headingBaseline - countdownBaseline) > 1) {
+            throw new Error(`Unexpected placement at ${width}px`);
+        }
+        results.push({ width, baselineDifference: countdownBaseline - headingBaseline, countdownWidth: c.width });
+    }
+    personal.setEnabled(false);
+    if (header.hasAttribute('data-ej-personal-hospital') || countdown.isConnected) throw new Error('Layout was not removed');
+    document.getElementById('result').textContent = `PASS ${JSON.stringify(results)}`;
+} catch (error) { document.getElementById('result').textContent = `FAIL ${error.stack}`; }
+</script>

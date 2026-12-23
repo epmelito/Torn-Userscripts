@@ -1,7 +1,8 @@
 # Attack Hospital Timer Web changelog
 
-## Unreleased
+## 1.2.0
 
+- Added an optional personal hospital countdown on My Faction, disabled by default and controlled independently on your own profile. It uses Torn sidebar data without additional API requests.
 - Moved the countdown to the bottom center of the character window, 65 px from the bottom; the revised position has user-confirmed visual acceptance.
 - Live responsive layouts and clearance of the opponent stat modifier row require further verification; visual acceptance does not establish functional or performance verification.
 
