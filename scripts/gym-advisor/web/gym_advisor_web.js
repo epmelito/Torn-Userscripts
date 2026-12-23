@@ -3468,13 +3468,13 @@
           return { id: entry.id, at: entry.timestamp, stat, before, value: String(after), finalInteger: String(Math.floor(after)) };
         }
 
-        function createNiceSession({ read, readKey, request, parsePerks, plan, diagnostics, readAcquisition, now = Date.now, monotonicNow = () => performance.now(), isActive = () => true }) {
+        function createNiceSession({ read, readKey, readRoute, request, parsePerks, plan, diagnostics, readAcquisition, now = Date.now, monotonicNow = () => performance.now(), isActive = () => true }) {
           let cacheKind, correlation, lastTrainingCorrelation, lastResult, lastInput;
           const recording = () => diagnostics?.isEnabled();
           const emit = (type, data, id = correlation) => diagnostics.record(type, data, id);
           const planner = createPlanner({ onDiagnostic: kind => { if (recording()) cacheKind = kind; } });
           const runPlanner = plan || planner.plan;
-          let enabled = false, suspended = false, current, currentKey, previousPlan, precision, perks, verifiedAccount, permissions, gymData, intent, pending;
+          let enabled = false, suspended = false, viewUnavailable = false, current, currentKey, previousPlan, precision, perks, verifiedAccount, permissions, gymData, intent, pending;
           let lastGymRequestStamp = 0, lastLogRequestStamp = 0, account, actionId = 0;
           const trainingBarriers = new Map(), suspendedIntents = new Map();
           function cancelSettlementAcquisition() {
@@ -3483,10 +3483,11 @@
           }
           function reset() {
             cancelSettlementAcquisition();
-            if (recording()) emit('lifecycle', { status: 'reset' });
+            if (recording() && (current || pending || previousPlan || perks || verifiedAccount || permissions || gymData || lastResult)) emit('lifecycle', { status: 'reset' });
             pending?.abort();
             pending = undefined;
             current = currentKey = previousPlan = precision = perks = verifiedAccount = permissions = gymData = lastResult = lastInput = undefined;
+            viewUnavailable = false;
             planner.reset();
           }
           function suspend() {
@@ -3503,8 +3504,20 @@
             const snapshot = read();
             const key = readKey();
             if (!snapshot) {
-              if (intent) intent.correlationValid = false;
-              reset();
+              if (current && (currentKey !== key || (readRoute && current.route !== readRoute()))) {
+                if (intent) intent.correlationValid = false;
+                if (recording()) emit('lifecycle', { status: 'invalidated', reason: 'identity' });
+                reset();
+              }
+              if (!viewUnavailable) {
+                viewUnavailable = true;
+                if (intent) intent.correlationValid = false;
+                cancelSettlementAcquisition();
+                pending?.abort();
+                pending = undefined;
+                precision = undefined;
+                gymData = undefined;
+              }
               return null;
             }
             if (account !== undefined && account !== snapshot.account) {
@@ -3519,15 +3532,25 @@
               }
             }
             account = snapshot.account;
-            const identityChanged = current && (current.account !== snapshot.account || current.view !== snapshot.view ||
+            const identityChanged = current && (current.account !== snapshot.account ||
               current.route !== snapshot.route || currentKey !== key);
             if (identityChanged && intent) intent.correlationValid = false;
             if (identityChanged) { if (recording()) emit('lifecycle', { status: 'invalidated', reason: 'identity' }); reset(); }
+            const viewChanged = !!current && (viewUnavailable || current.view !== snapshot.view);
+            if (viewChanged) {
+              if (intent) intent.correlationValid = false;
+              cancelSettlementAcquisition();
+              pending?.abort();
+              pending = undefined;
+              precision = undefined;
+              gymData = undefined;
+            }
+            viewUnavailable = false;
             const membership = JSON.stringify(snapshot.gyms.map(gym => gym.id).sort((a, b) => a - b));
             if (current && membership !== current.membership) { if (recording()) emit('lifecycle', { status: 'invalidated', reason: 'membership' }); gymData = undefined; }
             const signature = JSON.stringify([snapshot.stats, snapshot.success, snapshot.restrictions, snapshot.happiness, snapshot.naturalHappinessMax,
               snapshot.energy, snapshot.energyMax, snapshot.gyms, snapshot.activeGym]);
-            if (signature !== current?.signature) {
+            if (viewChanged || signature !== current?.signature) {
               if (current && recording()) emit('lifecycle', { status: 'invalidated', reason: 'snapshot' });
               pending?.abort();
               pending = undefined;
@@ -3555,7 +3578,7 @@
             return current;
           }
           function evidenceExpiresAt() {
-            if (!enabled || suspended || !isActive() || !current || !permissions || !verifiedAccount || !perks || !gymData ||
+            if (!enabled || suspended || viewUnavailable || !isActive() || !current || !permissions || !verifiedAccount || !perks || !gymData ||
                 gymData.activeGym !== current.activeGym) return 0;
             return Math.min(perks.at, gymData.at) + 15 * 60 * 1000;
           }
@@ -3804,7 +3827,7 @@
                 availability.set(gym.id, availability.has(gym.id) ? availability.get(gym.id) && usable : usable);
               }
               const gyms = snapshot.gyms.filter(g => availability.get(g.id) === true);
-              if (!gyms.some(g => g.id === snapshot.activeGym)) return { status: 'gyms-unverified' };
+              if (!gyms.some(g => g.id === snapshot.activeGym)) { gymData = undefined; return { status: 'gyms-unverified' }; }
               const stats = { ...snapshot.stats };
               for (const reading of Object.values(precision ?? {}))
                 stats[reading.stat] = { ...stats[reading.stat], kind: 'precise', value: reading.value };
@@ -5869,6 +5892,7 @@
       read: () => runtime.readNativeGym({ document, location, catalogue: GYM_BY_NAME,
         disabledByAdvisor: buttonsDisabledByAdvisor, account: runtime.readSelfAccount(document), warStacking }),
       readKey: activeKey,
+      readRoute: () => location.href,
       isActive: () => document.visibilityState === 'visible' && document.hasFocus(),
       request: async (path, key, signal, correlation) => {
         try {

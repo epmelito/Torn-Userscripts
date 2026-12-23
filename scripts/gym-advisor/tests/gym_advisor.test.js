@@ -482,13 +482,13 @@ test('web restored account records through the existing Nice session and persist
   assert.equal(advisor.diagnostics.isEnabled(), false);
   await diagnosticTick(); await diagnosticTick();
   assert.equal(advisor.diagnostics.isEnabled(), true);
-  session.invalidate();
+  session.suspend();
   fixture.fireTimers(250); await diagnosticTick();
   assert.equal(store.writes[0].account, 1);
   const events = store.writes.flatMap(write => write.batch.events);
   assert(events.some(event => event.type === 'environment' && event.data.platform === 'web'));
   assert(events.some(event => event.type === 'state'));
-  assert(events.some(event => event.type === 'lifecycle' && event.data.status === 'reset'));
+  assert(events.some(event => event.type === 'lifecycle' && event.data.status === 'suspended'));
 });
 
 test('web account replacement rejects obsolete initialization and isolates the active recorder', async () => {

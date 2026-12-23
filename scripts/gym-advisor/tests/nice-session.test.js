@@ -420,6 +420,78 @@ test('energy-only changes reuse account, permission, perk and gym acquisition', 
   assert.equal(h.calls.length, 4);
 });
 
+for (const edition of editions) test('transient missing and replaced views retain planning evidence but revalidate the gym', async () => {
+  const api = edition.createNiceRuntime(), diagnostics = api.createDiagnostics(); diagnostics.enable();
+  const second = { ...gym, id: 2, name: 'Other', dots: { strength: 3 } };
+  let page = { ...snapshot(), energy: 100, energyMax: 150, naturalHappinessMax: 5025, gyms: [gym, second] };
+  const calls = []; let gymAvailable = true;
+  const runtime = api.createNiceSession({ read: () => page, readKey: () => key, diagnostics, now: () => 100250,
+    parsePerks: () => ({ factors, unknown: [] }), request: async url => {
+      calls.push(url);
+      if (url === '/v2/key/info') return { info: { selections: { user: ['basic','gym','perks','log'] }, access: { log: { custom_permissions: false } } } };
+      if (url === '/v2/user/basic') return { profile: { id: 1 } };
+      if (url.startsWith('/v2/user/perks')) return { perks: Object.fromEntries(['faction','job','property','education','enhancer','book','stock','merit'].map(x => [x, []])) };
+      if (url.startsWith('/v2/user/gym')) return { gym: { id: page.activeGym, unlocked_gyms: [{ id: 1, available: true }, { id: 2, available: gymAvailable }] } };
+      return { log: [] };
+    } });
+  runtime.enable(); await runtime.calculate({}); assert.equal(runtime.evidenceFresh(), true);
+  for (const id of [2, 1, 2]) {
+    const before = page; page = null;
+    for (let i = 0; i < 3; i++) assert.equal(runtime.observe(), null);
+    assert.equal(runtime.evidenceFresh(), false);
+    page = { ...before, view: {}, activeGym: id };
+    runtime.observe(); assert.equal(runtime.evidenceFresh(), false);
+    await runtime.calculate({}); assert.equal(runtime.evidenceFresh(), true);
+  }
+  const events = JSON.parse(diagnostics.exportJSON()).events;
+  assert.equal(events.filter(e => e.type === 'lifecycle' && e.data.status === 'reset').length, 0);
+  assert.equal(calls.filter(url => url === '/v2/user/basic').length, 1);
+  assert.equal(calls.filter(url => url.startsWith('/v2/user/gym')).length, 4);
+  assert.equal(events.filter(e => e.type === 'planner_input' && e.data.source === 'calculated').length, 4);
+  assert.equal(events.filter(e => e.type === 'decision' && e.data.cache === 'fresh').length, 1);
+  assert.equal(events.filter(e => e.type === 'decision' && e.data.cache === 'retained').length, 3);
+  page = { ...page, view: {} }; runtime.observe(); assert.equal(runtime.evidenceFresh(), false);
+  gymAvailable = false;
+  assert.equal((await runtime.calculate({})).status, 'gyms-unverified');
+  assert.equal(runtime.evidenceFresh(), false);
+  assert.equal(calls.filter(url => url.startsWith('/v2/user/gym')).length, 5);
+});
+
+for (const edition of editions) test('a transient loss aborts obsolete work and genuine identity changes discard retained evidence', async () => {
+  let currentKey = key, finish, delay = true;
+  const api = edition.createNiceRuntime(), h = harness(api, { readKey: () => currentKey, request: async url => {
+    if (delay) return new Promise(resolve => { finish = resolve; });
+    if (url === '/v2/key/info') return { info: { selections: { user: ['basic','gym','perks','log'] }, access: { log: { custom_permissions: false } } } };
+    if (url === '/v2/user/basic') return { profile: { id: h.page.account } };
+    if (url.startsWith('/v2/user/perks')) return { perks: Object.fromEntries(['faction','job','property','education','enhancer','book','stock','merit'].map(x => [x, []])) };
+    return { gym: { id: 1, unlocked_gyms: [{ id: 1, available: true }] } };
+  } });
+  h.runtime.enable(); const old = h.runtime.calculate({}); const before = h.page;
+  h.page = null; h.runtime.observe(); h.page = { ...before, view: {} }; delay = false;
+  finish({ info: { selections: { user: ['basic','gym','perks','log'] }, access: { log: { custom_permissions: false } } } });
+  assert.equal((await old).status, 'obsolete'); assert.equal(h.planned.length, 0);
+  assert.equal((await h.runtime.calculate({})).status, 'candidate');
+  for (const change of [() => { currentKey = 'ponmlkjihgfedcba'; }, () => { h.page = { ...h.page, route: '/other-gym' }; }, () => { h.page = { ...h.page, account: 2 }; }]) {
+    change(); h.runtime.observe(); assert.equal(h.runtime.evidenceFresh(), false);
+    assert.equal((await h.runtime.calculate({})).status, 'candidate');
+  }
+});
+
+for (const edition of editions) test('a route or credential change during missing view invalidates immediately', async () => {
+  for (const changed of ['route', 'key']) {
+    let route = '/gym.php', activeKey = key;
+    const api = edition.createNiceRuntime(), diagnostics = api.createDiagnostics(); diagnostics.enable();
+    const h = harness(api, { diagnostics, readRoute: () => route, readKey: () => activeKey });
+    h.runtime.enable(); await h.runtime.calculate({});
+    const before = h.page; h.page = null;
+    if (changed === 'route') route = '/elsewhere'; else activeKey = 'ponmlkjihgfedcba';
+    h.runtime.observe(); h.runtime.observe(); assert.equal(h.runtime.evidenceFresh(), false);
+    assert.equal(JSON.parse(diagnostics.exportJSON()).events.filter(e => e.type === 'lifecycle' && e.data.status === 'reset').length, 1);
+    h.page = { ...before, route, view: {} }; await h.runtime.calculate({});
+    assert.equal(h.calls.filter(url => url === '/v2/user/basic').length, 2);
+  }
+});
+
 test('all eight perk categories must be present even if empty', async () => {
   const h = harness(session, { request: async url => {
     if (url === '/v2/key/info') return { selections: { user: ['basic','gym','perks','log'] }, access: { log: { custom_permissions: false } } };
@@ -570,6 +642,18 @@ test('same-integer training invalidates precision and holds the planning barrier
   assert.equal(h.runtime.recordTraining(), false);
   assert.equal((await h.runtime.calculate({ preciseStat: 'strength' })).status, 'awaiting-training-outcome');
   assert.equal(h.planned.length, count); assert.equal(h.runtime.evidenceFresh(), false);
+});
+
+for (const edition of editions) test('a transient view loss discards precision and requires a fresh scoped lookup', async () => {
+  const kinds = [], h = harness(edition.createNiceRuntime(), { plan: input => { kinds.push(input.stats.strength.kind); return { status: 'candidate' }; } }); h.page.stats.speed.value = '6969';
+  h.logEntry = { ...log, timestamp: 99, data: { ...log.data, strength_before: '65.10000000', strength_after: 66.15 } };
+  h.runtime.enable(); await h.runtime.calculate({ preciseStat: 'strength', horizon: 10 });
+  assert.equal(kinds.at(-1), 'precise');
+  const before = h.page; h.page = null; h.runtime.observe();
+  h.page = { ...before, view: {} }; const start = kinds.length;
+  await h.runtime.calculate({ preciseStat: 'strength', horizon: 10 });
+  assert.equal(kinds[start], 'native');
+  assert.equal(h.calls.filter(url => url.includes('/user/log?')).length, 2);
 });
 
 test('gym IDs tolerate API name aliases without admitting unavailable or unwitnessed gyms', async () => {
