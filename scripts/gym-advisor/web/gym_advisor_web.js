@@ -4678,7 +4678,8 @@
       const status = error.validationStatus || (Number(error.apiCode) === 2 ? 'invalid' : Number(error.apiCode) === 16 ? 'insufficient' : 'temporary');
       keyValidation = { status, replacement: replacing }; updateNiceKeyHint();
       if (diagnostics.isEnabled()) diagnostics.record('onboarding', { status, mode: requestedMode, replacement: replacing });
-      if (replacing) return { status: 'failed', reason: status };
+      const reason = error?.message === 'Request timed out' ? 'timeout' : status;
+      if (replacing) return { status: 'failed', reason };
       if (status === 'invalid' || status === 'insufficient') {
         perkPermissionKey = '';
         if (permissionEvidence.key === key) permissionEvidence = { key: '', normal: 'unverified', nice: 'unverified' };
@@ -4688,7 +4689,7 @@
       }
       perkError = perks ? 'Perk refresh failed; showing previous estimates' : 'Perks unavailable: API validation failed';
       previousSignature = '';
-      return { status: 'failed' };
+      return { status: 'failed', reason };
     } finally {
       if (current()) { perkBusy = false; updateNiceKeyHint(); refresh(); }
     }
@@ -4918,7 +4919,7 @@
       if (action !== settingsAction || result.status === 'obsolete') return;
       const messages = { storage: 'Could not save the key. Existing key and perks unchanged.',
         insufficient: 'Key lacks required permissions. Existing key and perks unchanged.', invalid: 'API key is invalid. Existing key and perks unchanged.',
-        unverified: 'Key permissions could not be verified. Existing key and perks unchanged.', temporary: 'Could not load perks. Try again.' };
+        unverified: 'Key permissions could not be verified. Existing key and perks unchanged.', timeout: 'Loading perks timed out. Try again.', temporary: 'Could not load perks. Try again.' };
       setSettingsStatus(result.status === 'loaded' ? (replacing ? 'Key saved. ' : '') + (result.partial ? 'Perks loaded; some estimates are partial.' : 'Perks loaded.') : result.status === 'invalid' ? 'Add an API key to load perks.' : messages[result.reason] || 'Could not load perks. Try again.');
       if (result.status === 'loaded' && typed) {
         const input = document.getElementById(PANEL_ID)?.querySelector('.tga-api-key');
@@ -4982,7 +4983,7 @@
         const result = await loadPerks(true, typed);
         if (action !== settingsAction) return;
         if (result.status !== 'loaded') {
-          if (result.status !== 'obsolete') setSettingsStatus(({ storage: 'Could not save the key. Existing key and perks unchanged.', insufficient: 'Key lacks required permissions; previous key retained.', invalid: 'Invalid key; previous key retained.', unverified: 'Key permissions could not be verified; previous key retained.', temporary: 'Validation failed temporarily; previous key retained.' })[result.reason] || 'Unable to validate API key; previous key retained.');
+          if (result.status !== 'obsolete') setSettingsStatus(({ storage: 'Could not save the key. Existing key and perks unchanged.', insufficient: 'Key lacks required permissions; previous key retained.', invalid: 'Invalid key; previous key retained.', unverified: 'Key permissions could not be verified; previous key retained.', timeout: 'Validation timed out; previous key retained.', temporary: 'Validation failed temporarily; previous key retained.' })[result.reason] || 'Unable to validate API key; previous key retained.');
           return;
         }
         credentialCommitted = true;

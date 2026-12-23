@@ -1,5 +1,10 @@
 # Attack Hospital Timer Web changelog
 
+## Unreleased
+
+- Moved the countdown to the bottom center of the character window, 65 px from the bottom; the revised position has user-confirmed visual acceptance.
+- Live responsive layouts and clearance of the opponent stat modifier row require further verification; visual acceptance does not establish functional or performance verification.
+
 ## 1.1.0
 
 - Moved the countdown to the top center of the character window, 6 px from the top, supporting wide, medium and narrow dual-panel or shared-panel layouts.

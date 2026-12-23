@@ -28,7 +28,7 @@ Install through Torn PDA's userscript manager, open Torn's gym, and configure yo
 
 To enable stacking protection, open **Settings** and check **War stacking mode**. Uncheck it to resume normal recommendations and training behavior. The change applies immediately and is remembered between sessions.
 
-The script supports Torn PDA's built-in API key integration for perk-adjusted estimates. You can also enter an API key manually in Settings.
+Gym Advisor can use Torn PDA's built-in API key for perk-adjusted estimates. To use a dedicated key instead, enter it in **Settings** and select **Load perks**. A replacement key is saved only after validation. Use **Load perks** to refresh or retry; **Clear key** removes the dedicated key and returns to PDA's built-in key when available. Settings displays the result and remains open after saving preferences.
 
 **Note:** Gym Advisor provides recommendations and estimates only. It never automatically performs training. All Train actions remain manual.
 

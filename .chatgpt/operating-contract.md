@@ -47,6 +47,8 @@ Pursue maximum competitive advantage within Torn's rules. Where rules are ambigu
 
 ## Verification and reporting
 
+Where the workflow calls for independent review, independent ChatGPT review fulfills that step in place of a duplicate Codex review. Codex remains responsible for implementation checks and verification evidence.
+
 Request the minimum checks that satisfy applicable requirements and resolve material risks; stop when evidence is sufficient. Do not request redundant tests, exhaustive matrices or repeated benchmarks without concrete justification. Preserve mandatory performance verification and report outstanding evidence.
 
 Treat `node --check` as syntax evidence, not a browser test. Use targeted browser DevTools inspection (Elements, Console, Network, Performance, and other relevant panels) when it materially improves implementation certainty, correctness, or performance validation. Provide precise, reproducible diagnostics and required game states, within Torn's rules. Scale investigation to risk and uncertainty, with deeper measurement for performance-critical war scripts; avoid redundant testing and unnecessary in-game resource expenditure. Request targeted tests and a full affected diff when valuable; do not demand a test framework where none exists. Treat Codex's test report as evidence to assess, not proof of live PDA or Tampermonkey behavior. The user confirms actual gameplay UI behavior before a release.
