@@ -1885,7 +1885,7 @@ function settingsFixture(advisor, panel) {
         const selector = key ? '.' + key : stat ? `[data-${stat[1]}="${stat[2]}"]` : null;
         if (selector) nodes.set(selector, { checked: /\bchecked\b/.test(attrs), value: attrs.match(/value="([^"]*)"/)?.[1] || '', placeholder: '' });
       }
-      for (const selector of ['.tga-version', '.tga-nice-key-hint', '.tga-war-stacking', '.tga-key-clear', '.tga-save', '.tga-error', '.tga-diag-count', '.tga-diag-clear', '.tga-diag-export', '.tga-diag-copy', '.tga-diag-json', '.tga-key-link', '.tga-key-status'])
+      for (const selector of ['.tga-version', '.tga-nice-key-hint', '.tga-war-stacking', '.tga-perks-refresh', '.tga-action-status', '.tga-key-clear', '.tga-save', '.tga-error', '.tga-diag-count', '.tga-diag-clear', '.tga-diag-export', '.tga-diag-copy', '.tga-diag-json', '.tga-key-link', '.tga-key-status'])
         if (!nodes.has(selector)) nodes.set(selector, {});
     },
     querySelector(selector) {
@@ -2182,7 +2182,7 @@ for (const edition of ['web', 'pda']) {
     await new Promise(resolve => setImmediate(resolve));
     requests[1].onload({ status: 200, responseText: JSON.stringify({ error: { code: 2 } }) });
     await saving; assert.equal(saved['likidy-gym-advisor-api-key-v1'], oldKey);
-    assert.match(ui.node('.tga-error').textContent, /previous key retained/);
+    assert.match(ui.node('.tga-action-status').textContent, /previous key retained/);
   });
 }
 
@@ -2452,6 +2452,149 @@ for (const edition of ['web', 'pda']) test(`${edition}: active Nice validates re
   reply(2, perks); assert.equal((await good).status, 'loaded');
   assert.equal(saved['likidy-gym-advisor-api-key-v1'], replacement);
   assert.match(ui.node('.tga-key-status').textContent, /compatible/); assert.equal(ui.node('.tga-key-link').hidden, true);
+});
+
+for (const edition of ['web', 'pda']) test(`${edition}: credential storage failures preserve the committed key and perks`, async () => {
+  const old = 'abcdefghijklmnop', next = 'ponmlkjihgfedcba', storageKey = 'likidy-gym-advisor-api-key-v1';
+  const saved = { [storageKey]: old }, { advisor, fixture, panel, context } = loadAdvisor(edition, saved, edition === 'pda');
+  const calls = []; fixture.transport = o => { calls.push(o); return { abort() {} }; };
+  const info = { info: { selections: { user: ['perks'] } } };
+  const perks = { perks: Object.fromEntries(['faction','job','property','education','enhancer','book','stock','merit'].map(x => [x, []])) };
+  const first = advisor.loadPerks(true); calls[0].onload({ status: 200, responseText: JSON.stringify(info) });
+  await new Promise(resolve => setImmediate(resolve)); calls[1].onload({ status: 200, responseText: JSON.stringify(perks) }); await first;
+  const previous = advisor.currentPerks, ui = settingsFixture(advisor, panel);
+  context.localStorage.setItem = (key, value) => { if (key === storageKey) throw Error('denied'); saved[key] = value; };
+  ui.node('.tga-api-key').value = next; const loading = ui.node('.tga-perks-refresh').click();
+  calls[2].onload({ status: 200, responseText: JSON.stringify(info) }); await new Promise(resolve => setImmediate(resolve));
+  calls[3].onload({ status: 200, responseText: JSON.stringify(perks) }); await loading;
+  assert.equal(saved[storageKey], old); assert.equal(advisor.activeKey(), old); assert.equal(advisor.currentPerks, previous);
+  assert.match(ui.node('.tga-action-status').textContent, /Could not save/);
+  context.localStorage.removeItem = () => { throw Error('denied'); };
+  await ui.node('.tga-key-clear').click();
+  assert.equal(saved[storageKey], old); assert.equal(advisor.currentPerks, previous);
+  assert.match(ui.node('.tga-action-status').textContent, /Could not clear/);
+});
+
+for (const edition of ['web', 'pda']) test(`${edition}: manual refresh deduplicates transport and clear supersedes pending feedback`, async () => {
+  const key = 'abcdefghijklmnop', saved = { 'likidy-gym-advisor-api-key-v1': key };
+  const { advisor, fixture, panel } = loadAdvisor(edition, saved, edition === 'pda');
+  const calls = []; fixture.transport = o => { calls.push(o); return { abort() {} }; };
+  const ui = settingsFixture(advisor, panel);
+  const a = ui.node('.tga-perks-refresh').click(), b = ui.node('.tga-perks-refresh').click();
+  assert.equal(calls.length, 1);
+  await ui.node('.tga-key-clear').click();
+  calls[0].onload({ status: 200, responseText: JSON.stringify({ info: { selections: { user: ['perks'] } } }) });
+  await Promise.all([a, b]);
+  assert.equal(advisor.activeKey(), ''); assert.equal(advisor.currentPerks, null);
+  assert.match(ui.node('.tga-action-status').textContent, /cleared/i); assert.equal(calls.length, 1);
+  await ui.node('.tga-save').click(); assert.equal(ui.details.open, true);
+  assert.match(ui.node('.tga-action-status').textContent, /Settings saved/);
+});
+
+for (const edition of ['web', 'pda']) test(`${edition}: unreadable dedicated storage blocks fallback until a successful retry`, async () => {
+  const keyName = 'likidy-gym-advisor-api-key-v1', dedicated = 'abcdefghijklmnop', fallback = 'ponmlkjihgfedcba';
+  let blocked = true;
+  const saved = new Proxy({ [keyName]: dedicated }, { get(target, name) { if (name === keyName && blocked) throw Error('denied'); return target[name]; } });
+  const { advisor, fixture, panel } = loadAdvisor(edition, saved, edition === 'pda', fallback);
+  const calls = []; fixture.transport = o => { calls.push(o); return { abort() {} }; };
+  const ui = settingsFixture(advisor, panel);
+  assert.equal(advisor.activeKey(), '');
+  await ui.node('.tga-perks-refresh').click(); assert.equal(calls.length, 0);
+  assert.match(ui.node('.tga-action-status').textContent, /Could not read/);
+  blocked = false;
+  const retry = ui.node('.tga-perks-refresh').click();
+  assert.equal(advisor.activeKey(), dedicated); assert.equal(calls[0].headers.Authorization, `ApiKey ${dedicated}`);
+  calls[0].onload({ status: 200, responseText: JSON.stringify({ info: { selections: { user: ['perks'] } } }) });
+  await new Promise(resolve => setImmediate(resolve));
+  calls[1].onload({ status: 200, responseText: JSON.stringify({ perks: Object.fromEntries(['faction','job','property','education','enhancer','book','stock','merit'].map(x => [x, []])) }) });
+  await retry; assert.match(ui.node('.tga-action-status').textContent, /Perks loaded/);
+});
+
+for (const edition of ['web', 'pda']) test(`${edition}: clearing while Save validates prevents stale replacement and feedback`, async () => {
+  const old = 'abcdefghijklmnop', next = 'ponmlkjihgfedcba', storageKey = 'likidy-gym-advisor-api-key-v1';
+  const saved = { [storageKey]: old }, { advisor, fixture, panel } = loadAdvisor(edition, saved, edition === 'pda');
+  const calls = []; fixture.transport = o => { calls.push(o); return { abort() {} }; };
+  const ui = settingsFixture(advisor, panel); ui.node('.tga-api-key').value = next;
+  const saving = ui.node('.tga-save').click(); assert.equal(calls.length, 1);
+  await ui.node('.tga-key-clear').click();
+  calls[0].onload({ status: 200, responseText: JSON.stringify({ info: { selections: { user: ['perks'] } } }) });
+  await saving; assert.equal(saved[storageKey], undefined); assert.equal(advisor.activeKey(), '');
+  assert.match(ui.node('.tga-action-status').textContent, /cleared/i); assert.equal(calls.length, 1);
+});
+
+for (const edition of ['web', 'pda']) test(`${edition}: saving ratios does not cancel an in-flight automatic perk acquisition`, async () => {
+  const key = 'abcdefghijklmnop', { advisor, fixture, panel } = loadAdvisor(edition, { 'likidy-gym-advisor-api-key-v1': key }, edition === 'pda');
+  const calls = []; fixture.transport = o => { calls.push(o); return { abort() {} }; };
+  const pending = advisor.loadPerks(), ui = settingsFixture(advisor, panel);
+  await ui.node('.tga-save').click(); assert.equal(calls.length, 1);
+  calls[0].onload({ status: 200, responseText: JSON.stringify({ info: { selections: { user: ['perks'] } } }) });
+  await new Promise(resolve => setImmediate(resolve));
+  calls[1].onload({ status: 200, responseText: JSON.stringify({ perks: Object.fromEntries(['faction','job','property','education','enhancer','book','stock','merit'].map(x => [x, []])) }) });
+  assert.equal((await pending).status, 'loaded'); assert.equal(advisor.currentPerks.factors.strength, 1);
+  assert.equal(ui.details.open, true); assert.match(ui.node('.tga-action-status').textContent, /Settings saved/);
+});
+
+for (const edition of ['web', 'pda']) test(`${edition}: invalid Save replaces pending fallback feedback`, async () => {
+  const dedicated = 'abcdefghijklmnop', fallback = 'ponmlkjihgfedcba';
+  const { advisor, fixture, panel } = loadAdvisor(edition, { 'likidy-gym-advisor-api-key-v1': dedicated }, edition === 'pda', fallback);
+  // The Web edition has no injected key; exercise a pending manual refresh there.
+  const calls = []; fixture.transport = o => { calls.push(o); return { abort() {} }; };
+  const ui = settingsFixture(advisor, panel);
+  const pending = edition === 'pda' ? ui.node('.tga-key-clear').click() : ui.node('.tga-perks-refresh').click();
+  assert.match(ui.node('.tga-action-status').textContent, /Loading/);
+  ui.node('.tga-api-key').value = 'bad'; await ui.node('.tga-save').click();
+  assert.match(ui.node('.tga-action-status').textContent, /not saved/);
+  calls[0].onload({ status: 200, responseText: JSON.stringify({ info: { selections: { user: ['perks'] } } }) });
+  await new Promise(resolve => setImmediate(resolve));
+  calls[1].onload({ status: 200, responseText: JSON.stringify({ perks: Object.fromEntries(['faction','job','property','education','enhancer','book','stock','merit'].map(x => [x, []])) }) });
+  await pending; assert.match(ui.node('.tga-action-status').textContent, /not saved/);
+});
+
+for (const edition of ['web', 'pda']) test(`${edition}: key commit is explicit when saving ratios fails`, async () => {
+  const old = 'abcdefghijklmnop', next = 'ponmlkjihgfedcba', storageKey = 'likidy-gym-advisor-api-key-v1';
+  const saved = { [storageKey]: old }, { advisor, fixture, panel, context } = loadAdvisor(edition, saved, edition === 'pda');
+  const calls = []; fixture.transport = o => { calls.push(o); return { abort() {} }; };
+  context.localStorage.setItem = (key, value) => { if (key === 'likidy-gym-targets-v1') throw Error('denied'); saved[key] = value; };
+  const ui = settingsFixture(advisor, panel); ui.node('.tga-api-key').value = next;
+  const saving = ui.node('.tga-save').click();
+  calls[0].onload({ status: 200, responseText: JSON.stringify({ info: { selections: { user: ['perks'] } } }) });
+  await new Promise(resolve => setImmediate(resolve));
+  calls[1].onload({ status: 200, responseText: JSON.stringify({ perks: Object.fromEntries(['faction','job','property','education','enhancer','book','stock','merit'].map(x => [x, []])) }) });
+  await saving; assert.equal(saved[storageKey], next); assert.equal(advisor.activeKey(), next);
+  assert.match(ui.node('.tga-action-status').textContent, /Key saved.*Could not save training ratios/);
+  assert.equal(ui.node('.tga-api-key').value, ''); assert.equal(ui.details.open, true);
+});
+
+for (const edition of ['web', 'pda']) for (const code of [2, 16]) test(`${edition}: revoked active permission ${code} invalidates Nice and permits automatic retry`, async () => {
+  const key = 'abcdefghijklmnop', { advisor, fixture } = loadAdvisor(edition, { 'likidy-gym-advisor-api-key-v1': key }, edition === 'pda');
+  const calls = []; fixture.transport = o => { calls.push(o); return { abort() {} }; };
+  const info = { info: { selections: { user: ['perks'] } } }, perks = { perks: Object.fromEntries(['faction','job','property','education','enhancer','book','stock','merit'].map(x => [x, []])) };
+  const initial = advisor.loadPerks(true); calls[0].onload({ status: 200, responseText: JSON.stringify(info) });
+  await new Promise(resolve => setImmediate(resolve)); calls[1].onload({ status: 200, responseText: JSON.stringify(perks) }); await initial;
+  const previous = advisor.currentPerks; let invalidated = 0;
+  advisor.niceState = { session: { enabled: false, invalidate() { invalidated++; } }, authorization: { result: {} } };
+  const failure = advisor.loadPerks(true); calls[2].onload({ status: 200, responseText: JSON.stringify({ error: { code } }) });
+  assert.equal((await failure).status, 'failed'); assert.equal(invalidated, 1);
+  assert.equal(advisor.niceAuthorization, undefined); assert.equal(advisor.currentPerks, previous);
+  const retry = advisor.loadPerks(); assert.equal(calls.length, 4);
+  calls[3].onload({ status: 200, responseText: JSON.stringify(info) }); await new Promise(resolve => setImmediate(resolve));
+  calls[4].onload({ status: 200, responseText: JSON.stringify(perks) }); assert.equal((await retry).status, 'loaded');
+});
+
+for (const edition of ['web', 'pda']) test(`${edition}: temporary refresh failure retains only time-limited evidence`, async () => {
+  const key = 'abcdefghijklmnop', { advisor, fixture, context } = loadAdvisor(edition, { 'likidy-gym-advisor-api-key-v1': key }, edition === 'pda');
+  let time = 10000000; context.Date = class extends Date { static now() { return time; } };
+  const calls = []; fixture.transport = o => { calls.push(o); return { abort() {} }; };
+  const info = { info: { selections: { user: ['perks'] } } }, perks = { perks: Object.fromEntries(['faction','job','property','education','enhancer','book','stock','merit'].map(x => [x, []])) };
+  const initial = advisor.loadPerks(true); calls[0].onload({ status: 200, responseText: JSON.stringify(info) });
+  await new Promise(resolve => setImmediate(resolve)); calls[1].onload({ status: 200, responseText: JSON.stringify(perks) }); await initial;
+  let invalidated = 0; advisor.niceState = { session: { enabled: false, invalidate() { invalidated++; } } };
+  const fail = advisor.loadPerks(true); calls[2].onload({ status: 200, responseText: JSON.stringify({ error: { code: 5 } }) });
+  assert.equal((await fail).status, 'failed'); assert.equal(invalidated, 0);
+  assert.equal((await advisor.loadPerks()).status, 'skipped'); assert.equal(calls.length, 3);
+  time += 15 * 60 * 1000;
+  const retry = advisor.loadPerks(); assert.equal(calls.length, 4);
+  calls[3].onload({ status: 200, responseText: JSON.stringify(perks) }); assert.equal((await retry).status, 'loaded');
 });
 
 for (const edition of ['web', 'pda']) test(`${edition}: validation distinguishes invalid, temporary and incomplete evidence without leaking keys`, async () => {

@@ -71,6 +71,19 @@ test('standalone Web/PDA generated engines match their maintained sources and se
   }
 });
 
+test('invalidating a previously fresh session requires renewed acquisition', async () => {
+  for (const edition of editions) {
+    const h = harness(edition.createNiceRuntime());
+    h.runtime.enable(); assert.equal((await h.runtime.calculate({ horizon: 10 })).status, 'candidate');
+    assert.equal(h.runtime.evidenceFresh(), true);
+    h.runtime.invalidate();
+    assert.equal(h.runtime.evidenceFresh(), false);
+    assert.equal((await h.runtime.calculate({ horizon: 10 })).status, 'candidate');
+    assert.equal(h.calls.filter(url => url === '/v2/key/info').length, 2);
+    assert.equal(h.runtime.evidenceFresh(), true);
+  }
+});
+
 test('settlement log candidate validation is independent of the animated display and rejects ambiguous evidence', () => {
   const action = { account: 1, stat: 'strength', gym: 1, count: 1, energyUsed: 5,
     beforeInteger: '66', dispatchedAt: 100, previousId: 'earlier' };

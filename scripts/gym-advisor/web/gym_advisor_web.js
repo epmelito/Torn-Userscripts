@@ -4312,7 +4312,18 @@
   if (typeof document === 'undefined') return;
  
   let apiKey = '';
-  try { apiKey = localStorage.getItem(API_KEY_KEY) || ''; } catch (_) {}
+  let keyReadFailed = false;
+  function readStoredKey() {
+    try { apiKey = localStorage.getItem(API_KEY_KEY) || ''; keyReadFailed = false; return true; }
+    catch (_) { keyReadFailed = true; return false; }
+  }
+  readStoredKey();
+  let settingsAction = 0, settingsStatus = keyReadFailed ? 'Could not read the saved API key. Try again.' : '';
+  function setSettingsStatus(message) {
+    settingsStatus = message;
+    const status = document.getElementById(PANEL_ID)?.querySelector('.tga-action-status');
+    if (status) status.textContent = message;
+  }
   let perks = null;
   let perkUpdatedAt = 0;
   let perkBusy = false;
@@ -4322,6 +4333,11 @@
   let nicePermission = { key: '', status: 'unverified' };
   let permissionEvidence = { key: '', normal: 'unverified', nice: 'unverified' };
   let keyValidation = { status: 'unverified' };
+  function cancelSettingsAcquisition() {
+    perkRequestId++; perkBusy = false;
+    keyValidation = { status: permissionEvidence.key === activeKey() ? (niceEnabled ? permissionEvidence.nice : permissionEvidence.normal) : 'unverified' };
+    updateNiceKeyHint();
+  }
   function classifyPermissions(info, mode) {
     const details = info?.info ?? info;
     const selections = details?.selections?.user;
@@ -4363,7 +4379,7 @@
   }
  
   function activeKey() {
-    return selectGymKey(apiKey, PDA_KEY);
+    return keyReadFailed ? '' : selectGymKey(apiKey, PDA_KEY);
   }
  
   // The Nice session retains this delegate while account-bound recorders change.
@@ -4592,7 +4608,7 @@
       refresh();
       return { status: 'invalid' };
     }
-    if (!replacing && (perkBusy || (!force && perks && Date.now() - perkUpdatedAt < PERK_REFRESH_MS))) return { status: 'skipped' };
+    if (!replacing && !force && (perkBusy || (perks && perkPermissionKey === key && Date.now() - perkUpdatedAt < PERK_REFRESH_MS))) return { status: 'skipped' };
     const requestId = ++perkRequestId, requestedMode = niceEnabled ? 'nice' : 'normal';
     perkBusy = true; keyValidation = { status: 'validating', replacement: replacing }; updateNiceKeyHint();
     if (diagnostics.isEnabled()) diagnostics.record('onboarding', { status: 'validating', mode: requestedMode, replacement: replacing });
@@ -4616,8 +4632,12 @@
       if (!current()) return { status: 'obsolete' };
       if (requestedMode === 'nice' && parsed.unknown.length) throw Error('Incomplete perk parsing');
       if (replacing) {
+        try { localStorage.setItem(API_KEY_KEY, key); }
+        catch (_) {
+          keyValidation = { status: permissionEvidence.key === activeKey() ? (niceEnabled ? permissionEvidence.nice : permissionEvidence.normal) : 'unverified' };
+          return { status: 'failed', reason: 'storage' };
+        }
         apiKey = key;
-        try { localStorage.setItem(API_KEY_KEY, key); } catch (_) {}
       }
       perkPermissionKey = key;
       if (keyInfo) recordNicePermissions(key, keyInfo);
@@ -4629,15 +4649,21 @@
         ? `${perks.unknown.length} gym perk(s) could not be parsed; estimates are partial`
         : '';
       previousSignature = '';
-      return { status: 'loaded' };
+      return { status: 'loaded', partial: !!parsed.unknown.length };
     } catch (error) {
       if (!current()) return { status: 'obsolete' };
       const status = error.validationStatus || (Number(error.apiCode) === 2 ? 'invalid' : Number(error.apiCode) === 16 ? 'insufficient' : 'temporary');
       keyValidation = { status, replacement: replacing }; updateNiceKeyHint();
       if (diagnostics.isEnabled()) diagnostics.record('onboarding', { status, mode: requestedMode, replacement: replacing });
       if (replacing) return { status: 'failed', reason: status };
-      perkError = 'Perks unavailable: API validation failed';
-      if (requestedMode !== 'nice' || status !== 'insufficient') { perks = null; perkUpdatedAt = 0; }
+      if (status === 'invalid' || status === 'insufficient') {
+        perkPermissionKey = '';
+        if (permissionEvidence.key === key) permissionEvidence = { key: '', normal: 'unverified', nice: 'unverified' };
+        if (nicePermission.key === key) nicePermission = { key: '', status: 'unverified' };
+        niceCalculationEpoch++; nicePending = false; niceAuthorization = niceResult = niceRequestedSnapshot = undefined;
+        niceSession?.invalidate?.();
+      }
+      perkError = perks ? 'Perk refresh failed; showing previous estimates' : 'Perks unavailable: API validation failed';
       previousSignature = '';
       return { status: 'failed' };
     } finally {
@@ -4741,7 +4767,7 @@
       <small class="tga-override-note">Prevents training to preserve energy for war.</small>
       <div class="tga-key-row"><label>Torn API key<br><input type="password" class="tga-api-key" autocomplete="off" placeholder="16-character key" value=""></label>
       <a class="tga-key-link" href="${createNiceRuntime().KEY_URL}" target="_blank" rel="noopener noreferrer">Create a restricted Gym Advisor key</a>
-      <button type="button" class="tga-key-clear">Clear key</button><small class="tga-key-status" role="status"></small></div>
+      <button type="button" class="tga-perks-refresh">Load perks</button><button type="button" class="tga-key-clear">Clear key</button><small class="tga-key-status" role="status"></small><small class="tga-action-status" role="status"></small></div>
       <div class="tga-actions"><button type="button" class="tga-save">Save</button><span role="status" class="tga-error"></span></div>
       <section class="tga-diagnostics" aria-label="Diagnostics"><strong>Diagnostics</strong>
         <label class="tga-override"><input type="checkbox" class="tga-diag-enabled" ${diagnostics.isEnabled() ? 'checked' : ''}> Enable diagnostic recording</label>
@@ -4830,8 +4856,11 @@
     });
     syncDiagnostics();
     updateNiceKeyHint();
+    form.querySelector('.tga-action-status').textContent = settingsStatus;
     const keyInput = form.querySelector('.tga-api-key');
-    if (apiKey) {
+    if (keyReadFailed) {
+      keyInput.placeholder = 'Saved key unavailable';
+    } else if (apiKey) {
       keyInput.placeholder = 'Key saved; enter a new key to replace';
     } else if (/^[a-z0-9]{16}$/i.test(PDA_KEY)) {
       keyInput.placeholder = 'Using PDA API key; enter a dedicated key to override';
@@ -4853,9 +4882,32 @@
       previousSignature = '';
       refresh();
     });
-    form.querySelector('.tga-key-clear').addEventListener('click', () => {
-      perkRequestId++;
-      perkBusy = false;
+    form.querySelector('.tga-perks-refresh').addEventListener('click', async () => {
+      const action = ++settingsAction, typed = keyInput.value.trim();
+      if (typed && !/^[a-z0-9]{16}$/i.test(typed)) {
+        cancelSettingsAcquisition();
+        setSettingsStatus('API key must be 16 letters or numbers. Previous key unchanged.'); return;
+      }
+      if (keyReadFailed && !readStoredKey()) { setSettingsStatus('Could not read the saved API key. Try again.'); return; }
+      const replacing = !!typed && typed !== apiKey;
+      setSettingsStatus('Loading perks...');
+      const result = await loadPerks(true, replacing ? typed : null);
+      if (action !== settingsAction || result.status === 'obsolete') return;
+      const messages = { storage: 'Could not save the key. Existing key and perks unchanged.',
+        insufficient: 'Key lacks required permissions. Existing key and perks unchanged.', invalid: 'API key is invalid. Existing key and perks unchanged.',
+        unverified: 'Key permissions could not be verified. Existing key and perks unchanged.', temporary: 'Could not load perks. Try again.' };
+      setSettingsStatus(result.status === 'loaded' ? (replacing ? 'Key saved. ' : '') + (result.partial ? 'Perks loaded; some estimates are partial.' : 'Perks loaded.') : result.status === 'invalid' ? 'Add an API key to load perks.' : messages[result.reason] || 'Could not load perks. Try again.');
+      if (result.status === 'loaded' && typed) {
+        const input = document.getElementById(PANEL_ID)?.querySelector('.tga-api-key');
+        if (input && (!input.value.trim() || input.value.trim() === typed)) { input.value = ''; input.placeholder = 'Key saved; enter a new key to replace'; }
+      }
+    });
+    form.querySelector('.tga-key-clear').addEventListener('click', async () => {
+      const action = ++settingsAction;
+      cancelSettingsAcquisition();
+      if (keyReadFailed && !readStoredKey()) { setSettingsStatus('Could not read the saved API key. Try again.'); return; }
+      try { localStorage.removeItem(API_KEY_KEY); }
+      catch (_) { setSettingsStatus('Could not clear the saved key. Existing key and perks unchanged.'); return; }
       perkPermissionKey = '';
       nicePermission = { key: '', status: 'unverified' };
       permissionEvidence = { key: '', normal: 'unverified', nice: 'unverified' }; keyValidation = { status: 'unverified' };
@@ -4864,13 +4916,19 @@
       perkUpdatedAt = 0;
       perkError = 'Perks unavailable: API key not connected';
       keyInput.value = '';
-      try { localStorage.removeItem(API_KEY_KEY); } catch (_) {}
+      const fallback = !!activeKey();
+      keyInput.placeholder = fallback ? 'Using PDA API key; enter a dedicated key to override' : '16-character key';
       updateNiceKeyHint();
       previousSignature = '';
       refresh();
-      if (/^[a-z0-9]{16}$/i.test(activeKey())) loadPerks(true);
+      setSettingsStatus(fallback ? 'Saved key cleared. Loading perks with PDA key...' : 'Saved key cleared. Add a key to load perks.');
+      if (fallback) {
+        const result = await loadPerks(true);
+        if (action === settingsAction && result.status !== 'obsolete') setSettingsStatus(result.status === 'loaded' ? (result.partial ? 'Saved key cleared. PDA perks loaded; estimates are partial.' : 'Saved key cleared. PDA perks loaded.') : 'Saved key cleared. Could not load PDA perks; try again.');
+      }
     });
     form.querySelector('.tga-save').addEventListener('click', async () => {
+      const action = ++settingsAction;
       const candidate = {};
       for (const key of ALL_STATS) {
         const on = form.querySelector(`[data-stat="${key}"]`).checked;
@@ -4881,20 +4939,35 @@
       const error = form.querySelector('.tga-error');
       if (!validTarget(candidate) || ALL_STATS.some(k =>
         form.querySelector(`[data-stat="${k}"]`).checked && candidate[k] <= 0)) {
+        if (keyValidation.replacement) cancelSettingsAcquisition();
         error.textContent = 'Selected percentages must total 100%.';
+        setSettingsStatus('Settings were not saved.');
         return;
       }
       const typed = keyInput.value.trim();
+      if (keyValidation.replacement) cancelSettingsAcquisition();
       if (typed && !/^[a-z0-9]{16}$/i.test(typed)) {
         error.textContent = 'API key must be 16 characters.';
+        setSettingsStatus('Settings were not saved.');
         return;
       }
-      if (typed && typed !== activeKey()) {
+      if (keyReadFailed && !readStoredKey()) { setSettingsStatus('Could not read the saved API key. Try again.'); return; }
+      let credentialCommitted = false;
+      if (typed && typed !== apiKey) {
+        cancelSettingsAcquisition();
+        setSettingsStatus('Validating replacement key...');
         const result = await loadPerks(true, typed);
+        if (action !== settingsAction) return;
         if (result.status !== 'loaded') {
-          if (result.status !== 'obsolete') error.textContent = ({ insufficient: 'Key lacks required permissions; previous key retained.', invalid: 'Invalid key; previous key retained.', unverified: 'Key permissions could not be verified; previous key retained.', temporary: 'Validation failed temporarily; previous key retained.' })[result.reason] || 'Unable to validate API key; previous key retained.';
+          if (result.status !== 'obsolete') setSettingsStatus(({ storage: 'Could not save the key. Existing key and perks unchanged.', insufficient: 'Key lacks required permissions; previous key retained.', invalid: 'Invalid key; previous key retained.', unverified: 'Key permissions could not be verified; previous key retained.', temporary: 'Validation failed temporarily; previous key retained.' })[result.reason] || 'Unable to validate API key; previous key retained.');
           return;
         }
+        credentialCommitted = true;
+      }
+      try { localStorage.setItem(TARGET_KEY, JSON.stringify(candidate)); }
+      catch (_) {
+        if (credentialCommitted) { keyInput.value = ''; keyInput.placeholder = 'Key saved; enter a new key to replace'; }
+        setSettingsStatus(credentialCommitted ? 'Key saved. Could not save training ratios.' : 'Could not save settings.'); return;
       }
       target = candidate;
       if (diagnostics.isEnabled()) diagnostics.record('settings', { targets: target });
@@ -4907,9 +4980,8 @@
       autoAttempts.clear();
       manualEdits.clear();
       batchEnergyLow = lastObservedEnergy;
-      try { localStorage.setItem(TARGET_KEY, JSON.stringify(target)); } catch (_) {}
       error.textContent = '';
-      panel.querySelector('.tga-settings').open = false;
+      setSettingsStatus('Settings saved.');
       buildSettings(panel);
       previousSignature = '';
       refresh();
@@ -5481,6 +5553,8 @@
   function setNiceEnabled(enabled) {
     if (diagnostics.isEnabled()) diagnostics.record('settings', { mode: enabled ? 'nice' : 'normal' });
     if (enabled === niceEnabled) return;
+    settingsAction++;
+    setSettingsStatus('');
     if (enabled && allowAnyTraining) {
       allowAnyTraining = false;
       try { localStorage.setItem(ADVISOR_UNLOCK_KEY, 'false'); } catch (_) {}
@@ -6026,6 +6100,7 @@
     #${PANEL_ID} .tga-key-row{display:flex;flex-wrap:wrap;align-items:end;gap:5px;margin-top:10px}
     #${PANEL_ID} .tga-key-row label{flex:1 1 100%;font-size:11px;color:#b5bcc5}
     #${PANEL_ID} .tga-api-key{background:#181a1c;color:#fff;padding:5px;width:100%;margin-top:3px;border:1px solid #59626b}
+    #${PANEL_ID} .tga-action-status{flex-basis:100%;font-size:11px;color:#b5bcc5}
     #${PANEL_ID} .tga-key-row a{color:#a9c8f2}
     #${PANEL_ID} .tga-key-status{flex-basis:100%;font-size:11px;color:#b5bcc5}
     #${PANEL_ID} .tga-key-row button{background:#373f49;color:#fff;border:1px solid #657180;border-radius:4px;padding:4px 8px;cursor:pointer}
@@ -6119,7 +6194,7 @@
   if (niceEnabled) niceController = enableNiceAcquisition();
   refresh();
   if (/^[a-z0-9]{16}$/i.test(activeKey())) loadPerks();
-  else { perkError = 'Perks unavailable: API key not connected'; refresh(); }
+  else { perkError = keyReadFailed ? 'Saved API key could not be read' : 'Perks unavailable: API key not connected'; refresh(); }
   setInterval(() => {
     if (!document.hidden && /^[a-z0-9]{16}$/i.test(activeKey())) loadPerks();
   }, PERK_REFRESH_MS);
