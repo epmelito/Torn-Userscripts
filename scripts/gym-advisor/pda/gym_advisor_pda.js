@@ -427,74 +427,121 @@
   if (typeof document === 'undefined') return;
  
   let apiKey = '';
-  try { apiKey = localStorage.getItem(API_KEY_KEY) || ''; } catch (_) {}
+  let keyReadFailed = false;
+  function readStoredKey() {
+    try { apiKey = localStorage.getItem(API_KEY_KEY) || ''; keyReadFailed = false; return true; }
+    catch (_) { keyReadFailed = true; return false; }
+  }
+  readStoredKey();
   let perks = null;
   let perkUpdatedAt = 0;
-  let perkBusy = false;
-  let perkError = '';
- 
+  let perkError = keyReadFailed ? 'Saved API key could not be read' : '';
+  let perkRequestId = 0;
+  let pendingPerks = null;
+  let settingsAction = 0;
+  let showCredentialNotice = false;
+  let settingsStatus = keyReadFailed ? 'Could not read the saved API key. Try again.' : '';
+
+  function setSettingsStatus(message) {
+    settingsStatus = message;
+    const status = document.getElementById(PANEL_ID)?.querySelector('.tga-status');
+    if (status) status.textContent = message;
+    const notice = document.getElementById(PANEL_ID)?.querySelector('.tga-save-notice');
+    if (notice) notice.textContent = showCredentialNotice || message.startsWith('Settings saved.') ? message : '';
+  }
+
   function activeKey() {
-    const pdaAvailable = /^[a-z0-9]{16}$/i.test(PDA_KEY);
-    return pdaAvailable ? PDA_KEY : apiKey;
+    if (keyReadFailed) return '';
+    return /^[a-z0-9]{16}$/i.test(apiKey) ? apiKey :
+      (/^[a-z0-9]{16}$/i.test(PDA_KEY) ? PDA_KEY : '');
   }
- 
-  async function loadPerks(force = false) {
-    const key = activeKey();
-    if (!/^[a-z0-9]{16}$/i.test(key)) {
-      perkError = 'Perks unavailable: API key not connected';
-      refresh();
-      return;
-    }
-    if (perkBusy || (!force && perks && Date.now() - perkUpdatedAt < PERK_REFRESH_MS)) return;
-    perkBusy = true;
-    perkError = '';
+
+  function invalidatePerksRequest() {
+    perkRequestId++;
+    pendingPerks = null;
+  }
+
+  function requestPerks(key) {
     const url = 'https://api.torn.com/v2/user/perks?comment=LikidyGym';
-    try {
-      let payload;
+    let abort = () => {};
+    const request = new Promise((resolve, reject) => {
       if (typeof PDA_httpGet === 'function') {
-        const reply = await PDA_httpGet(url, { Authorization: `ApiKey ${key}` });
-        const status = Number(reply?.status ?? reply?.statusCode ?? 200);
-        if (status !== 200) throw Error(`HTTP ${status}`);
-        const raw = reply?.responseText ?? reply?.response ?? reply?.data ?? reply;
-        payload = typeof raw === 'string' ? JSON.parse(raw) : raw;
+        Promise.resolve().then(() => PDA_httpGet(url, { Authorization: `ApiKey ${key}` })).then(reply => {
+          const status = Number(reply?.status ?? reply?.statusCode ?? 200);
+          if (status !== 200) throw Error(`HTTP ${status}`);
+          const raw = reply?.responseText ?? reply?.response ?? reply?.data ?? reply;
+          return typeof raw === 'string' ? JSON.parse(raw) : raw;
+        }).then(resolve, reject);
       } else if (typeof GM_xmlhttpRequest === 'function') {
-        payload = await new Promise((resolve, reject) => {
-          GM_xmlhttpRequest({
-            method: 'GET', url,
-            headers: { Authorization: `ApiKey ${key}` },
-            timeout: 12000,
-            onload: reply => {
-              if (reply.status !== 200) return reject(Error(`HTTP ${reply.status}`));
-              try { resolve(JSON.parse(reply.responseText)); }
-              catch (_) { reject(Error('Invalid API JSON')); }
-            },
-            onerror: () => reject(Error('Network request failed')),
-            ontimeout: () => reject(Error('Request timed out'))
-          });
-        });
+        const handle = GM_xmlhttpRequest({ method: 'GET', url,
+          headers: { Authorization: `ApiKey ${key}` }, timeout: 12000,
+          onload: reply => {
+            if (reply.status !== 200) return reject(Error(`HTTP ${reply.status}`));
+            try { resolve(JSON.parse(reply.responseText)); } catch (_) { reject(Error('Invalid API response')); }
+          }, onerror: () => reject(Error('Network request failed')),
+          ontimeout: () => reject(Error('Request timed out')) });
+        abort = () => handle?.abort?.();
       } else {
-        const reply = await fetch(url, { headers: { Authorization: `ApiKey ${key}` } });
-        if (!reply.ok) throw Error(`HTTP ${reply.status}`);
-        payload = await reply.json();
+        const controller = new AbortController();
+        abort = () => controller.abort();
+        fetch(url, { signal: controller.signal, headers: { Authorization: `ApiKey ${key}` } })
+          .then(reply => { if (!reply.ok) throw Error(`HTTP ${reply.status}`); return reply.json(); })
+          .then(resolve, reject);
       }
-      if (payload?.error) throw Error(`Torn API ${payload.error.code ?? 'error'}`);
-      perks = parseGymPerks(payload);
-      perkUpdatedAt = Date.now();
-      perkError = perks.unknown.length
-        ? `${perks.unknown.length} gym perk(s) could not be parsed; estimates are partial`
-        : '';
-      previousSignature = '';
-    } catch (error) {
-      perkError = `Perks unavailable: ${error.message}`;
-      perks = null;
-      perkUpdatedAt = 0;
-      previousSignature = '';
-    } finally {
-      perkBusy = false;
-      refresh();
-    }
+    });
+    let timer;
+    const timeout = new Promise((_, reject) => { timer = setTimeout(() => {
+      reject(Error('Request timed out'));
+      try { abort(); } catch (_) {}
+    }, 12000); });
+    return Promise.race([request, timeout]).finally(() => clearTimeout(timer));
   }
- 
+
+  function loadPerks(force = false, candidateKey = null) {
+    const key = candidateKey || activeKey();
+    const replacing = candidateKey !== null && candidateKey !== apiKey;
+    if (!/^[a-z0-9]{16}$/i.test(key)) return Promise.resolve({ status: 'missing' });
+    if (pendingPerks?.key === key && pendingPerks.replacing === replacing) return pendingPerks.promise;
+    if (!force && pendingPerks) return Promise.resolve({ status: 'busy' });
+    if (!force && !replacing && perks && Date.now() - perkUpdatedAt < PERK_REFRESH_MS) return Promise.resolve({ status: 'fresh' });
+    const request = pendingPerks?.key === key ? pendingPerks.request : requestPerks(key);
+    const id = ++perkRequestId;
+    const current = () => id === perkRequestId;
+    const promise = (async () => {
+      try {
+        const payload = await request;
+        if (!current()) return { status: 'obsolete' };
+        if (payload?.error) {
+          const code = Number(payload.error.code);
+          throw Object.assign(Error('API request failed'), { apiCode: code });
+        }
+        const categories = ['faction', 'job', 'property', 'education', 'enhancer', 'book', 'stock', 'merit'];
+        if (!payload?.perks || categories.some(category => !Array.isArray(payload.perks[category]) ||
+            payload.perks[category].some(item => typeof item !== 'string'))) throw Error('Invalid perk response');
+        const parsed = parseGymPerks(payload);
+        if (replacing) {
+          try { localStorage.setItem(API_KEY_KEY, key); }
+          catch (_) { return { status: 'storage' }; }
+          apiKey = key;
+        }
+        perks = parsed;
+        perkUpdatedAt = Date.now();
+        perkError = parsed.unknown.length ? `${parsed.unknown.length} gym perk(s) could not be parsed; estimates are partial` : '';
+        previousSignature = '';
+        return { status: 'loaded', partial: !!parsed.unknown.length, replacing };
+      } catch (error) {
+        if (!current()) return { status: 'obsolete' };
+        const reason = error?.apiCode === 2 ? 'invalid' : error?.apiCode === 16 ? 'permission' : error?.message === 'Request timed out' ? 'timeout' : 'failed';
+        if (!replacing) { perkError = perks ? 'Perk refresh failed; showing previous estimates' : 'Perks unavailable: could not load perks'; previousSignature = ''; }
+        return { status: reason };
+      } finally {
+        if (current()) { pendingPerks = null; refresh(); }
+      }
+    })();
+    pendingPerks = { key, replacing, request, promise };
+    return promise;
+  }
+
   function readStat(key) {
     const tile = document.querySelector(`li[class*="${key}___"]`);
     const value = tile?.querySelector('[class*="propertyValue"], .stat-value');
@@ -582,6 +629,7 @@
         <div class="tga-meta"></div>
         <details class="tga-settings"><summary>Settings</summary><div class="tga-form"></div></details>
       </div>
+      <div class="tga-save-notice" role="status"></div>
       <div class="tga-summary"><div class="tga-targets"></div><div class="tga-perks"></div></div>
       <div class="tga-grid"></div><div class="tga-alloc"></div>`;
     const next = list.nextElementSibling;
@@ -604,15 +652,14 @@
       <label class="tga-override"><input type="checkbox" class="tga-war-stacking" ${warStacking ? 'checked' : ''}>
         War stacking mode</label>
       <div class="tga-key-row"><label>Torn API key for perk estimates<br><input type="password" class="tga-api-key" autocomplete="off" placeholder="16-character key" value=""></label>
-      <button type="button" class="tga-perks-refresh">Load perks</button><button type="button" class="tga-key-clear">Clear key</button></div>
+      <button type="button" class="tga-perks-refresh">Load perks</button><button type="button" class="tga-key-clear">Clear key</button><small class="tga-status" role="status"></small></div>
       <div class="tga-actions"><button type="button" class="tga-save">Save</button><span role="status" class="tga-error"></span></div>`;
     const keyInput = form.querySelector('.tga-api-key');
-    if (/^[a-z0-9]{16}$/i.test(PDA_KEY)) {
-      keyInput.placeholder = 'Using PDA API key';
-      keyInput.disabled = true;
-    } else if (apiKey) {
-      keyInput.placeholder = 'Key saved; enter a new key to replace';
-    }
+    if (keyReadFailed) keyInput.placeholder = 'Saved key unavailable';
+    else if (apiKey) keyInput.placeholder = 'Key saved; enter a new key to replace';
+    else if (/^[a-z0-9]{16}$/i.test(PDA_KEY)) keyInput.placeholder = 'Using PDA key; enter a dedicated key to override';
+    form.querySelector('.tga-status').textContent = settingsStatus;
+    panel.querySelector('.tga-save-notice').textContent = showCredentialNotice || settingsStatus.startsWith('Settings saved.') ? settingsStatus : '';
     form.querySelector('.tga-allow-any').addEventListener('change', event => {
       allowAnyTraining = event.target.checked;
       if (!allowAnyTraining) manualEdits.clear();
@@ -626,32 +673,72 @@
       previousSignature = '';
       refresh();
     });
-    form.querySelector('.tga-perks-refresh').addEventListener('click', () => {
+    form.querySelector('.tga-perks-refresh').addEventListener('click', async () => {
+      const action = ++settingsAction;
+      showCredentialNotice = false;
       const typed = keyInput.value.trim();
-      if (typed) {
-        if (!/^[a-z0-9]{16}$/i.test(typed)) {
-          form.querySelector('.tga-error').textContent = 'API key must be 16 characters.';
-          return;
-        }
-        apiKey = typed;
-        try { localStorage.setItem(API_KEY_KEY, apiKey); } catch (_) {}
-        perks = null;
-        perkUpdatedAt = 0;
-        keyInput.value = '';
-        keyInput.placeholder = 'Key saved; enter a new key to replace';
+      if (typed && !/^[a-z0-9]{16}$/i.test(typed)) {
+        invalidatePerksRequest();
+        setSettingsStatus('API key must be 16 letters or numbers. Previous key unchanged.');
+        return;
       }
-      form.querySelector('.tga-error').textContent = '';
-      loadPerks(true);
+      if (keyReadFailed) {
+        if (!readStoredKey()) { setSettingsStatus('Could not read the saved API key. Try again.'); return; }
+        perkError = activeKey() ? '' : 'Perks unavailable: API key not connected';
+        previousSignature = '';
+        refresh();
+      }
+      const replacing = !!typed && typed !== apiKey;
+      setSettingsStatus('Loading perks...');
+      const result = await loadPerks(true, typed || null);
+      if (action !== settingsAction || result.status === 'obsolete') return;
+      const messages = { missing: 'Add an API key to load perks.', invalid: 'API key is invalid.',
+        permission: 'API key lacks permission to load perks.', timeout: 'Loading perks timed out. Try again.', failed: 'Could not load perks. Try again.',
+        storage: 'Could not save the key. Existing key and perks unchanged.',
+        loaded: result.partial ? 'Perks loaded; some estimates are partial.' : 'Perks loaded.' };
+      let message = messages[result.status] || 'Perks are up to date.';
+      if (result.status === 'loaded' && result.replacing) message = result.partial ?
+        'Key saved. Perks loaded; some estimates are partial.' : 'Key saved. Perks loaded.';
+      else if (replacing && ['invalid', 'permission', 'timeout', 'failed'].includes(result.status)) {
+        message += ' Existing key and perks unchanged.';
+      }
+      setSettingsStatus(message);
+      if (result.status === 'loaded' && typed) {
+        const currentInput = document.getElementById(PANEL_ID)?.querySelector('.tga-api-key');
+        if (currentInput && (!currentInput.value.trim() || currentInput.value.trim() === typed)) {
+          currentInput.value = '';
+          currentInput.placeholder = 'Key saved; enter a new key to replace';
+        }
+      }
     });
-    form.querySelector('.tga-key-clear').addEventListener('click', () => {
+    form.querySelector('.tga-key-clear').addEventListener('click', async () => {
+      const action = ++settingsAction;
+      showCredentialNotice = false;
+      invalidatePerksRequest();
+      if (keyReadFailed) {
+        if (!readStoredKey()) { setSettingsStatus('Could not read the saved API key. Try again.'); return; }
+        perkError = activeKey() ? '' : 'Perks unavailable: API key not connected';
+        previousSignature = '';
+        refresh();
+      }
+      try { localStorage.removeItem(API_KEY_KEY); }
+      catch (_) { setSettingsStatus('Could not clear the saved key.'); return; }
       apiKey = '';
       perks = null;
       perkUpdatedAt = 0;
-      perkError = 'Perks unavailable: API key not connected';
       keyInput.value = '';
-      try { localStorage.removeItem(API_KEY_KEY); } catch (_) {}
+      const fallback = !!activeKey();
+      keyInput.placeholder = fallback ? 'Using PDA key; enter a dedicated key to override' : '16-character key';
+      perkError = fallback ? '' : 'Perks unavailable: API key not connected';
+      setSettingsStatus(fallback ? 'Saved key cleared. Loading perks with PDA key...' : 'Saved key cleared. Add a key to load perks.');
       previousSignature = '';
       refresh();
+      if (fallback) {
+        const result = await loadPerks(true);
+        if (action !== settingsAction || result.status === 'obsolete') return;
+        setSettingsStatus(result.status === 'loaded' ? (result.partial ? 'Saved key cleared. PDA perks loaded; estimates are partial.' : 'Saved key cleared. PDA perks loaded.') :
+          'Saved key cleared. Could not load PDA perks; try again.');
+      }
     });
     form.querySelector('.tga-save').addEventListener('click', () => {
       const candidate = {};
@@ -664,7 +751,20 @@
       const error = form.querySelector('.tga-error');
       if (!validTarget(candidate) || ALL_STATS.some(k =>
         form.querySelector(`[data-stat="${k}"]`).checked && candidate[k] <= 0)) {
+        ++settingsAction;
+        showCredentialNotice = false;
+        const cancelled = !!pendingPerks?.replacing;
+        if (cancelled) invalidatePerksRequest();
         error.textContent = 'Selected percentages must total 100%.';
+        setSettingsStatus(cancelled ? 'Settings were not saved; key validation cancelled.' : 'Settings were not saved.');
+        return;
+      }
+      const replacing = !!pendingPerks?.replacing;
+      if (!replacing) ++settingsAction;
+      try { localStorage.setItem(TARGET_KEY, JSON.stringify(candidate)); }
+      catch (_) {
+        if (replacing) { ++settingsAction; invalidatePerksRequest(); }
+        setSettingsStatus(replacing ? 'Could not save settings; key validation cancelled.' : 'Could not save settings.');
         return;
       }
       target = candidate;
@@ -674,8 +774,10 @@
       autoAttempts.clear();
       manualEdits.clear();
       batchEnergyLow = lastObservedEnergy;
-      try { localStorage.setItem(TARGET_KEY, JSON.stringify(target)); } catch (_) {}
       error.textContent = '';
+      showCredentialNotice = replacing;
+      setSettingsStatus(keyReadFailed ? 'Settings saved. Could not read the saved API key.' :
+        replacing ? 'Settings saved. Key validation in progress.' : 'Settings saved.');
       panel.querySelector('.tga-settings').open = false;
       buildSettings(panel);
       previousSignature = '';
@@ -1065,6 +1167,8 @@
     #${PANEL_ID} .tga-key-row{display:flex;flex-wrap:wrap;align-items:end;gap:5px;margin-top:10px}
     #${PANEL_ID} .tga-key-row label{flex:1 1 100%;font-size:11px;color:#b5bcc5}
     #${PANEL_ID} .tga-api-key{background:#181a1c;color:#fff;padding:5px;width:100%;margin-top:3px;border:1px solid #59626b}
+    #${PANEL_ID} .tga-save-notice{font-size:11px;color:#b5bcc5}
+    #${PANEL_ID} .tga-status{flex-basis:100%;font-size:11px;color:#b5bcc5}
     #${PANEL_ID} .tga-key-row button{background:#373f49;color:#fff;border:1px solid #657180;border-radius:4px;padding:4px 8px;cursor:pointer}
     #${PANEL_ID} .tga-actions{display:flex;align-items:center;gap:8px;margin-top:10px}
     #${PANEL_ID} .tga-save{background:#373f49;color:white;border:1px solid #657180;border-radius:4px;padding:4px 13px;cursor:pointer}
@@ -1100,7 +1204,7 @@
   document.head.appendChild(style);
   refresh();
   if (/^[a-z0-9]{16}$/i.test(activeKey())) loadPerks();
-  else { perkError = 'Perks unavailable: API key not connected'; refresh(); }
+  else { perkError = keyReadFailed ? 'Saved API key could not be read' : 'Perks unavailable: API key not connected'; refresh(); }
   setInterval(() => {
     if (!document.hidden && /^[a-z0-9]{16}$/i.test(activeKey())) loadPerks();
   }, PERK_REFRESH_MS);
