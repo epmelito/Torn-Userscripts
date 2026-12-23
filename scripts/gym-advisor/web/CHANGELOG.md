@@ -1,5 +1,11 @@
 # Gym Advisor Web changelog
 
+## 0.9.0
+
+- Add optional Nice merit beta with manual training recommendations and protection.
+- Add optional diagnostic recording and export for feedback.
+- Improve training outcome tracking and recovery when results are uncertain.
+
 ## 0.8.2
 
 - Keep API key entry available and use a saved dedicated key before Torn PDA's built-in key when available.
