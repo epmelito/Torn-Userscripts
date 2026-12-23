@@ -1,5 +1,13 @@
 # Gym Advisor PDA changelog
 
+## 0.8.2
+
+- Keep API key entry available and use a saved dedicated key before Torn PDA's built-in key when available.
+- Validate replacement keys and perk data before saving; retain the existing key and perks if validation or storage fails, and report storage errors.
+- Clear only the dedicated key and fall back to Torn PDA's built-in key when available.
+- Prevent outdated perk responses from overwriting newer changes, share duplicate requests and allow retry after a timeout.
+- Show key and perk action feedback in Settings, and keep Settings open after saving preferences.
+
 ## 0.8.1
 
 - Fix overlapping gain previews on locked stat tiles.

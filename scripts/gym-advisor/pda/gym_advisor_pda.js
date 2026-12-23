@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Likidy's Gym Advisor (PDA)
 // @namespace    local.torn.gym.ratio.pda
-// @version      0.8.1
+// @version      0.8.2
 // @description  Gym training advisor with stat ratios, gain estimates, membership alerts, train-count autofill and war stacking protection.
 // @match        https://www.torn.com/gym.php*
 // @match        https://torn.com/gym.php*

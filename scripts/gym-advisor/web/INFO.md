@@ -27,7 +27,7 @@ Install through Tampermonkey, open Torn's gym, and configure your preferred stat
 
 To enable stacking protection, open **Settings** and check **War stacking mode**. Uncheck it to resume normal recommendations and training behavior. The change applies immediately and is remembered between sessions.
 
-Enter your Torn API key in Settings to enable perk-adjusted estimates.
+To enable perk-adjusted estimates, enter your Torn API key in **Settings** and select **Load perks**. Use **Load perks** again to refresh or retry. A replacement key is saved only after validation; **Clear key** removes the saved key. Settings displays the result and remains open after saving preferences.
 
 **Note:** Gym Advisor provides recommendations and estimates only. It never automatically performs training. All Train actions remain manual.
 

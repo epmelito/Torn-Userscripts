@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Likidy's Gym Advisor
 // @namespace    local.torn.gym.ratio
-// @version      0.8.1
+// @version      0.8.2
 // @description  Gym training advisor with stat ratios, gain estimates, membership alerts, train-count autofill and war stacking protection.
 // @match        https://www.torn.com/gym.php*
 // @match        https://www.torn.com/loader.php?sid=gym*
