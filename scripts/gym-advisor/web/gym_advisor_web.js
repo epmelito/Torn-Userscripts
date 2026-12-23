@@ -435,15 +435,12 @@
   let perkRequestId = 0;
   let pendingPerks = null;
   let settingsAction = 0;
-  let showCredentialNotice = false;
   let settingsStatus = keyReadFailed ? 'Could not read the saved API key. Try again.' : '';
 
   function setSettingsStatus(message) {
     settingsStatus = message;
     const status = document.getElementById(PANEL_ID)?.querySelector('.tga-status');
     if (status) status.textContent = message;
-    const notice = document.getElementById(PANEL_ID)?.querySelector('.tga-save-notice');
-    if (notice) notice.textContent = showCredentialNotice || message.startsWith('Settings saved.') ? message : '';
   }
 
   function activeKey() {
@@ -607,7 +604,6 @@
         <div class="tga-meta"></div>
         <details class="tga-settings"><summary>Settings</summary><div class="tga-form"></div></details>
       </div>
-      <div class="tga-save-notice" role="status"></div>
       <div class="tga-summary"><div class="tga-targets"></div><div class="tga-perks"></div></div>
       <div class="tga-grid"></div><div class="tga-alloc"></div>`;
     const next = list.nextElementSibling;
@@ -637,7 +633,6 @@
     else if (apiKey) keyInput.placeholder = 'Key saved; enter a new key to replace';
     else if (/^[a-z0-9]{16}$/i.test(PDA_KEY)) keyInput.placeholder = 'Using PDA key; enter a dedicated key to override';
     form.querySelector('.tga-status').textContent = settingsStatus;
-    panel.querySelector('.tga-save-notice').textContent = showCredentialNotice || settingsStatus.startsWith('Settings saved.') ? settingsStatus : '';
     form.querySelector('.tga-allow-any').addEventListener('change', event => {
       allowAnyTraining = event.target.checked;
       if (!allowAnyTraining) manualEdits.clear();
@@ -653,7 +648,6 @@
     });
     form.querySelector('.tga-perks-refresh').addEventListener('click', async () => {
       const action = ++settingsAction;
-      showCredentialNotice = false;
       const typed = keyInput.value.trim();
       if (typed && !/^[a-z0-9]{16}$/i.test(typed)) {
         invalidatePerksRequest();
@@ -691,7 +685,6 @@
     });
     form.querySelector('.tga-key-clear').addEventListener('click', async () => {
       const action = ++settingsAction;
-      showCredentialNotice = false;
       invalidatePerksRequest();
       if (keyReadFailed) {
         if (!readStoredKey()) { setSettingsStatus('Could not read the saved API key. Try again.'); return; }
@@ -730,7 +723,6 @@
       if (!validTarget(candidate) || ALL_STATS.some(k =>
         form.querySelector(`[data-stat="${k}"]`).checked && candidate[k] <= 0)) {
         ++settingsAction;
-        showCredentialNotice = false;
         const cancelled = !!pendingPerks?.replacing;
         if (cancelled) invalidatePerksRequest();
         error.textContent = 'Selected percentages must total 100%.';
@@ -753,10 +745,8 @@
       manualEdits.clear();
       batchEnergyLow = lastObservedEnergy;
       error.textContent = '';
-      showCredentialNotice = replacing;
       setSettingsStatus(keyReadFailed ? 'Settings saved. Could not read the saved API key.' :
         replacing ? 'Settings saved. Key validation in progress.' : 'Settings saved.');
-      panel.querySelector('.tga-settings').open = false;
       buildSettings(panel);
       previousSignature = '';
       refresh();
@@ -1139,7 +1129,6 @@
     #${PANEL_ID} .tga-key-row{display:flex;flex-wrap:wrap;align-items:end;gap:5px;margin-top:10px}
     #${PANEL_ID} .tga-key-row label{flex:1 1 100%;font-size:11px;color:#b5bcc5}
     #${PANEL_ID} .tga-api-key{background:#181a1c;color:#fff;padding:5px;width:100%;margin-top:3px;border:1px solid #59626b}
-    #${PANEL_ID} .tga-save-notice{font-size:11px;color:#b5bcc5}
     #${PANEL_ID} .tga-status{flex-basis:100%;font-size:11px;color:#b5bcc5}
     #${PANEL_ID} .tga-key-row button{background:#373f49;color:#fff;border:1px solid #657180;border-radius:4px;padding:4px 8px;cursor:pointer}
     #${PANEL_ID} .tga-actions{display:flex;align-items:center;gap:8px;margin-top:10px}

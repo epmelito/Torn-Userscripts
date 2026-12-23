@@ -456,9 +456,8 @@ for (const edition of ['web', 'pda']) {
     assert.match(ui.node('.tga-status').textContent, /Loading/);
     calls[2].onload({status:200,responseText:JSON.stringify(emptyPerks())}); await clear;
     assert.match(ui.node('.tga-status').textContent, /PDA perks loaded/);
-    ui.node('.tga-save').click(); assert.equal(ui.details.open, false);
+    ui.node('.tga-save').click(); assert.equal(ui.details.open, true);
     assert.match(ui.node('.tga-status').textContent, /Settings saved/);
-    assert.match(panel.querySelector('.tga-save-notice').textContent, /Settings saved/);
   });
   test(`${edition}: replacement failures retain credentials and perks`, async () => {
     const old = 'abcdefghijklmnop', replacement = 'ponmlkjihgfedcba', saved = {[keyStore]:old}, calls=[];
@@ -557,7 +556,7 @@ for (const edition of ['web', 'pda']) {
     calls[0].onload({status:200,responseText:JSON.stringify(emptyPerks())}); await pending;
     assert.equal(saved[keyStore],replacement); assert.match(ui.node('.tga-status').textContent,/Key saved/);
     assert.match(ui.node('.tga-api-key').placeholder,/Key saved/);
-    assert.match(panel.querySelector('.tga-save-notice').textContent,/Key saved/);
+    assert.equal(ui.details.open, true);
   });
   test(`${edition}: replacement failure identifies retained key and refresh identifies stale perks`, async () => {
     const old = 'abcdefghijklmnop', saved = {[keyStore]:old}, calls=[];
