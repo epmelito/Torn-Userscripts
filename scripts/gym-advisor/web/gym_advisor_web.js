@@ -5750,7 +5750,7 @@
       recommendation ? 'Energy to merit: unavailable' : '';
     const notes = [];
     if (rows.some(row => row.approximate)) notes.push('* Displayed integers; decimal values may affect the target.');
-    if (path?.status === 'conditional' || recommendation?.supportingEvidence?.kind === 'numerical' ||
+    if (recommendation?.precisionAfterBatch || path?.status === 'conditional' || recommendation?.supportingEvidence?.kind === 'numerical' ||
         recommendation?.recovery?.status === 'conditional-continuation')
       notes.push('The next train depends on your result.');
     if (recommendation?.recovery?.status === 'unresolved-on-miss' || niceResult?.plan?.unresolvedRecovery > 0)

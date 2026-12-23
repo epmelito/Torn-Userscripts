@@ -1373,6 +1373,33 @@ for (const edition of ['web', 'pda']) test(`${edition}: precision plans disclose
   assert.doesNotMatch(details.textContent, /Refresh your exact stat/);
 });
 
+for (const edition of ['web', 'pda']) test(`${edition}: precision handoff keeps the estimate and explains the next train`, () => {
+  const { advisor, panel, tiles } = loadAdvisor(edition);
+  const stats = Object.fromEntries(['strength', 'speed', 'defense', 'dexterity'].map(key => [key, { value: '100' }]));
+  const snapshot = { stats, activeGym: 2, energy: 100 };
+  const session = { enabled: true, evidenceFresh: () => true, observe: () => snapshot };
+  const recommendation = { stat: 'strength', affordable: true,
+    action: { gym: { id: 2, name: "George's" }, count: 2, cost: 10 },
+    supportingEvidence: { kind: 'precision-handoff' } };
+  const show = recommendation => {
+    const result = { status: 'candidate', phase: 'precision', recommendation, estimatedRemainingEnergy: 490,
+      plan: { targets: { strength: { lower: 690, upper: 700 } } } };
+    advisor.niceIntegration = { enabled: true, session, controller: {}, result, snapshot };
+    advisor.updateNice(panel, advisor.readCurrentPage());
+    return panel.querySelector('.tga-nice');
+  };
+  tiles.strength.input.value = '2';
+  let view = show(recommendation);
+  assert.doesNotMatch(view.children.map(child => child.textContent).join(' '), /next train depends/);
+  view = show({ ...recommendation, precisionAfterBatch: true });
+  assert.match(view.children.map(child => child.textContent).join(' '), /Estimated energy to merit: 490 E/);
+  let details = view.children.find(child => child.tagName === 'DETAILS');
+  assert.match(details.textContent, /The next train depends on your result/);
+  view = show({ ...recommendation, precisionAfterBatch: true, supportingEvidence: { kind: 'numerical' } });
+  details = view.children.find(child => child.tagName === 'DETAILS');
+  assert.equal((details.textContent.match(/The next train depends on your result/g) || []).length, 1);
+});
+
 
 for (const edition of ['web', 'pda']) test(`${edition}: observer-driven delayed success resolves only with matching training evidence`, async () => {
   const { fixture, advisor, tiles } = loadAdvisor(edition);
