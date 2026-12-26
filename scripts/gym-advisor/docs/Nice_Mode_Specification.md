@@ -186,9 +186,11 @@ Browser benchmark medians were 35.3 ms for the recorded-account fixture and 30.3
 
 Live Torn performance, peak memory, high-stat search coverage and PDA verification remain outstanding. The interface must use current top-level affordability, not historical affordability in cached supporting evidence. Nice remains dormant pending its interface and training protection.
 
-### WP04.3b intermediate settlement barrier
+### WP01 current precision after training
 
-Nice creates the shared training-settlement controller for an authorized manual action in both editions. Pending and unresolved actions block further Nice authorization and planning; native success indicators, animated values, timeout and acknowledgement alone cannot clear the barrier. After the 30-second settlement timeout, Check again can acquire current precision using the section 5 contract. A later matching native observation and explicit Resume planning retire the original action as unresolved and revalidate the next plan; they do not prove execution or settlement. The action-specific candidate lookup does not yet establish local action ownership or supply final evidence. Current precision retains the approved no-undetected-fractional-change assumption. Live Web/PDA behavior, log latency and performance remain unverified.
+After an authorized Nice train, planning and further Nice authorization remain blocked until a scoped current-stat log passes the post-dispatch identity, timing, precision and conflict checks and a later native observation agrees with its integer. The session makes at most two automatic requests triggered by distinct observed native states after training, plus at most one final check at the existing 30-second outcome deadline; it does not poll. The deadline check reuses an in-flight request or accepted evidence where possible. A valid reading permits automatic replanning without attributing the historical action. Same-second or otherwise ambiguous logs, missing evidence, competing actions and invalidated sessions remain blocked. After the existing timeout, Check again and Resume planning provide manual recovery when suitable evidence is obtained.
+
+This precision is conditional on no subsequent undetected fractional stat change. Integer agreement alone does not establish freshness. The platform log delivery, ordering and native animation lifecycle still require live Web and PDA verification.
 
 ### WP04.3 integrated verification checkpoint
 

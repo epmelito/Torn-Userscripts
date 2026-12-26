@@ -2829,3 +2829,82 @@ for (const edition of ['web', 'pda']) test(`${edition}: late timed-out responses
   assert.equal((await retry).status, 'loaded');
   await new Promise(resolve => setImmediate(resolve)); assert.equal(advisor.currentPerks.factors.strength, 1.07);
 });
+async function livePrecisionRefreshHarness(edition) {
+  const h = loadAdvisor(edition), { advisor, fixture, tiles } = h;
+  const api = advisor.diagnosticRuntime ?? require('../src/nice-session');
+  const gym = { id: 2, name: "George's", energy: 5, available: true, dots: { strength: 2 } };
+  const stats = Object.fromEntries(['strength','speed','defense','dexterity'].map((s, i) => [s, { kind: 'native', value: ['100','10','11','12'][i], protected: false }]));
+  let page = { account: 1, view: {}, route: '/gym.php', energy: 100, energyMax: 150, happiness: 5000,
+    stats, success: { strength: false }, gyms: [gym], activeGym: 2 }, time = 100250, logReply, logCalls = 0, plans = 0;
+  const session = api.createNiceSession({ read: () => page, readKey: () => 'abcdefghijklmnop', now: () => time, monotonicNow: () => time,
+    parsePerks: () => ({ factors: { strength: 1, speed: 1, defense: 1, dexterity: 1 }, unknown: [] }),
+    request: async url => {
+      if (url === '/v2/key/info') return { info: { selections: { user: ['basic','gym','perks','log'] }, access: { log: { custom_permissions: false } } } };
+      if (url === '/v2/user/basic') return { profile: { id: 1 } };
+      if (url.startsWith('/v2/user/perks')) return { perks: Object.fromEntries(['faction','job','property','education','enhancer','book','stock','merit'].map(x => [x, []])) };
+      if (url.startsWith('/v2/user/gym')) return { gym: { id: 2, unlocked_gyms: [{ id: 2, available: true }] } };
+      logCalls++; return new Promise(resolve => { logReply = resolve; });
+    }, plan: () => { plans++; return { status: 'candidate', phase: 'progression', recommendation: { stat: 'strength', affordable: true, action: { gym, count: 1, cost: 5 } } }; } });
+  advisor.niceState = { session, authorization: null }; const controller = advisor.enableNiceAcquisition();
+  const result = await controller.calculate({}); const snapshot = session.observe();
+  advisor.niceIntegration = { enabled: true, session, controller, result, snapshot }; tiles.strength.input.value = '1';
+  advisor.refresh(); fixture.flushRefresh();
+  const control = { tagName: 'BUTTON', textContent: 'Train', disabled: false, closest: () => tiles.strength };
+  h.listeners.get('click')({ type: 'click', isTrusted: true, target: { closest: () => control }, preventDefault() { throw Error('training blocked'); }, stopImmediatePropagation() {} });
+  return { ...h, session, controller, gym, get page() { return page; }, set page(value) { page = value; },
+    advance(ms) { time += ms; }, reply(value) { logReply(value); }, get logCalls() { return logCalls; }, get plans() { return plans; },
+    log(value = 101.25) { return { log: [{ id: 'later', timestamp: 101, details: { id: 5300 }, data: { gym: 2, trains: 1, energy_used: 5, strength_before: '100.1', strength_after: value } }] }; },
+    async pump() { for (let i = 0; i < 6; i++) { await diagnosticTick(); fixture.flushRefresh(); } } };
+}
+
+for (const edition of ['web','pda']) test(`${edition}: actual refresh resumes after an API response arriving after animation`, async () => {
+  const h = await livePrecisionRefreshHarness(edition);
+  h.advance(2000); h.page = { ...h.page, energy: 95 }; h.fixture.energy = 95;
+  h.advisor.refresh(); await diagnosticTick(); assert.equal(h.logCalls, 1);
+  h.page = { ...h.page, stats: { ...h.page.stats, strength: { ...h.page.stats.strength, value: '101' } } };
+  h.advisor.refresh(); await diagnosticTick(); assert.equal(h.session.hasTrainingIntent, true);
+  h.reply(h.log()); await diagnosticTick(); h.advance(1); await h.pump();
+  assert.equal(h.session.hasTrainingIntent, false);
+  assert.equal(h.advisor.niceResult?.status, 'candidate');
+  assert.equal(h.advisor.niceAuthorization?.result, h.advisor.niceResult);
+  assert.equal(h.logCalls, 1);
+});
+for (const edition of ['web','pda']) test(`${edition}: existing deadline retries after intermediate animation consumed automatic attempts`, async () => {
+  const h = await livePrecisionRefreshHarness(edition);
+  h.advance(2000); h.page = { ...h.page, energy: 95 }; h.fixture.energy = 95;
+  h.advisor.refresh(); await diagnosticTick(); assert.equal(h.logCalls, 1);
+  const stale = h.log(); stale.log[0].timestamp = 100;
+  h.reply(stale); await h.pump();
+  h.page = { ...h.page, stats: { ...h.page.stats, strength: { ...h.page.stats.strength, value: '101' } } };
+  h.advisor.refresh(); await diagnosticTick(); assert.equal(h.logCalls, 2);
+  h.reply(stale); await h.pump(); assert.equal(h.session.hasTrainingIntent, true);
+  h.advance(30000); h.fixture.fireTimers(30000); h.fixture.flushRefresh();
+  await diagnosticTick(); assert.equal(h.logCalls, 3);
+  h.reply(h.log()); await diagnosticTick(); h.advance(1); await h.pump();
+  assert.equal(h.session.hasTrainingIntent, false);
+  assert.equal(h.advisor.niceResult?.status, 'candidate');
+  assert.equal(h.advisor.niceAuthorization?.result, h.advisor.niceResult);
+  assert.equal(h.logCalls, 3);
+});
+
+for (const edition of ['web','pda']) test(`${edition}: invalidated in-flight precision cannot publish or authorize`, async () => {
+  const h = await livePrecisionRefreshHarness(edition); const plans = h.plans;
+  h.advance(2000); h.page = { ...h.page, energy: 95 }; h.fixture.energy = 95;
+  h.advisor.refresh(); await diagnosticTick(); assert.equal(h.logCalls, 1);
+  h.windowListeners.get('blur')(); h.reply(h.log()); h.advance(1); await h.pump();
+  assert.equal(h.session.hasTrainingIntent, true); assert.equal(h.plans, plans);
+  assert.equal(h.advisor.niceAuthorization, undefined);
+});
+for (const edition of ['web','pda']) test(`${edition}: deadline shares an in-flight lookup and does not authorize stale state`, async () => {
+  const h = await livePrecisionRefreshHarness(edition);
+  h.advance(2000); h.page = { ...h.page, energy: 95 }; h.fixture.energy = 95;
+  h.advisor.refresh(); await diagnosticTick(); assert.equal(h.logCalls, 1);
+  h.page = { ...h.page, stats: { ...h.page.stats, strength: { ...h.page.stats.strength, value: '101' } } };
+  h.advisor.refresh(); h.advance(30000); h.fixture.fireTimers(30000); h.fixture.flushRefresh();
+  await diagnosticTick(); assert.equal(h.logCalls, 1); assert.equal(h.advisor.niceAuthorization, undefined);
+  h.reply(h.log()); await diagnosticTick(); h.advance(1); await h.pump();
+  assert.equal(h.session.hasTrainingIntent, false);
+  assert.equal(h.advisor.niceResult?.status, 'candidate');
+  assert.equal(h.advisor.niceAuthorization?.result, h.advisor.niceResult);
+  assert.equal(h.logCalls, 1);
+});

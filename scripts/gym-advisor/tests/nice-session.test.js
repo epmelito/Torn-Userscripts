@@ -84,103 +84,6 @@ test('invalidating a previously fresh session requires renewed acquisition', asy
   }
 });
 
-test('settlement log candidate validation is independent of the animated display and rejects ambiguous evidence', () => {
-  const action = { account: 1, stat: 'strength', gym: 1, count: 1, energyUsed: 5,
-    beforeInteger: '66', dispatchedAt: 100, previousId: 'earlier' };
-  const candidate = { ...log, id: 'later', timestamp: 101 };
-  assert.deepEqual(session.validateSettlementLog({ log: [candidate] }, action, 102),
-    { id: 'later', at: 101, stat: 'strength', before: '66.4', value: '69.25', finalInteger: '69' });
-  for (const entry of [
-    { ...candidate, timestamp: 100 }, { ...candidate, timestamp: 103 },
-    { ...candidate, id: 'earlier' }, { ...candidate, details: { id: 5302 } },
-    { ...candidate, data: { ...candidate.data, gym: 2 } },
-    { ...candidate, data: { ...candidate.data, trains: 2 } },
-    { ...candidate, data: { ...candidate.data, energy_used: 10 } },
-    { ...candidate, data: { ...candidate.data, strength_before: '65.4' } },
-    { ...candidate, data: { ...candidate.data, strength_after: 69 } }
-  ]) assert.equal(session.validateSettlementLog({ log: [entry] }, action, 102), null);
-  assert.equal(session.validateSettlementLog({ log: [candidate, candidate] }, action, 102), null);
-  assert.equal(session.validateSettlementLog({ log: [candidate] }, { ...action, account: null }, 102), null);
-});
-
-for (const edition of editions) test('settlement acquisition retains candidates without independently established action ownership', async () => {
-  const api = edition.createNiceRuntime(), h = harness(api);
-  h.page.stats.speed.value = '6969';
-  h.logEntry = { ...log, id: 'baseline', timestamp: 99, data: { ...log.data, strength_before: '65.10000000', strength_after: 66.15 } };
-  h.runtime.enable(); await h.runtime.calculate({ preciseStat: 'strength' });
-  assert(h.runtime.trainingStarted('strength', { gym, count: 1, cost: 5 }));
-  h.advance(2000); h.logEntry = { ...log, id: 'action', timestamp: 101,
-    data: { ...log.data, strength_before: '66.15000000', strength_after: 69.25 } };
-  assert.equal((await h.runtime.calculate({})).status, 'awaiting-training-outcome');
-  assert.equal(h.runtime.settlementStatus.status, 'awaiting-execution');
-  assert.equal(h.runtime.settlementStatus.finalInteger, null);
-  assert.equal(h.runtime.hasTrainingIntent, true); assert.equal(h.runtime.evidenceFresh(), false);
-  assert.equal(h.runtime.trainingStarted('strength', { gym, count: 1, cost: 5 }), false);
-  const count = h.calls.length; await h.runtime.calculate({}); assert.equal(h.calls.length, count);
-  h.logEntry = { ...log, id: 'conflict', timestamp: 101, data: { ...log.data, strength_before: '66.15000000', strength_after: 70.25 } };
-  assert(h.runtime.requestSettlementCheck());
-  assert.equal((await h.runtime.calculate({})).status, 'awaiting-training-outcome');
-  assert.equal(h.runtime.settlementStatus.finalInteger, null);
-});
-test('settlement acquisition rejects ambiguous log timing and mismatched exact pre-train values', async () => {
-  for (const bad of ['same-second', 'wrong-before', 'old-id']) {
-    const h = harness(); h.page.stats.speed.value = '6969';
-    h.logEntry = { ...log, id: 'baseline', timestamp: 99, data: { ...log.data, strength_before: '65.100', strength_after: 66.15 } };
-    h.runtime.enable(); await h.runtime.calculate({ preciseStat: 'strength' });
-    assert(h.runtime.trainingStarted('strength', { gym, count: 1, cost: 5 })); h.advance(2000);
-    h.logEntry = { ...log, id: bad === 'old-id' ? 'baseline' : 'action', timestamp: bad === 'same-second' ? 100 : 101,
-      data: { ...log.data, strength_before: bad === 'wrong-before' ? '66.160' : '66.150', strength_after: 69.25 } };
-    await h.runtime.calculate({}); assert.equal(h.runtime.settlementStatus.status, 'awaiting-execution');
-  }
-});
-test('settlement acquisition survives animation and rejects an obsolete account response', async () => {
-  for (const changeAccount of [false, true]) {
-    let resolveLog, n = 0;
-    const h = harness(session, { logRequest: entry => ++n === 1 ? { log: [entry] } : new Promise(resolve => { resolveLog = resolve; }) });
-    h.page.stats.speed.value = '6969';
-    h.logEntry = { ...log, id: 'baseline', timestamp: 99, data: { ...log.data, strength_before: '65.100', strength_after: 66.15 } };
-    h.runtime.enable(); await h.runtime.calculate({ preciseStat: 'strength' });
-    assert(h.runtime.trainingStarted('strength', { gym, count: 1, cost: 5 })); h.advance(2000);
-    const pending = h.runtime.calculate({});
-    h.page = { ...h.page, account: changeAccount ? 2 : 1, energy: 10,
-      stats: { ...h.page.stats, strength: { ...h.page.stats.strength, value: '67' } } };
-    h.runtime.observe();
-    if (!changeAccount) await h.runtime.calculate({});
-    assert.equal(n, 2);
-    resolveLog({ log: [{ ...log, id: 'action', timestamp: 101, data: { ...log.data, strength_before: '66.150', strength_after: 69.25 } }] });
-    await pending;
-    if (changeAccount) { h.page = { ...h.page, account: 1 }; h.runtime.observe(); }
-    assert.equal(h.runtime.settlementStatus.status, changeAccount ? 'unresolved' : 'awaiting-execution');
-    assert.equal(h.runtime.hasTrainingIntent, true);
-  }
-});
-
-test('settlement acquisition rejects late responses after key or mode changes', async () => {
-  for (const change of ['key', 'mode']) {
-    let resolveLog, n = 0, currentKey = key;
-    const h = harness(session, { readKey: () => currentKey,
-      logRequest: entry => ++n === 1 ? { log: [entry] } : new Promise(resolve => { resolveLog = resolve; }) });
-    h.page.stats.speed.value = '6969';
-    h.logEntry = { ...log, id: 'baseline', timestamp: 99, data: { ...log.data, strength_before: '65.100', strength_after: 66.15 } };
-    h.runtime.enable(); await h.runtime.calculate({ preciseStat: 'strength' });
-    assert(h.runtime.trainingStarted('strength', { gym, count: 1, cost: 5 })); h.advance(2000);
-    const pending = h.runtime.calculate({});
-    if (change === 'key') { currentKey = 'ponmlkjihgfedcba'; h.runtime.observe(); }
-    else { h.runtime.disable(); h.runtime.enable(); h.runtime.observe(); }
-    resolveLog({ log: [{ ...log, id: 'action', timestamp: 101, data: { ...log.data, strength_before: '66.150', strength_after: 69.25 } }] });
-    await pending;
-    assert.equal(h.runtime.settlementStatus.status, 'awaiting-execution');
-    assert.equal(h.runtime.requestSettlementCheck(), false);
-    assert.equal(h.runtime.hasTrainingIntent, true);
-  }
-});
-test('settlement without a verified precise pre-action anchor makes no log request', async () => {
-  const h = harness(); h.runtime.enable(); await h.runtime.calculate({});
-  assert(h.runtime.trainingStarted('strength', { gym, count: 1, cost: 5 }));
-  const count = h.calls.length; h.advance(2000); await h.runtime.calculate({});
-  assert.equal(h.calls.length, count); assert.equal(h.runtime.settlementStatus.status, 'awaiting-execution');
-});
-
 for (const edition of editions) test('unresolved training recovers current precision without asserting action ownership', async () => {
   const h = harness(edition.createNiceRuntime()); h.page.stats.speed.value = '6969';
   h.runtime.enable(); await h.runtime.calculate({}); const plans = h.planned.length;
@@ -1048,4 +951,93 @@ test('session adopts perks acquired while its account request is in flight', asy
     ready = true; finishBasic({ profile: { id: 1 } });
     assert.equal((await pending).status, 'candidate');
   }
+});
+for (const edition of editions) test('post-training current precision resumes automatically with bounded event-driven acquisition', async () => {
+  const h = harness(edition.createNiceRuntime()); h.page.stats.speed.value = '6969';
+  h.runtime.enable(); await h.runtime.calculate({}); const plans = h.planned.length;
+  assert(h.runtime.trainingStarted('strength', { gym, count: 1, cost: 5 }));
+  h.advance(2000); h.logEntry = { ...log, id: 'later', timestamp: 101 };
+  h.page = { ...h.page, energy: 10, stats: { ...h.page.stats, strength: { ...h.page.stats.strength, value: '69' } } };
+  assert.equal((await h.runtime.calculate({})).status, 'awaiting-training-outcome');
+  assert.equal(h.planned.length, plans); assert.equal(h.runtime.evidenceFresh(), false);
+  assert.equal(h.runtime.trainingStarted('strength', { gym, count: 1, cost: 5 }), false);
+  const requests = h.calls.filter(url => url.includes('/user/log')).length;
+  h.advance(1);
+  assert.equal((await h.runtime.calculate({})).status, 'candidate');
+  assert.equal(h.planned.at(-1).stats.strength.value, '69.25');
+  assert.equal(h.calls.filter(url => url.includes('/user/log')).length, requests);
+  assert.equal(h.runtime.hasTrainingIntent, false);
+});
+
+for (const edition of editions) test('automatic acquisition rejects same-second logs and retries only on a changed observation', async () => {
+  const h = harness(edition.createNiceRuntime()); h.page.stats.speed.value = '6969';
+  h.runtime.enable(); await h.runtime.calculate({}); const plans = h.planned.length;
+  assert(h.runtime.trainingStarted('strength', { gym, count: 1, cost: 5 }));
+  h.page = { ...h.page, energy: 10 }; h.logEntry = { ...log, id: 'ambiguous', timestamp: 100 };
+  await h.runtime.calculate({}); await h.runtime.calculate({});
+  assert.equal(h.calls.filter(url => url.includes('/user/log')).length, 1);
+  assert.equal(h.planned.length, plans); assert(h.runtime.hasTrainingIntent);
+  h.advance(2000); h.logEntry = { ...log, id: 'later', timestamp: 101 };
+  h.page = { ...h.page, stats: { ...h.page.stats, strength: { ...h.page.stats.strength, value: '69' } } };
+  await h.runtime.calculate({}); h.advance(1);
+  assert.equal((await h.runtime.calculate({})).status, 'candidate');
+  assert.equal(h.calls.filter(url => url.includes('/user/log')).length, 2);
+});
+
+test('a detected competing training action prevents automatic resumption', async () => {
+  const h = harness(); h.page.stats.speed.value = '6969'; h.runtime.enable(); await h.runtime.calculate({});
+  assert(h.runtime.trainingStarted('strength', { gym, count: 1, cost: 5 }));
+  h.advance(2000); h.runtime.noteExternalTraining('strength', 1);
+  h.logEntry = { ...log, id: 'later', timestamp: 103 };
+  h.page = { ...h.page, energy: 10, stats: { ...h.page.stats, strength: { ...h.page.stats.strength, value: '69' } } };
+  h.advance(2000); assert.equal((await h.runtime.calculate({})).status, 'awaiting-training-outcome');
+  assert.equal(h.calls.filter(url => url.includes('/user/log')).length, 0);
+  assert(h.runtime.hasTrainingIntent);
+});
+for (const edition of editions) test('automatic same-integer training replaces the old fraction', async () => {
+  const h = harness(edition.createNiceRuntime()); h.page.stats.speed.value = '6969';
+  h.logEntry = { ...log, id: 'baseline', timestamp: 99, data: { ...log.data, strength_before: '65.1', strength_after: 66.15 } };
+  h.runtime.enable(); await h.runtime.calculate({ preciseStat: 'strength' });
+  assert(h.runtime.trainingStarted('strength', { gym, count: 1, cost: 5 }));
+  h.advance(2000); h.logEntry = { ...log, id: 'new', timestamp: 101, data: { ...log.data, strength_before: '66.15', strength_after: 66.25 } };
+  h.page = { ...h.page, energy: 10 }; await h.runtime.calculate({}); h.advance(1);
+  assert.equal((await h.runtime.calculate({})).status, 'candidate');
+  assert.equal(h.planned.at(-1).stats.strength.value, '66.25');
+});
+
+for (const change of ['view', 'key', 'mode', 'competing']) test(`automatic acquisition discards responses after ${change}`, async () => {
+  let resolveLog, currentKey = key;
+  const h = harness(session, { readKey: () => currentKey, logRequest: () => new Promise(resolve => { resolveLog = resolve; }) });
+  h.page.stats.speed.value = '6969'; h.runtime.enable(); await h.runtime.calculate({}); const plans = h.planned.length;
+  assert(h.runtime.trainingStarted('strength', { gym, count: 1, cost: 5 })); h.advance(2000);
+  h.page = { ...h.page, energy: 10, stats: { ...h.page.stats, strength: { ...h.page.stats.strength, value: '69' } } };
+  const pending = h.runtime.calculate({});
+  if (change === 'view') h.page = { ...h.page, view: {} };
+  if (change === 'key') currentKey = 'ponmlkjihgfedcba';
+  if (change === 'mode') { h.runtime.disable(); h.runtime.enable(); }
+  if (change === 'competing') h.runtime.noteExternalTraining('strength', 1);
+  h.runtime.observe(); resolveLog({ log: [{ ...log, id: 'later', timestamp: 101 }] }); await pending;
+  h.advance(1); await h.runtime.calculate({});
+  assert.equal(h.planned.length, plans); assert(h.runtime.hasTrainingIntent); assert.equal(h.runtime.recoveryReady, false);
+});
+test('automatic failed lookups stop after two distinct observations and do not invoke planning', async () => {
+  const h = harness(); h.page.stats.speed.value = '6969'; h.runtime.enable(); await h.runtime.calculate({});
+  const plans = h.planned.length; assert(h.runtime.trainingStarted('strength', { gym, count: 1, cost: 5 }));
+  for (const energy of [10, 9, 8, 7]) { h.page = { ...h.page, energy }; await h.runtime.calculate({}); }
+  assert.equal(h.calls.filter(url => url.includes('/user/log')).length, 2);
+  assert.equal(h.planned.length, plans); assert(h.runtime.hasTrainingIntent);
+});
+test('overlapping refreshes share the in-flight precision request and both observe its completion', async () => {
+  let resolveLog;
+  const h = harness(session, { logRequest: () => new Promise(resolve => { resolveLog = resolve; }) });
+  h.page.stats.speed.value = '6969'; h.runtime.enable(); await h.runtime.calculate({});
+  assert(h.runtime.trainingStarted('strength', { gym, count: 1, cost: 5 })); h.advance(2000);
+  h.page = { ...h.page, energy: 10 }; const first = h.runtime.calculate({});
+  h.page = { ...h.page, stats: { ...h.page.stats, strength: { ...h.page.stats.strength, value: '69' } } };
+  let finished = false; const second = h.runtime.calculate({}).then(result => { finished = true; return result; });
+  await Promise.resolve(); assert.equal(finished, false);
+  resolveLog({ log: [{ ...log, id: 'later', timestamp: 101 }] });
+  await Promise.all([first, second]); h.advance(1);
+  assert.equal((await h.runtime.calculate({})).status, 'candidate');
+  assert.equal(h.calls.filter(url => url.includes('/user/log')).length, 1);
 });

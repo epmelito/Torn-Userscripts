@@ -3452,26 +3452,6 @@
           return { id: log.id, at: log.timestamp, stat, value: String(end) };
         }
 
-        // Candidate action evidence only: the session must separately establish account,
-        // request lifetime and that no competing action can own the returned record.
-        // A same-second timestamp cannot distinguish a pre-dispatch record.
-        function validateSettlementLog(payload, action, nowSeconds) {
-          const stat = action?.stat, type = LOG_TYPES[stat];
-          if (!type || !accountId(action.account) || !integer(action.gym) || !action.gym ||
-              !integer(action.count) || !action.count || !integer(action.energyUsed) || !action.energyUsed ||
-              typeof action.beforeInteger !== 'string' || !/^(?:0|[1-9]\d*)$/.test(action.beforeInteger) ||
-              !integer(action.dispatchedAt) || !integer(nowSeconds) || !Array.isArray(payload?.log) || payload.log.length !== 1) return null;
-          const [entry] = payload.log, data = entry?.data;
-          if (typeof entry?.id !== 'string' || !entry.id || entry.id === action.previousId || entry.details?.id !== type ||
-              !integer(entry.timestamp) || entry.timestamp <= action.dispatchedAt || entry.timestamp > nowSeconds ||
-              data?.gym !== action.gym || data.trains !== action.count || data.energy_used !== action.energyUsed) return null;
-          const before = data[stat + '_before'], after = data[stat + '_after'];
-          if (typeof before !== 'string' || !/^(?:0|[1-9]\d*)\.\d+$/.test(before) ||
-              before.split('.')[0] !== action.beforeInteger || !Number.isFinite(after) || after > Number.MAX_SAFE_INTEGER ||
-              after <= Number(before) || !/^(?:0|[1-9]\d*)\.\d+$/.test(String(after))) return null;
-          return { id: entry.id, at: entry.timestamp, stat, before, value: String(after), finalInteger: String(Math.floor(after)) };
-        }
-
         function createNiceSession({ read, readKey, readRoute, request, parsePerks, plan, diagnostics, readAcquisition, now = Date.now, monotonicNow = () => performance.now(), isActive = () => true }) {
           let cacheKind, correlation, lastTrainingCorrelation, lastResult, lastInput;
           const recording = () => diagnostics?.isEnabled();
@@ -3483,7 +3463,7 @@
           const trainingBarriers = new Map(), suspendedIntents = new Map();
           function cancelSettlementAcquisition() {
             intent?.acquisition?.controller.abort();
-            if (intent) intent.recoveryEvidence = undefined;
+            if (intent) { intent.recoveryEvidence = undefined; intent.autoEligible = false; }
           }
           function reset() {
             cancelSettlementAcquisition();
@@ -3509,13 +3489,13 @@
             const key = readKey();
             if (!snapshot) {
               if (current && (currentKey !== key || (readRoute && current.route !== readRoute()))) {
-                if (intent) intent.correlationValid = false;
+                if (intent) intent.autoEligible = false;
                 if (recording()) emit('lifecycle', { status: 'invalidated', reason: 'identity' });
                 reset();
               }
               if (!viewUnavailable) {
                 viewUnavailable = true;
-                if (intent) intent.correlationValid = false;
+                if (intent) intent.autoEligible = false;
                 cancelSettlementAcquisition();
                 pending?.abort();
                 pending = undefined;
@@ -3526,7 +3506,7 @@
             }
             if (account !== undefined && account !== snapshot.account) {
               if (recording()) emit('lifecycle', { status: 'invalidated', reason: 'identity' });
-              if (intent) { cancelSettlementAcquisition(); intent.correlationValid = false; intent.settlement.accountChanged(snapshot.account); suspendedIntents.set(account, intent); }
+              if (intent) { cancelSettlementAcquisition(); intent.autoEligible = false; intent.settlement.accountChanged(snapshot.account); suspendedIntents.set(account, intent); }
               intent = suspendedIntents.get(snapshot.account);
               suspendedIntents.delete(snapshot.account);
               reset();
@@ -3538,11 +3518,11 @@
             account = snapshot.account;
             const identityChanged = current && (current.account !== snapshot.account ||
               current.route !== snapshot.route || currentKey !== key);
-            if (identityChanged && intent) intent.correlationValid = false;
+            if (identityChanged && intent) intent.autoEligible = false;
             if (identityChanged) { if (recording()) emit('lifecycle', { status: 'invalidated', reason: 'identity' }); reset(); }
             const viewChanged = !!current && (viewUnavailable || current.view !== snapshot.view);
             if (viewChanged) {
-              if (intent) intent.correlationValid = false;
+              if (intent) intent.autoEligible = false;
               cancelSettlementAcquisition();
               pending?.abort();
               pending = undefined;
@@ -3597,15 +3577,12 @@
             planner.invalidateResults();
             pending?.abort();
             const at = Math.floor(now() / 1000);
-            const anchor = precision?.[stat];
-            const correlationValid = !!(permissions && verifiedAccount && anchor && anchor.stat === stat &&
-              anchor.id && anchor.at < at && anchor.value.split('.')[0] === snapshot.stats[stat].value);
             const barrierKey = snapshot.account + ':' + stat;
             const prior = trainingBarriers.get(barrierKey);
             trainingBarriers.set(barrierKey, { at, previousId: precision?.[stat]?.id ?? null, outcome: prior?.outcome });
             pending = precision = undefined;
             if (recording()) emit('training', { stage: 'dispatch', status: 'started', action: { ...action, stat }, statsBefore: snapshot.stats, energyBefore: snapshot.energy, happinessBefore: snapshot.happiness });
-            intent = { snapshot, stat, at, correlation, action, settlement, anchor, correlationValid, key: currentKey, attempted: false };
+            intent = { snapshot, stat, at, correlation, action, settlement, autoEligible: true, autoAttempts: 0, key: currentKey };
             return true;
           }
           function noteExternalTraining(stat, observedAccount) {
@@ -3614,7 +3591,7 @@
             if (!manual || manual.stat !== stat) return;
             manual.acquisition?.controller.abort();
             manual.recoveryEvidence = undefined;
-            manual.correlationValid = false;
+            manual.autoEligible = false;
             const barrierKey = observedAccount + ':' + stat, previous = trainingBarriers.get(barrierKey);
             trainingBarriers.set(barrierKey, { ...previous, at: Math.max(previous?.at ?? 0, Math.floor(now() / 1000)) });
           }
@@ -3626,15 +3603,17 @@
             return false;
           }
           // Acknowledgement cannot certify settlement or authorize another action.
-          function acknowledgeTraining() {
+          function acknowledgeTraining(automatic = false) {
             const snapshot = observe(), manual = intent, evidence = manual?.recoveryEvidence;
+            const status = manual?.settlement.status();
             if (!snapshot || !manual || !evidence?.agreed || manual.acquisition ||
-                manual.settlement.status().status !== 'unresolved' || snapshot.account !== evidence.account ||
+                (automatic ? !manual.autoEligible || status.status === 'unresolved' &&
+                  (!manual.automaticFinal || status.reason !== 'timeout') : status.status !== 'unresolved') || snapshot.account !== evidence.account ||
                 currentKey !== evidence.key || snapshot.stats[manual.stat]?.value !== evidence.integer) return false;
-            const status = manual.settlement.status();
-            const retired = manual.settlement.recover({ account: status.account, actionId: status.actionId, acknowledged: true });
-            if (!retired) return false;
-            if (recording() && !manual.reportedUnresolved) emit('training', { stage: 'outcome', status: 'unresolved' }, manual.correlation);
+            if (status.status === 'unresolved') {
+              if (!manual.settlement.recover({ account: status.account, actionId: status.actionId, acknowledged: true })) return false;
+              if (recording() && !manual.reportedUnresolved) emit('training', { stage: 'outcome', status: 'unresolved' }, manual.correlation);
+            }
             if (recording()) {
               emit('precision', { stage: 'acquisition', status: 'accepted', stats: { [manual.stat]: { kind: 'precise', value: evidence.reading.value } } }, manual.correlation);
               emit('lifecycle', { status: 'resumed', reason: 'training' }, manual.correlation);
@@ -3647,11 +3626,17 @@
             return true;
           }
           // A deliberate check may request a new log while the original window is active.
-          function requestSettlementCheck() {
-            if (!intent || intent.acquisition) return false;
-            if (intent.settlement.status().status === 'unresolved') { intent.recoveryRequested = true; return true; }
-            if (!intent.correlationValid || !['awaiting-execution', 'settlement-pending'].includes(intent.settlement.status().status)) return false;
-            intent.attempted = false;
+          function requestSettlementCheck(automatic = false) {
+            if (!intent) return false;
+            if (automatic) {
+              if (!intent.autoEligible || !intent.autoAttempts) return false;
+              intent.automaticFinal = true;
+              if (intent.acquisition || intent.recoveryEvidence) return true;
+            } else {
+              if (intent.acquisition) return false;
+              intent.automaticFinal = false;
+            }
+            intent.recoveryRequested = true;
             return true;
           }
           // Shared cancellation wrapper for both planning and settlement requests.
@@ -3670,43 +3655,8 @@
             const [whole, fraction = ''] = String(value).split('.');
             return whole + '.' + fraction.replace(/0+$/, '');
           };
-          async function acquireSettlement(manual) {
-            if (!manual.correlationValid || manual.attempted || !['awaiting-execution', 'settlement-pending'].includes(manual.settlement.status().status)) return;
-            manual.attempted = true;
-            const controller = new AbortController();
-            const acquisition = { controller };
-            manual.acquisition = acquisition;
-            const action = manual.settlement.status();
-            try {
-              lastLogRequestStamp = Math.max(now(), lastLogRequestStamp + 1);
-              const payload = await getWithAbort(`/v2/user/log?log=${LOG_TYPES[manual.stat]}&limit=1&timestamp=${lastLogRequestStamp}`,
-                manual.key, controller, manual.correlation);
-              const snapshot = observe();
-              if (controller.signal.aborted || !enabled || intent !== manual || manual.acquisition !== acquisition ||
-                  !manual.correlationValid || !snapshot || snapshot.account !== action.account || currentKey !== manual.key ||
-                  snapshot.view !== manual.snapshot.view || snapshot.route !== manual.snapshot.route || snapshot.activeGym !== action.gym) return;
-              const reading = validateSettlementLog(payload, { account: action.account, stat: action.stat, gym: action.gym,
-                count: action.count, energyUsed: action.energyUsed, beforeInteger: action.beforeInteger,
-                dispatchedAt: manual.at, previousId: manual.anchor.id }, Math.floor(now() / 1000));
-              if (!reading || decimalIdentity(reading.before) !== decimalIdentity(manual.anchor.value)) {
-                if (recording()) emit('precision', { stage: 'acquisition', status: 'rejected' }, manual.correlation);
-                return;
-              }
-              // Matching fields and an exact prior value do not prove this local dispatch
-              // caused the log: another client could have performed the matching action.
-              // Retain only a candidate until an independent action link is available.
-              if (manual.logCandidate && (manual.logCandidate.id !== reading.id ||
-                  manual.logCandidate.finalInteger !== reading.finalInteger)) manual.candidateConflict = true;
-              else manual.logCandidate = reading;
-              if (recording()) emit('precision', { stage: 'acquisition', status: manual.candidateConflict ? 'rejected' : 'pending' }, manual.correlation);
-            } catch (_) {
-              if (recording() && !controller.signal.aborted) emit('precision', { stage: 'acquisition', status: 'failure' }, manual.correlation);
-            } finally {
-              if (manual.acquisition === acquisition) manual.acquisition = undefined;
-            }
-          }
           async function acquireRecovery(manual, snapshot) {
-            if (!manual.recoveryRequested || manual.acquisition || manual.settlement.status().status !== 'unresolved') return;
+            if (!manual.recoveryRequested || manual.acquisition) return;
             manual.recoveryRequested = false;
             manual.recoveryEvidence = undefined;
             const controller = new AbortController(), acquisition = { controller }, key = currentKey;
@@ -3735,11 +3685,8 @@
               const barrier = trainingBarriers.get(snapshot.account + ':' + manual.stat);
               const reading = validateGymLog(payload, manual.stat, latest, barrier, Math.floor(now() / 1000), false);
               const prior = manual.lastRecoveryReading;
-              const conflict = reading && ((manual.logCandidate?.id === reading.id &&
-                  decimalIdentity(manual.logCandidate.value) !== decimalIdentity(reading.value)) ||
-                  (manual.logCandidate && manual.logCandidate.id !== reading.id && manual.logCandidate.at === reading.at) ||
-                  (prior && (prior.id === reading.id && decimalIdentity(prior.value) !== decimalIdentity(reading.value) ||
-                    prior.id !== reading.id && prior.at === reading.at)));
+              const conflict = reading && prior && (prior.id === reading.id && decimalIdentity(prior.value) !== decimalIdentity(reading.value) ||
+                prior.id !== reading.id && prior.at === reading.at);
               if (conflict) manual.recoveryConflictAt = Math.max(manual.recoveryConflictAt ?? 0, reading.at);
               if (!reading || conflict || reading.at <= (manual.recoveryConflictAt ?? 0) || (prior && reading.at < prior.at)) {
                 if (recording()) emit('precision', { stage: 'acquisition', status: 'rejected' }, manual.correlation); return;
@@ -3748,6 +3695,8 @@
               manual.recoveryEvidence = { reading, integer: reading.value.split('.')[0], at: monotonicNow(), agreed: false,
                 account: latest.account, key, view: latest.view, route: latest.route, gym: latest.activeGym,
                 otherStats: Object.fromEntries(STATS.filter(stat => stat !== manual.stat).map(stat => [stat, latest.stats[stat]?.value])) };
+              // Make the existing refresh lifecycle observe this new evidence.
+              current = { ...current };
             } catch (_) {
               if (recording() && !controller.signal.aborted) emit('precision', { stage: 'acquisition', status: 'failure' }, manual.correlation);
             } finally { if (manual.acquisition === acquisition) manual.acquisition = undefined; }
@@ -3762,9 +3711,20 @@
             if (intent) {
               const manual = intent;
               recordTraining();
-              if (manual.settlement.status().status !== 'unresolved') await acquireSettlement(manual);
-              else await acquireRecovery(manual, snapshot);
+              if (manual.autoEligible && !manual.recoveryEvidence && !manual.acquisition && manual.autoAttempts < 2 &&
+                  manual.settlement.status().status !== 'unresolved' && manual.lastAutoSignature !== snapshot.signature &&
+                  (snapshot.energy !== manual.snapshot.energy || snapshot.stats[manual.stat]?.value !== manual.snapshot.stats[manual.stat]?.value ||
+                   snapshot.success?.[manual.stat] !== manual.snapshot.success?.[manual.stat])) {
+                manual.autoAttempts++;
+                manual.lastAutoSignature = snapshot.signature;
+                manual.recoveryRequested = true;
+              }
+              const acquisition = manual.acquisition?.promise ?? acquireRecovery(manual, snapshot);
+              if (manual.acquisition && !manual.acquisition.promise) manual.acquisition.promise = acquisition;
+              await acquisition;
               if (intent !== manual || !enabled) return { status: 'obsolete' };
+              if (manual.autoEligible && manual.recoveryEvidence?.agreed && acknowledgeTraining(true))
+                return calculate({ horizon, limits, preciseStat, recalculate });
               const status = intent.settlement.status().status;
               if (recording() && status === 'unresolved' && !intent.reportedUnresolved) {
                 emit('training', { stage: 'outcome', status: 'unresolved' }, intent.correlation);
@@ -3909,11 +3869,11 @@
             emit('training', { stage: 'dispatch', status: 'pending', source: 'previously-observed', statsBefore: intent.snapshot.stats,
               action: { ...intent.action, stat: intent.stat }, energyBefore: intent.snapshot.energy, happinessBefore: intent.snapshot.happiness });
           }
-          return { enable: () => { enabled = true; suspended = false; }, disable: () => { if (intent) intent.correlationValid = false; enabled = false; reset(); },
-            suspend, resume, invalidate: () => { if (intent) intent.correlationValid = false; reset(); }, observe, beginDiagnostics, trainingStarted, noteExternalTraining, recordTraining, acknowledgeTraining, requestSettlementCheck, calculate, evidenceFresh, evidenceExpiresAt, get correlationId() { return correlation; }, get hasTrainingIntent() { return !!intent; }, get settlementStatus() { return intent?.settlement.status() ?? { status: 'idle' }; }, get recoveryReady() { return !!intent?.recoveryEvidence?.agreed && !intent.acquisition; }, get enabled() { return enabled; } };
+          return { enable: () => { enabled = true; suspended = false; }, disable: () => { if (intent) intent.autoEligible = false; enabled = false; reset(); },
+            suspend, resume, invalidate: () => { if (intent) intent.autoEligible = false; reset(); }, observe, beginDiagnostics, trainingStarted, noteExternalTraining, recordTraining, acknowledgeTraining, requestSettlementCheck, calculate, evidenceFresh, evidenceExpiresAt, get correlationId() { return correlation; }, get hasTrainingIntent() { return !!intent; }, get settlementStatus() { return intent?.settlement.status() ?? { status: 'idle' }; }, get recoveryReady() { return !!intent?.recoveryEvidence?.agreed && !intent.acquisition; }, get enabled() { return enabled; } };
         }
 
-        module.exports = { createNiceSession, readNativeGym, resolveNativeGym, nativeGymIds, nativeDigits, validateGymLog, validateSettlementLog, validatePermissions, readSelfAccount, KEY_URL, permitsTraining };
+        module.exports = { createNiceSession, readNativeGym, resolveNativeGym, nativeGymIds, nativeDigits, validateGymLog, validatePermissions, readSelfAccount, KEY_URL, permitsTraining };
       }
     };
     const cache = Object.create(null);
@@ -5333,7 +5293,7 @@
       const session = niceSession;
       clearTimeout(niceOutcomeTimer);
       niceOutcomeTimer = setTimeout(() => {
-        if (session === niceSession && session.enabled && session.hasTrainingIntent) { niceResult = niceRequestedSnapshot = undefined; scheduleRefresh(); }
+        if (session === niceSession && session.enabled && session.hasTrainingIntent) { session.requestSettlementCheck(true); niceResult = niceRequestedSnapshot = undefined; scheduleRefresh(); }
       }, 30000);
     }
     const before = readCurrentPage();
