@@ -140,6 +140,38 @@ test('proven first-train overshoot is excluded and handoff invokes the maintaine
   assert.equal(local.status,'precision-handoff'); assert(local.local && typeof local.local.status === 'string');
 });
 
+test('fresh precise observations revalidate a target without discarding later equivalent intervals', () => {
+  const { progression, createPlanningBudget } = require('../src/nice-long-term');
+  const gyms = [2, 2.4, 3.2, 3.6, 4].map((speed, i) =>
+    ({ id: i + 1, energy: 5, available: true, dots: { speed } }));
+  const ledger = createPlanningBudget({ targetWork: 400000, estimatorWork: 1000000, assignments: 5000,
+    transitionWork: 1000000, localWork: 1000000, localBytes: 8000000, handoffs: 4 });
+  const args = { stat: 'speed', current: { kind: 'precise', value: '120409.96', protected: false },
+    target: { lower: 120420, upper: 120421 }, gyms, perk: 1.1016, happiness: 4958,
+    available: 5, maxTrains: 1, localEnergyBudget: 20, revalidatePrimary: true,
+    localLimits: { maxWork: 1000000, maxBytes: 8000000 }, budgetLedger: ledger };
+  const precise = progression(args);
+  assert.equal(precise.status, 'unresolved');
+  assert.equal(precise.reason, 'first-train-overshoot');
+  assert.equal(ledger.snapshot().used.targetWork, 0);
+  assert.equal(ledger.snapshot().used.localWork, 0);
+  const exhausted = createPlanningBudget({ targetWork: 1, estimatorWork: 1, assignments: 1,
+    transitionWork: 2, localWork: 100, localBytes: 100, handoffs: 1 });
+  assert.deepEqual(progression({ ...args, budgetLedger: exhausted }),
+    { status: 'limit', reason: 'transition-work' });
+  assert.equal(exhausted.snapshot().used.localWork, 0);
+  const coarse = progression({ ...args, budgetLedger: undefined,
+    current: { kind: 'native', value: '120409', protected: false } });
+  assert.equal(coarse.status, 'precision-handoff');
+  const later = progression({ ...args, budgetLedger: undefined,
+    equivalentTargets: [{ lower: 121420, upper: 121421 }] });
+  assert.notEqual(later.reason, 'first-train-overshoot');
+  const overlapping = progression({ ...args, budgetLedger: undefined,
+    target: { lower: 120420, upper: 120430 },
+    equivalentTargets: [{ lower: 120425, upper: 120426 }] });
+  assert.notEqual(overlapping.reason, 'first-train-overshoot');
+});
+
 test('synthetic qualifying routes progress through the maintained local handoff', () => {
   const { selectLongTerm, progression } = require('../src/nice-long-term');
   const { gain } = require('../src/nice-solver'), { inspectAccount } = require('../src/nice-targets');
@@ -271,7 +303,7 @@ test('recovery alternatives are deferred until explicitly requested', () => {
   assert.equal(ordinary.status,'precision-handoff');
   assert.equal(ordinary.deferredRecoveryGroups.length,1);
   assert.equal(ordinary.local.handoffs.length,0);
-  const requested=progression({...args,recoveryGroups});
+  const requested=progression({...args,recoveryGroups,revalidatePrimary:true});
   assert(requested.local.handoffs.some(h=>h.kind==='unchanged'));
   assert.equal(requested.deferredRecoveryGroups.length,0);
 });

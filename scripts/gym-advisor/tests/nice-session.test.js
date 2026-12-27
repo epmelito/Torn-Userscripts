@@ -99,6 +99,7 @@ for (const edition of editions) test('unresolved training recovers current preci
   assert.equal(h.runtime.acknowledgeTraining(), true); assert.equal(h.runtime.hasTrainingIntent, false);
   assert.equal((await h.runtime.calculate({})).status, 'candidate');
   assert.equal(h.planned.at(-1).stats.strength.value, '69.25');
+  assert.deepEqual(h.planned.at(-1).previousPlan, { id: 1 });
 });
 test('current precision recovery rejects stale evidence and later contradictions', async () => {
   const h = harness(); h.runtime.enable(); await h.runtime.calculate({});
@@ -965,6 +966,7 @@ for (const edition of editions) test('post-training current precision resumes au
   h.advance(1);
   assert.equal((await h.runtime.calculate({})).status, 'candidate');
   assert.equal(h.planned.at(-1).stats.strength.value, '69.25');
+  assert.deepEqual(h.planned.at(-1).previousPlan, { id: 1 });
   assert.equal(h.calls.filter(url => url.includes('/user/log')).length, requests);
   assert.equal(h.runtime.hasTrainingIntent, false);
 });

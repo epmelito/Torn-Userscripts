@@ -210,6 +210,9 @@ test('a long-route precision transition uses the local decision rather than a co
   assert.equal(result.status, 'candidate');
   assert.equal(result.recommendation.supportingEvidence.kind, 'numerical');
   assert.equal(result.recommendation.action.count, 1);
+  assert.ok(result.plan.targets.strength.recoveryGroups.length > 0);
+  assert.deepEqual(result.detail.deferredRecoveryGroups, result.plan.targets.strength.recoveryGroups);
+  assert.deepEqual(result.detail.local.handoffs, []);
 });
 
 test('session integrates acquisition, precision retry and stale result rejection', async () => {
@@ -282,4 +285,115 @@ test('precision-handoff selection is invariant to gym ordering and active-gym sw
   const removed = planner.plan({ ...base, gyms: gyms.filter(g => g.id !== first.recommendation.action.gym.id), activeGym: 1 });
   assert.notEqual(removed.recommendation?.action?.gym?.id, first.recommendation.action.gym.id);
   assert.ok(removed.budget.used.targetWork > 0);
+});
+const stagedInput = () => ({
+  stats: { strength: { kind: 'native', value: '100269', protected: false },
+    speed: { kind: 'precise', value: '100409.96', protected: false },
+    defense: { kind: 'native', value: '120532', protected: false },
+    dexterity: { kind: 'native', value: '569', protected: false } },
+  gyms: [{ id: 1, energy: 5, available: true, dots: { speed: 2, defense: 3, strength: 2, dexterity: 2 } },
+    { id: 2, energy: 10, available: true, dots: { speed: 5, defense: 5, strength: 5, dexterity: 5 } }],
+  perks: { strength: 1, speed: 1, defense: 1, dexterity: 1 }, happiness: 5000,
+  naturalHappinessMax: 5025, sessionEnergy: 150, available: 50, activeGym: 1
+});
+
+test('deferred stage yields to the next supported stage and is reconsidered on changed happiness', () => {
+  const planner = createPlanner(), args = stagedInput();
+  const first = planner.plan(args);
+  assert.equal(first.status, 'candidate'); assert.equal(first.recommendation.stat, 'defense');
+  assert.equal(first.plan.targets.speed.lower, 100420);
+  assert.equal(first.plan.targets.strength.unchanged, true); assert.equal(first.plan.targets.dexterity.unchanged, true);
+  assert.equal(first.selection.alternativePlan.targets.strength.unchanged, true);
+  assert.equal(first.selection.alternativePlan.targets.dexterity.unchanged, true);
+  const next = planner.plan({ ...args, happiness: 0, naturalHappinessMax: 0 });
+  assert.equal(next.status, 'candidate'); assert.equal(next.recommendation.stat, 'speed');
+  assert.equal(next.plan.targets.speed.lower, first.plan.targets.speed.lower);
+});
+
+test('a supported alternative assignment keeps completed matches and explicit protections', () => {
+  const args = { stats: { strength: { kind: 'native', value: '6969', protected: true },
+    defense: { kind: 'native', value: '420', protected: true }, dexterity: { kind: 'native', value: '69', protected: true },
+    speed: { kind: 'precise', value: '120409.96', protected: false } },
+    gyms: [2, 2.4, 3.2, 3.6, 4].map((speed, i) => ({ id: i + 1, energy: 5, available: true, dots: { speed } })),
+    perks: { strength: 1, speed: 1.1016, defense: 1, dexterity: 1 }, happiness: 4958, naturalHappinessMax: 5025,
+    sessionEnergy: 5, available: 5, activeGym: 1 };
+  const selection = require('../src/nice-long-term').selectLongTerm({ ...args, restoredHappiness: 5025, limits: DEFAULTS.selection });
+  assert.equal(selection.plan.targets.speed.lower, 120420);
+  assert.equal(selection.alternativePlan.targets.speed.lower, 120469);
+  const planner = createPlanner(), result = planner.plan(args);
+  assert.equal(result.status, 'candidate'); assert.equal(result.recommendation.stat, 'speed');
+  assert.equal(result.plan.targets.speed.lower, 120469);
+  const repeated = planner.plan({ ...args, available: 0 });
+  assert.equal(repeated.plan.targets.speed.lower, 120469);
+  assert.equal(repeated.status, 'insufficient-energy');
+  for (const stat of ['strength','defense','dexterity']) assert.equal(result.plan.targets[stat].unchanged, true);
+  for (const [key, used] of Object.entries(result.budget.used)) assert(used <= DEFAULTS.budget[key]);
+
+  const retryPlanner = createPlanner(), ledger = createPlanningBudget(DEFAULTS.budget);
+  const coarse = retryPlanner.plan({ ...args, budgetLedger: ledger, stats: { ...args.stats,
+    speed: { kind: 'native', value: '120409', protected: false } } });
+  assert.equal(coarse.status, 'precision-required');
+  const precise = retryPlanner.plan({ ...args, budgetLedger: ledger });
+  assert.equal(precise.status, 'candidate');
+  assert.equal(precise.plan.targets.speed.lower, 120469);
+  assert.equal(precise.budget.used.targetWork, coarse.budget.used.targetWork);
+});
+
+test('no eligible remaining training does not fabricate a plan', () => {
+  const args = stagedInput();
+  for (const stat of Object.values(args.stats)) stat.protected = true;
+  const result = createPlanner().plan(args);
+  assert.equal(result.recommendation, undefined);
+  assert(['unresolved', 'unavailable', 'limit'].includes(result.status));
+});
+
+test('recorded beta state advances Defense while retaining completed matches',
+  { skip: !process.env.GYM_WP02_RECORDING }, () => {
+    const recording = JSON.parse(fs.readFileSync(process.env.GYM_WP02_RECORDING, 'utf8'));
+    const args = recording.events.find(event => event.sequence === 932).data;
+    const result = createPlanner().plan(args);
+    assert.equal(result.status, 'candidate'); assert.equal(result.recommendation.stat, 'defense');
+    assert.equal(result.plan.targets.strength.unchanged, true); assert.equal(result.plan.targets.dexterity.unchanged, true);
+    assert.equal(result.plan.targets.speed.lower, 118420);
+  });
+for (const edition of ['web','pda']) test(`${edition} embedded planner progresses to the supported alternative stage`, async () => {
+  const vm = require('node:vm');
+  const source = fs.readFileSync(require('node:path').join(__dirname, `../${edition}/gym_advisor_${edition}.js`), 'utf8');
+  const context = { window: {}, module: { exports: {} }, AbortController, performance };
+  vm.runInNewContext(source, context);
+  const api = context.module.exports.createNiceRuntime(), args = stagedInput();
+  const page = { ...args, account: 1, view: {}, route: '/gym.php', energy: args.available,
+    energyMax: args.sessionEnergy, success: {} };
+  const session = api.createNiceSession({ read: () => page, readKey: () => 'abcdefghijklmnop', now: () => 101000,
+    parsePerks: () => ({ factors: args.perks, unknown: [] }), request: async path => {
+      if (path === '/v2/key/info') return { info: { selections: { user: ['basic','gym','perks','log'] }, access: { log: { custom_permissions: false } } } };
+      if (path === '/v2/user/basic') return { profile: { id: 1 } };
+      if (path.startsWith('/v2/user/perks')) return { perks: Object.fromEntries(['faction','job','property','education','enhancer','book','stock','merit'].map(x => [x, []])) };
+      return { gym: { id: 1, unlocked_gyms: args.gyms.map(gym => ({ id: gym.id, available: true })) } };
+    } });
+  session.enable(); const result = await session.calculate({});
+  assert.equal(result.status, 'candidate'); assert.equal(result.recommendation.stat, 'defense');
+  assert.equal(result.plan.targets.strength.unchanged, true); assert.equal(result.plan.targets.dexterity.unchanged, true);
+});
+test('retained wide target is completed only when the observed stat still lies inside it', () => {
+  const { selectLongTerm } = require('../src/nice-long-term');
+  const stats = { strength: { kind: 'native', value: '100269', protected: false },
+    speed: { kind: 'native', value: '100693', protected: false },
+    defense: { kind: 'native', value: '100532', protected: false },
+    dexterity: { kind: 'native', value: '569', protected: false } };
+  const previousPlan = { targets: {
+    strength: { lower: 100269, upper: 100270, unchanged: true, count69: 1, count420: 0 },
+    speed: { lower: 100690, upper: 100700, count69: 1, count420: 0 },
+    defense: { lower: 169420, upper: 169421, count69: 1, count420: 1 },
+    dexterity: { lower: 569, upper: 570, unchanged: true, count69: 1, count420: 0 } } };
+  const args = { stats, previousPlan, gyms: [{ id: 1, energy: 5, available: true,
+    dots: { strength: 2, speed: 2, defense: 2, dexterity: 2 } }],
+    perks: { strength: 1, speed: 1, defense: 1, dexterity: 1 }, happiness: 5000,
+    restoredHappiness: 5025, sessionEnergy: 150, limits: DEFAULTS.selection };
+  const landed = selectLongTerm(args);
+  assert.equal(landed.plan.targets.speed.unchanged, true);
+  assert.equal(landed.plan.targets.speed.lower, 100693);
+  assert.equal(landed.plan.targets.defense.lower, 169420);
+  const changed = selectLongTerm({ ...args, stats: { ...stats, speed: { ...stats.speed, value: '100701' } } });
+  assert.notEqual(changed.plan?.targets.speed?.lower, 100693);
 });

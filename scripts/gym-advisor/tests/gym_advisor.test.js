@@ -1533,6 +1533,7 @@ for (const edition of ['web', 'pda']) test(`${edition}: selective coverage is di
   advisor.updateNice(panel, advisor.readCurrentPage());
   const details = panel.querySelector('.tga-nice').children.find(child => child.tagName === 'DETAILS');
   const copy = details.children.map(child => child.textContent).join(' ');
+  assert.match(copy, /For more reliable Nice planning, we recommend starting each training session reasonably close to your maximum happiness\./);
   assert.doesNotMatch(copy, /Other targets may also work/i);
   assert.doesNotMatch(copy, /Search stopped/);
 });

@@ -315,8 +315,9 @@ function createNiceSession({ read, readKey, readRoute, request, parsePerks, plan
     lastTrainingCorrelation = manual.correlation;
     intent = undefined;
     precision = { [manual.stat]: evidence.reading };
-    previousPlan = lastResult = lastInput = undefined;
-    planner.reset();
+    // Revalidate the retained assignment against the fresh snapshot on the next plan.
+    lastResult = lastInput = undefined;
+    planner.invalidateResults();
     return true;
   }
   // A deliberate check may request a new log while the original window is active.

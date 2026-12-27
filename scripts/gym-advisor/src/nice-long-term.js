@@ -240,13 +240,36 @@ function selectLongTerm({ stats, gyms, perks, happiness, restoredHappiness, sess
     groups[stat].push(...selected);
   }
   let visits = 0, best, retained;
+  // Retain two best assignments that leave every existing match untouched.
+  // This uses the same bounded traversal as ordinary selection.
+  const safeAlternatives = [];
+  const sameAssignment = (a, b) => NAMES.every(name => a.targets[name].lower === b.targets[name].lower &&
+    a.targets[name].upper === b.targets[name].upper);
+  function considerAlternative(candidate) {
+    if (!NAMES.every(name => {
+      const profile = account.stats[name].profile;
+      return !(profile.count69 || profile.count420) || candidate.targets[name].unchanged;
+    })) return;
+    if (safeAlternatives.some(other => sameAssignment(other, candidate))) return;
+    safeAlternatives.push(candidate);
+    safeAlternatives.sort(compareAssignments);
+    if (safeAlternatives.length > 2) safeAlternatives.pop();
+  }
   // Revalidate the prior assignment directly; it must not depend on its
   // position in the newly truncated candidate list or traversal budget.
   if (previousPlan?.targets) {
     const priorTargets = {};
     for (const name of NAMES) {
-      const previous = previousPlan.targets[name];
-      const match = groups[name].find(candidate => previous && candidate.lower === previous.lower && candidate.upper === previous.upper);
+      const previous = previousPlan.targets[name], current = account.stats[name];
+      const integer = Number(current.integer);
+      // A witnessed landing anywhere in the intended interval completes that
+      // target; the unchanged current value represents it in the new plan.
+      const completed = previous && !previous.unchanged && Number.isSafeInteger(integer) &&
+        Number.isSafeInteger(previous.lower) && Number.isSafeInteger(previous.upper) && previous.upper > previous.lower &&
+        integer >= previous.lower && integer < previous.upper &&
+        previous.count69 === current.profile.count69 && previous.count420 === current.profile.count420;
+      const match = completed ? groups[name][0] : groups[name].find(candidate => previous &&
+        candidate.lower === previous.lower && candidate.upper === previous.upper);
       if (!match) break;
       priorTargets[name] = match;
     }
@@ -266,6 +289,7 @@ function selectLongTerm({ stats, gyms, perks, happiness, restoredHappiness, sess
         candidate.uncertainTargets = Object.values(candidate.targets).filter(t => t.landingStatus === 'uncertain-crossing').length;
         candidate.unresolvedRecovery = Object.values(candidate.targets).filter(t => t.recoveryStatus === 'unresolved').length;
         if (!best || compareAssignments(candidate, best) < 0) best = candidate;
+        considerAlternative(candidate);
         if (previousPlan && NAMES.every(n => previousPlan.targets?.[n]?.lower === chosen[n].lower)) retained = candidate;
       }
       return;
@@ -280,14 +304,14 @@ function selectLongTerm({ stats, gyms, perks, happiness, restoredHappiness, sess
   }
   visit(0, {}, 0, 0, 0);
   const selectedPlan = retained || best || null;
-  const plan = selectedPlan && { ...selectedPlan, targets: Object.fromEntries(NAMES.map(name => {
-    const selected = selectedPlan.targets[name];
+  const assemble = chosenPlan => chosenPlan && { ...chosenPlan, targets: Object.fromEntries(NAMES.map(name => {
+    const selected = chosenPlan.targets[name];
     const alternatives = groups[name].filter(candidate => !candidate.unchanged && candidate !== selected);
     const same = alternatives.filter(candidate => candidate.count69 === selected.count69 && candidate.count420 === selected.count420);
     const recovery = new Map();
     for (const candidate of alternatives) {
       if (candidate.count69 === selected.count69 && candidate.count420 === selected.count420) continue;
-      const others = NAMES.filter(n => n !== name).map(n => selectedPlan.targets[n]);
+      const others = NAMES.filter(n => n !== name).map(n => chosenPlan.targets[n]);
       const a = candidate.count69 + others.reduce((sum, t) => sum + t.count69, 0);
       const b = candidate.count420 + others.reduce((sum, t) => sum + t.count420, 0);
       if (!a || !b || a + b < 5) continue;
@@ -298,12 +322,14 @@ function selectLongTerm({ stats, gyms, perks, happiness, restoredHappiness, sess
     return [name, { ...selected, equivalentTargets: same.map(t => ({ lower: t.lower, upper: t.upper })),
       recoveryGroups: [...recovery.values()] }];
   })) };
+  const plan = assemble(selectedPlan);
+  const alternativePlan = assemble(safeAlternatives.find(candidate => !selectedPlan || !sameAssignment(candidate, selectedPlan)));
   if (budgetLedger) {
     budgetLedger.charge('targetWork', limits.targetWork - Math.max(0, budget.remaining));
     budgetLedger.charge('estimatorWork', limits.maxSessions - sessionWork.remaining);
     budgetLedger.charge('assignments', visits);
   }
-  return { status: plan ? 'estimated' : exhausted ? 'limit' : 'unresolved', plan, account,
+  return { status: plan ? 'estimated' : exhausted ? 'limit' : 'unresolved', plan, alternativePlan, account,
     ...(budgetLedger ? { budget: budgetLedger.snapshot() } : {}),
     coverage: { targetGeneration: 'selective', complete: false, prunedCandidates, rejectedFirstTrain, assignmentsVisited: visits, exhausted,
       targetWorkUsed: limits.targetWork - Math.max(0, budget.remaining), estimatorWorkUsed: limits.maxSessions - sessionWork.remaining },
@@ -312,7 +338,7 @@ function selectLongTerm({ stats, gyms, perks, happiness, restoredHappiness, sess
 
 // Only batches whose upper envelope remains below the selected interval are
 // returned. Crossing a target hands control to the accepted local engine.
-function progression({ stat, current, target, equivalentTargets = target?.equivalentTargets ?? [], recoveryGroups = [], gyms, perk, happiness, happinessUpper, naturalHappinessMax, transitionWindow = null, available, maxTrains, localLimits, localEnergyBudget, budgetLedger, gymEnergyLimit = available }) {
+function progression({ stat, current, target, equivalentTargets = target?.equivalentTargets ?? [], recoveryGroups = [], gyms, perk, happiness, happinessUpper, naturalHappinessMax, transitionWindow = null, available, maxTrains, localLimits, localEnergyBudget, budgetLedger, gymEnergyLimit = available, revalidatePrimary = false }) {
   if (naturalHappinessMax !== undefined && (!Number.isFinite(naturalHappinessMax) || naturalHappinessMax < 0 || naturalHappinessMax > 99999))
     return { status: 'unavailable' };
   // This immediate decision assumes no unobserved future happiness boost.
@@ -372,6 +398,19 @@ function progression({ stat, current, target, equivalentTargets = target?.equiva
   // model and not a formal floating-point proof. Query the highest possible
   // current stat so hidden decimals cannot delay a required handoff.
   const eligibleGyms = (gyms || []).filter(g => g?.available === true && Number.isSafeInteger(g.energy) && g.energy > 0 && g.dots?.[stat] > 0);
+  if (revalidatePrimary && precise !== null && !recoveryGroups.length) {
+    // Revalidate this target using the fresh observation, without rerunning
+    // target generation. An unknown envelope cannot exclude a target.
+    if (!chargeTransition(eligibleGyms.length * solver.STRESS_CASES.length))
+      return { status: 'limit', reason: 'transition-work' };
+    const lastUpper = Math.max(...union.map(target => target.upper));
+    const slack = 1e-12 * Math.max(1, Math.abs(precise), lastUpper);
+    const start = [Math.max(0, precise - slack), precise + slack];
+    const first = eligibleGyms.flatMap(g => solver.STRESS_CASES.map(stress =>
+      solver.oneTrainEnvelope(start, happiness, { gym: g }, stat, perk, stress)));
+    if (first.length && first.every(range => range && range[0] - slack >= lastUpper))
+      return { status: 'unresolved', reason: 'first-train-overshoot' };
+  }
   if (transitionWindow !== null && !chargeTransition(eligibleGyms.length + union.length)) return { status:'limit', reason:'transition-work' };
   const lowerBound = transitionWindow === null ? null : solver.prepareRecoveryScreen({ happiness:[0,happinessUpper], gyms:eligibleGyms, stat, perk,
     currentTarget:[union[0].lower,union[0].upper], laterTargets:union.slice(1).map(t=>[t.lower,t.upper]),

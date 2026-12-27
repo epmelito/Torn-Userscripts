@@ -2950,13 +2950,36 @@
             groups[stat].push(...selected);
           }
           let visits = 0, best, retained;
+          // Retain two best assignments that leave every existing match untouched.
+          // This uses the same bounded traversal as ordinary selection.
+          const safeAlternatives = [];
+          const sameAssignment = (a, b) => NAMES.every(name => a.targets[name].lower === b.targets[name].lower &&
+            a.targets[name].upper === b.targets[name].upper);
+          function considerAlternative(candidate) {
+            if (!NAMES.every(name => {
+              const profile = account.stats[name].profile;
+              return !(profile.count69 || profile.count420) || candidate.targets[name].unchanged;
+            })) return;
+            if (safeAlternatives.some(other => sameAssignment(other, candidate))) return;
+            safeAlternatives.push(candidate);
+            safeAlternatives.sort(compareAssignments);
+            if (safeAlternatives.length > 2) safeAlternatives.pop();
+          }
           // Revalidate the prior assignment directly; it must not depend on its
           // position in the newly truncated candidate list or traversal budget.
           if (previousPlan?.targets) {
             const priorTargets = {};
             for (const name of NAMES) {
-              const previous = previousPlan.targets[name];
-              const match = groups[name].find(candidate => previous && candidate.lower === previous.lower && candidate.upper === previous.upper);
+              const previous = previousPlan.targets[name], current = account.stats[name];
+              const integer = Number(current.integer);
+              // A witnessed landing anywhere in the intended interval completes that
+              // target; the unchanged current value represents it in the new plan.
+              const completed = previous && !previous.unchanged && Number.isSafeInteger(integer) &&
+                Number.isSafeInteger(previous.lower) && Number.isSafeInteger(previous.upper) && previous.upper > previous.lower &&
+                integer >= previous.lower && integer < previous.upper &&
+                previous.count69 === current.profile.count69 && previous.count420 === current.profile.count420;
+              const match = completed ? groups[name][0] : groups[name].find(candidate => previous &&
+                candidate.lower === previous.lower && candidate.upper === previous.upper);
               if (!match) break;
               priorTargets[name] = match;
             }
@@ -2976,6 +2999,7 @@
                 candidate.uncertainTargets = Object.values(candidate.targets).filter(t => t.landingStatus === 'uncertain-crossing').length;
                 candidate.unresolvedRecovery = Object.values(candidate.targets).filter(t => t.recoveryStatus === 'unresolved').length;
                 if (!best || compareAssignments(candidate, best) < 0) best = candidate;
+                considerAlternative(candidate);
                 if (previousPlan && NAMES.every(n => previousPlan.targets?.[n]?.lower === chosen[n].lower)) retained = candidate;
               }
               return;
@@ -2990,14 +3014,14 @@
           }
           visit(0, {}, 0, 0, 0);
           const selectedPlan = retained || best || null;
-          const plan = selectedPlan && { ...selectedPlan, targets: Object.fromEntries(NAMES.map(name => {
-            const selected = selectedPlan.targets[name];
+          const assemble = chosenPlan => chosenPlan && { ...chosenPlan, targets: Object.fromEntries(NAMES.map(name => {
+            const selected = chosenPlan.targets[name];
             const alternatives = groups[name].filter(candidate => !candidate.unchanged && candidate !== selected);
             const same = alternatives.filter(candidate => candidate.count69 === selected.count69 && candidate.count420 === selected.count420);
             const recovery = new Map();
             for (const candidate of alternatives) {
               if (candidate.count69 === selected.count69 && candidate.count420 === selected.count420) continue;
-              const others = NAMES.filter(n => n !== name).map(n => selectedPlan.targets[n]);
+              const others = NAMES.filter(n => n !== name).map(n => chosenPlan.targets[n]);
               const a = candidate.count69 + others.reduce((sum, t) => sum + t.count69, 0);
               const b = candidate.count420 + others.reduce((sum, t) => sum + t.count420, 0);
               if (!a || !b || a + b < 5) continue;
@@ -3008,12 +3032,14 @@
             return [name, { ...selected, equivalentTargets: same.map(t => ({ lower: t.lower, upper: t.upper })),
               recoveryGroups: [...recovery.values()] }];
           })) };
+          const plan = assemble(selectedPlan);
+          const alternativePlan = assemble(safeAlternatives.find(candidate => !selectedPlan || !sameAssignment(candidate, selectedPlan)));
           if (budgetLedger) {
             budgetLedger.charge('targetWork', limits.targetWork - Math.max(0, budget.remaining));
             budgetLedger.charge('estimatorWork', limits.maxSessions - sessionWork.remaining);
             budgetLedger.charge('assignments', visits);
           }
-          return { status: plan ? 'estimated' : exhausted ? 'limit' : 'unresolved', plan, account,
+          return { status: plan ? 'estimated' : exhausted ? 'limit' : 'unresolved', plan, alternativePlan, account,
             ...(budgetLedger ? { budget: budgetLedger.snapshot() } : {}),
             coverage: { targetGeneration: 'selective', complete: false, prunedCandidates, rejectedFirstTrain, assignmentsVisited: visits, exhausted,
               targetWorkUsed: limits.targetWork - Math.max(0, budget.remaining), estimatorWorkUsed: limits.maxSessions - sessionWork.remaining },
@@ -3022,7 +3048,7 @@
 
         // Only batches whose upper envelope remains below the selected interval are
         // returned. Crossing a target hands control to the accepted local engine.
-        function progression({ stat, current, target, equivalentTargets = target?.equivalentTargets ?? [], recoveryGroups = [], gyms, perk, happiness, happinessUpper, naturalHappinessMax, transitionWindow = null, available, maxTrains, localLimits, localEnergyBudget, budgetLedger, gymEnergyLimit = available }) {
+        function progression({ stat, current, target, equivalentTargets = target?.equivalentTargets ?? [], recoveryGroups = [], gyms, perk, happiness, happinessUpper, naturalHappinessMax, transitionWindow = null, available, maxTrains, localLimits, localEnergyBudget, budgetLedger, gymEnergyLimit = available, revalidatePrimary = false }) {
           if (naturalHappinessMax !== undefined && (!Number.isFinite(naturalHappinessMax) || naturalHappinessMax < 0 || naturalHappinessMax > 99999))
             return { status: 'unavailable' };
           // This immediate decision assumes no unobserved future happiness boost.
@@ -3082,6 +3108,19 @@
           // model and not a formal floating-point proof. Query the highest possible
           // current stat so hidden decimals cannot delay a required handoff.
           const eligibleGyms = (gyms || []).filter(g => g?.available === true && Number.isSafeInteger(g.energy) && g.energy > 0 && g.dots?.[stat] > 0);
+          if (revalidatePrimary && precise !== null && !recoveryGroups.length) {
+            // Revalidate this target using the fresh observation, without rerunning
+            // target generation. An unknown envelope cannot exclude a target.
+            if (!chargeTransition(eligibleGyms.length * solver.STRESS_CASES.length))
+              return { status: 'limit', reason: 'transition-work' };
+            const lastUpper = Math.max(...union.map(target => target.upper));
+            const slack = 1e-12 * Math.max(1, Math.abs(precise), lastUpper);
+            const start = [Math.max(0, precise - slack), precise + slack];
+            const first = eligibleGyms.flatMap(g => solver.STRESS_CASES.map(stress =>
+              solver.oneTrainEnvelope(start, happiness, { gym: g }, stat, perk, stress)));
+            if (first.length && first.every(range => range && range[0] - slack >= lastUpper))
+              return { status: 'unresolved', reason: 'first-train-overshoot' };
+          }
           if (transitionWindow !== null && !chargeTransition(eligibleGyms.length + union.length)) return { status:'limit', reason:'transition-work' };
           const lowerBound = transitionWindow === null ? null : solver.prepareRecoveryScreen({ happiness:[0,happinessUpper], gyms:eligibleGyms, stat, perk,
             currentTarget:[union[0].lower,union[0].upper], laterTargets:union.slice(1).map(t=>[t.lower,t.upper]),
@@ -3168,7 +3207,7 @@
             }
             else onDiagnostic?.('retained');
             if (!retained) return { ...selection, budget: ledger.snapshot() };
-            const base = { account, plan: retained, selection, estimatedRemainingEnergy: retained.estimatedEnergy };
+            let base = { account, plan: retained, selection, estimatedRemainingEnergy: retained.estimatedEnergy };
             // Compare complete near-term allocations using the accepted global policy.
             // Its independent screen and allocation limits share the remaining ledger;
             // charge their reported consumption, or the full reservation on early exit.
@@ -3211,70 +3250,100 @@
               if (['candidate', 'insufficient-energy', 'precision-required', 'search-limit'].includes(global.status))
                 return { ...base, ...global, longTermPlan: retained, phase: 'global', budget: ledger.snapshot() };
             }
-            const remaining = STATS.filter(name => {
-              const target = retained.targets[name], current = account.stats[name].profile;
-              return !target.unchanged && (target.count69 !== current.count69 || target.count420 !== current.count420);
-            });
-            // Each stage is replanned from observed happiness after training. The
-            // individual estimates are a conditional ordering heuristic, not a
-            // forecast that assumes happiness is restored between adjacent stages.
-            remaining.sort((a, b) => retained.targets[a].energy - retained.targets[b].energy);
-            const stat = remaining[0];
-            if (!stat) return { ...base, status: 'unresolved', budget: ledger.snapshot() };
-            const target = retained.targets[stat];
-            const batchEnergy = Math.max(sessionEnergy, available);
-            const cheapest = Math.min(...gyms.filter(g => g.available && g.dots?.[stat] > 0).map(g => g.energy));
-            if (!Number.isFinite(cheapest)) return { ...base, status: 'unavailable', budget: ledger.snapshot() };
-            const localKey = JSON.stringify([stats, gyms, perks, happiness, naturalHappinessMax, sessionEnergy,
-              batchEnergy, limits, target, stat]);
-            if (!recalculate && localCache?.key === localKey) {
-              onDiagnostic?.('local');
-              const saved = localCache.result;
-              const affordable = saved.recommendation.action.cost <= available;
-              return { ...saved, ...base, status: affordable ? 'candidate' : 'insufficient-energy',
-                recommendation: { ...saved.recommendation, affordable, gymMatches: saved.recommendation.action.gym.id === activeGym }, budget: ledger.snapshot() };
+            function evaluateStage(stat) {
+              const target = retained.targets[stat];
+              const batchEnergy = Math.max(sessionEnergy, available);
+              const cheapest = Math.min(...gyms.filter(g => g.available && g.dots?.[stat] > 0).map(g => g.energy));
+              if (!Number.isFinite(cheapest)) return { ...base, status: 'unavailable', budget: ledger.snapshot() };
+              const localKey = JSON.stringify([stats, gyms, perks, happiness, naturalHappinessMax, sessionEnergy,
+                batchEnergy, limits, target, stat]);
+              if (!recalculate && localCache?.key === localKey) {
+                onDiagnostic?.('local');
+                const saved = localCache.result;
+                const affordable = saved.recommendation.action.cost <= available;
+                return { ...saved, ...base, status: affordable ? 'candidate' : 'insufficient-energy',
+                  recommendation: { ...saved.recommendation, affordable, gymMatches: saved.recommendation.action.gym.id === activeGym }, budget: ledger.snapshot() };
+              }
+              // This path ranks primary candidates only; retain recovery groups for
+              // later reassignment instead of scanning handoffs it cannot use.
+              const result = progression({ stat, current: stats[stat], target, gyms,
+                perk: perks[stat], happiness, ...(naturalHappinessMax == null ? {} : { naturalHappinessMax }),
+                revalidatePrimary: true,
+                transitionWindow: 700, available: Math.max(available, cheapest), gymEnergyLimit: batchEnergy, maxTrains: Math.max(1, Math.floor(batchEnergy / cheapest)),
+                localEnergyBudget: 700 + batchEnergy, localLimits: limits.local, budgetLedger: ledger });
+              const finish = extra => {
+                const output = { ...base, ...extra, budget: ledger.snapshot() };
+                // Reuse only when the handoff is required even with no batch buffer.
+                // Preserve the complete original evidence, including any search limit.
+                if (extra.phase === 'precision' && extra.recommendation &&
+                    result.status === 'precision-handoff' &&
+                    (!result.transition || result.transition.lowerBound === null || result.transition.lowerBound <= 700))
+                  localCache = { key: localKey, result: output };
+                else localCache = undefined;
+                return output;
+              };
+              if (result.status === 'progression') return finish({ status: result.action.cost <= available ? 'candidate' : 'insufficient-energy',
+                phase: 'progression', recommendation: recommendation(stat, result.action, available, activeGym, result) });
+              if (result.status !== 'precision-handoff') return finish({ status: result.status, detail: result });
+              const local = result.local;
+              if (!local) return finish({ status: 'unresolved', phase: 'precision', detail: result });
+              const ranked = local.candidates.filter(c => ['covered', 'covered-continuation', 'numerical'].includes(c.kind) && c.action)
+                .sort((a, b) => {
+                  const tier = c => c.kind === 'covered' ? 0 : c.kind === 'covered-continuation' ? 1 : 2;
+                  const fixed = c => c.kind === 'covered-continuation' ?
+                    Math.min(...c.followups.map(f => f.coveredSequenceEnergy)) : c.action.cost;
+                  return (tier(a) === 2) - (tier(b) === 2) || fixed(a) - fixed(b) || tier(a) - tier(b);
+                });
+              const candidate = ranked[0];
+              if (candidate) return finish({ status: candidate.action.cost <= available ? 'candidate' : 'insufficient-energy',
+                phase: 'precision', recommendation: recommendation(stat, candidate.action, available, activeGym, candidate), detail: result });
+              // The accepted local policy also admits a prefix that remains below every
+              // target and leads to one common precision opportunity. Reobserve after it.
+              const prefix = local.candidates.find(c => c.kind === 'precision-handoff' && c.action &&
+                c.precisionOpportunities?.some(o => o.keptBelowTargets && o.targetIntersections.length &&
+                  o.targetIntersections.every(t => t[0] === o.targetIntersections[0][0] && t[1] === o.targetIntersections[0][1])));
+              if (prefix) return finish({ status: prefix.action.cost <= available ? 'candidate' : 'insufficient-energy',
+                phase: 'precision', recommendation: { ...recommendation(stat, prefix.action, available, activeGym, prefix),
+                  precisionAfterBatch: true }, detail: result });
+              if (stats[stat].kind !== 'precise' && local.coverage.numericalStatus === 'precise-observation-needed')
+                return finish({ status: 'precision-required', phase: 'precision', precision: { stat }, detail: result });
+              return finish({ status: local.status === 'limit' ? 'search-limit' : 'unresolved', phase: 'precision', detail: result });
             }
-            const result = progression({ stat, current: stats[stat], target, recoveryGroups: target.recoveryGroups ?? [], gyms,
-              perk: perks[stat], happiness, ...(naturalHappinessMax == null ? {} : { naturalHappinessMax }),
-              transitionWindow: 700, available: Math.max(available, cheapest), gymEnergyLimit: batchEnergy, maxTrains: Math.max(1, Math.floor(batchEnergy / cheapest)),
-              localEnergyBudget: 700 + batchEnergy, localLimits: limits.local, budgetLedger: ledger });
-            const finish = extra => {
-              const output = { ...base, ...extra, budget: ledger.snapshot() };
-              // Reuse only when the handoff is required even with no batch buffer.
-              // Preserve the complete original evidence, including any search limit.
-              if (extra.phase === 'precision' && extra.recommendation &&
-                  result.status === 'precision-handoff' &&
-                  (!result.transition || result.transition.lowerBound === null || result.transition.lowerBound <= 700))
-                localCache = { key: localKey, result: output };
-              else localCache = undefined;
-              return output;
-            };
-            if (result.status === 'progression') return finish({ status: result.action.cost <= available ? 'candidate' : 'insufficient-energy',
-              phase: 'progression', recommendation: recommendation(stat, result.action, available, activeGym, result) });
-            if (result.status !== 'precision-handoff') return finish({ status: result.status, detail: result });
-            const local = result.local;
-            if (!local) return finish({ status: 'unresolved', phase: 'precision', detail: result });
-            const ranked = local.candidates.filter(c => ['covered', 'covered-continuation', 'numerical'].includes(c.kind) && c.action)
-              .sort((a, b) => {
-                const tier = c => c.kind === 'covered' ? 0 : c.kind === 'covered-continuation' ? 1 : 2;
-                const fixed = c => c.kind === 'covered-continuation' ?
-                  Math.min(...c.followups.map(f => f.coveredSequenceEnergy)) : c.action.cost;
-                return (tier(a) === 2) - (tier(b) === 2) || fixed(a) - fixed(b) || tier(a) - tier(b);
+            function evaluateAssignment() {
+              const remaining = STATS.filter(name => {
+                const target = retained.targets[name], current = account.stats[name].profile;
+                return !target.unchanged && (target.count69 !== current.count69 || target.count420 !== current.count420);
               });
-            const candidate = ranked[0];
-            if (candidate) return finish({ status: candidate.action.cost <= available ? 'candidate' : 'insufficient-energy',
-              phase: 'precision', recommendation: recommendation(stat, candidate.action, available, activeGym, candidate), detail: result });
-            // The accepted local policy also admits a prefix that remains below every
-            // target and leads to one common precision opportunity. Reobserve after it.
-            const prefix = local.candidates.find(c => c.kind === 'precision-handoff' && c.action &&
-              c.precisionOpportunities?.some(o => o.keptBelowTargets && o.targetIntersections.length &&
-                o.targetIntersections.every(t => t[0] === o.targetIntersections[0][0] && t[1] === o.targetIntersections[0][1])));
-            if (prefix) return finish({ status: prefix.action.cost <= available ? 'candidate' : 'insufficient-energy',
-              phase: 'precision', recommendation: { ...recommendation(stat, prefix.action, available, activeGym, prefix),
-                precisionAfterBatch: true }, detail: result });
-            if (stats[stat].kind !== 'precise' && local.coverage.numericalStatus === 'precise-observation-needed')
-              return finish({ status: 'precision-required', phase: 'precision', precision: { stat }, detail: result });
-            return finish({ status: local.status === 'limit' ? 'search-limit' : 'unresolved', phase: 'precision', detail: result });
+              // Estimates order work; no result proves a deferred target permanently unreachable.
+              remaining.sort((a, b) => retained.targets[a].energy - retained.targets[b].energy);
+              let unresolved, precision, limit;
+              for (const stat of remaining) {
+                const result = evaluateStage(stat);
+                if (result.recommendation) return result;
+                if (result.status === 'precision-required') precision ||= result;
+                else if (result.status === 'limit' || result.status === 'search-limit') limit ||= result;
+                else unresolved ||= result;
+              }
+              return precision || limit || unresolved || { ...base, status: 'unresolved', budget: ledger.snapshot() };
+            }
+            const first = evaluateAssignment();
+            if (first.recommendation || first.status === 'precision-required' ||
+                first.status === 'limit' || first.status === 'search-limit' || !selection.alternativePlan) return first;
+            // Reuse the bounded selection traversal. The alternative leaves all
+            // currently matched stats unchanged; only adopt it after a supported action.
+            const prior = retained;
+            retained = selection.alternativePlan;
+            base = { account, plan: retained, selection, estimatedRemainingEnergy: retained.estimatedEnergy };
+            const alternative = evaluateAssignment();
+            if (alternative.recommendation) {
+              selection = { ...selection, plan: retained, alternativePlan: undefined };
+              return { ...alternative, selection };
+            }
+            retained = prior;
+            localCache = undefined;
+            if (alternative.status === 'precision-required' || alternative.status === 'limit' || alternative.status === 'search-limit')
+              return { ...alternative, plan: prior, selection, estimatedRemainingEnergy: prior.estimatedEnergy };
+            return { ...first, budget: ledger.snapshot() };
           }
           return { plan, invalidateResults: () => { globalCache = localCache = undefined; },
             reset: () => { retained = signature = selection = globalPlan = globalCache = localCache = undefined; } };
@@ -3621,8 +3690,9 @@
             lastTrainingCorrelation = manual.correlation;
             intent = undefined;
             precision = { [manual.stat]: evidence.reading };
-            previousPlan = lastResult = lastInput = undefined;
-            planner.reset();
+            // Revalidate the retained assignment against the fresh snapshot on the next plan.
+            lastResult = lastInput = undefined;
+            planner.invalidateResults();
             return true;
           }
           // A deliberate check may request a new log while the original window is active.
@@ -5593,7 +5663,7 @@
       conditionalCost !== null ? `Conditional modeled energy to merit: ${conditionalCost.toLocaleString()} E (includes this train)` :
       estimate !== null && niceResult?.phase !== 'global' ? `Estimated energy to merit: ${estimate.toLocaleString()} E` :
       recommendation ? 'Energy to merit: unavailable' : '';
-    const notes = [];
+    const notes = ['For more reliable Nice planning, we recommend starting each training session reasonably close to your maximum happiness.'];
     if (rows.some(row => row.approximate)) notes.push('* Displayed integers; decimal values may affect the target.');
     if (recommendation?.precisionAfterBatch || path?.status === 'conditional' || recommendation?.supportingEvidence?.kind === 'numerical' ||
         recommendation?.recovery?.status === 'conditional-continuation')
