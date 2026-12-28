@@ -31,7 +31,7 @@ function fixture(enabled = true) {
   return { adapter, timers, calls, writes, preferences, clears, options };
 }
 const tick = () => new Promise(resolve => setImmediate(resolve));
-const record = (bridge, n) => bridge.recorder.record('calculation', { durationMs: n }, n);
+const record = (bridge, n) => bridge.recorder.record('api', { durationMs: n }, n);
 const success = count => ({ status: 'appended', metadata: { ...meta(true), count } });
 
 test('restores preference without importing committed history and disabled state schedules nothing', async () => {
@@ -53,7 +53,7 @@ test('writes batches with stored revision and single session; concurrent flushes
   const { account, batch } = f.writes[0];
   assert.equal(account, 42); assert.equal(batch.generation, 3); assert.equal(batch.preferenceRevision, 4);
   assert.equal(batch.sessionId, '07'.repeat(16)); assert.equal(batch.events.length, 100);
-  assert.deepEqual(batch.events[0], { sequence: 1, timestamp: 123, type: 'calculation', data: { durationMs: 0 }, correlationId: 0 });
+  assert.deepEqual(batch.events[0], { sequence: 1, timestamp: 123, type: 'api', data: { durationMs: 0 }, correlationId: 0 });
   record(bridge, 205);
   f.writes[0].resolve(success(108)); assert.equal(await first, true);
   assert.equal(bridge.status().metadata.count, 108); assert.equal(f.timers.jobs.size, 1);
@@ -72,8 +72,7 @@ test('pending count and bytes remain bounded including an outstanding batch', as
   for (let i = 100; i < 800; i++) record(bridge, i);
   let status = bridge.status();
   assert.equal(status.pending + status.writing, MAX_EVENTS); assert.equal(status.dropped, 300);
-  const gyms = Array.from({ length: 100 }, (_, id) => ({ id, energy: 5, available: true, dots: { strength: 1 } }));
-  for (let i = 0; i < 100; i++) bridge.recorder.record('planner_input', { gyms });
+  for (let i = 0; i < 100; i++) bridge.recorder.record('normal_input', { gyms: { strength: { id: i, energy: 5, available: true, dots: { strength: 1 } } } });
   status = bridge.status(); assert(status.pendingBytes + status.writingBytes <= MAX_BYTES);
   assert(status.pending + status.writing <= MAX_EVENTS); assert(status.dropped > 300);
   f.writes[0].resolve(success(108)); await writing;
@@ -250,7 +249,7 @@ function exportFixture(enabled = true) {
   const timers = clock(), writes = [], loads = [], clears = [];
   let metadata = { ...meta(enabled), schemaVersion: 1, count: 2, chargedBytes: 300, evicted: 1, rejected: 0, nextSequence: 3 };
   let events = [1, 2].map((sequence, i) => ({ sequence, sessionId: (i ? '02' : '01').repeat(16),
-    timestamp: sequence, type: 'calculation', data: { durationMs: sequence }, correlationId: 1 }));
+    timestamp: sequence, type: 'api', data: { durationMs: sequence }, correlationId: 1 }));
   let loadGate = null;
   const adapter = {
     async load(account) { loads.push(account); if (loadGate) await loadGate.promise;
@@ -490,7 +489,7 @@ test('account-scoped adapters restore distinct preferences and committed histori
   const timers = clock(), stores = new Map([[42, { enabled: true, value: 42 }], [99, { enabled: false, value: 99 }]]);
   const adapter = { async load(account) { const store = stores.get(account);
     return { metadata: { ...meta(store.enabled), schemaVersion: 1, chargedBytes: 100, evicted: 0, rejected: 0 },
-      events: [{ sequence: 1, sessionId: '01'.repeat(16), timestamp: 1, type: 'calculation', data: { durationMs: store.value } }] }; },
+      events: [{ sequence: 1, sessionId: '01'.repeat(16), timestamp: 1, type: 'api', data: { durationMs: store.value } }] }; },
     append() { throw Error('unexpected'); } };
   const options = { adapter, crypto, schedule: timers.schedule, cancel: timers.cancel };
   const first = await createDiagnosticPersistence({ ...options, account: 42 });

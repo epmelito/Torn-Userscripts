@@ -8,7 +8,7 @@ async function verifyDiagnosticStore(api) {
   assert(sid1 !== sid2, 'session identifiers');
   let first = await a.load(101); assert(first.metadata.enabled === false && !first.events.length, 'default');
   const enabled = await a.setEnabled(101, true);
-  const make = i => ({ timestamp: i + 1, type: 'api', data: { selection: 'gym', status: 'failure', error: 'network', apiKey: 'SECRET' }, correlationId: 1 });
+  const make = i => ({ timestamp: i + 1, type: 'api', data: { selection: 'perks', status: 'failure', error: 'network', apiKey: 'SECRET' }, correlationId: 1 });
   const batch = (id, entries, meta = enabled) => ({ generation: meta.generation, preferenceRevision: meta.preferenceRevision, sessionId: id, events: entries });
   await Promise.all([a.append(101, batch(sid1, [make(1)])), b.append(101, batch(sid2, [make(2)]))]);
   const restored = await b.load(101);
@@ -29,10 +29,16 @@ async function verifyDiagnosticStore(api) {
   assert(bounded.events.length === 500 && bounded.metadata.evicted === 100, 'count retention');
   assert(bounded.events[0].sequence === 103 && bounded.metadata.chargedBytes <= 512 * 1024, 'ordering and size');
   const account2 = await b.setEnabled(202, true);
-  const gyms = Array.from({ length: 100 }, (_, id) => ({ id, energy: 5, available: true,
-    dots: { strength: 1.234, speed: 2.345, defense: 3.456, dexterity: 4.567 } }));
-  const large = Array.from({ length: 80 }, (_, i) => ({ timestamp: i + 1, type: 'planner_input', data: { gyms } }));
-  await b.append(202, batch(sid2, large, account2));
+  const gym = { id: 33, name: 'The Sports Science Lab', energy: 10, available: true,
+    dots: { strength: 7, speed: 7, defense: 7, dexterity: 7 } };
+  const data = { stats: { strength: 50000000, speed: 50000000, defense: 50000000, dexterity: 50000000 },
+    targets: { strength: 25, speed: 25, defense: 25, dexterity: 25 },
+    perks: { strength: 1.2, speed: 1.2, defense: 1.2, dexterity: 1.2 },
+    gyms: { strength: gym, speed: gym, defense: gym, dexterity: gym } };
+  for (let n = 0; n < 4; n++) {
+    const large = Array.from({ length: 100 }, (_, i) => ({ timestamp: n * 100 + i + 1, type: 'normal_input', data }));
+    await b.append(202, batch(sid2, large, account2));
+  }
   const byteBounded = await a.load(202);
   assert(byteBounded.metadata.chargedBytes <= 512 * 1024 && byteBounded.metadata.evicted > 0, 'byte retention');
   assert((await a.load(101)).events.length === 500, 'retention account isolation');

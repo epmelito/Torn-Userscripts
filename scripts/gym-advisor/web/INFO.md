@@ -1,12 +1,8 @@
-**Nice mode is currently in beta. Please share feedback with LikidySpliff [4548605]. During the beta, it is recommended to enable diagnostic recording in Settings before using Nice mode.**
-
 # Likidy's Gym Advisor
 
 A gym training assistant for Torn that helps maintain your preferred battle stat ratios while using your available energy efficiently.
 
 Set target percentages for Strength, Defense, Speed, and Dexterity. Gym Advisor calculates recommended training allocations, estimates stat gains, and helps identify the best available gyms for each stat.
-
-Nice mode helps plan manual training toward the Nice merit. Recommendations and energy estimates are conditional and do not guarantee the merit.
 
 ### Features
 
@@ -25,11 +21,9 @@ Nice mode helps plan manual training toward the Nice merit. Recommendations and 
 
 Estimates are not guaranteed; gain scaling above 50 million in a stat remains provisional.
 
-### Nice beta and diagnostics
+### Diagnostics
 
-Enable **Nice merit mode** in Settings. Follow the suggested gym, stat and train count; training remains manual. Nice requires a Torn API key with user **basic**, **gym**, **perks** and **log** access, including gym log category 125. Settings provides a link to create a restricted key.
-
-Enable diagnostic recording in Settings before using Nice during the beta. Export or clear recordings there. Exports can contain private stats and gameplay information: review them before sharing. Web recordings can persist locally when browser storage is available; otherwise they are session only.
+Enable diagnostic recording in Settings, where recordings can also be exported or cleared. Exports can contain private stats and gameplay information; review them before sharing. Web recordings can persist locally when browser storage is available; otherwise they are session only.
 
 ### Getting started
 
