@@ -1,5 +1,9 @@
 # Gym Advisor Web changelog
 
+## 0.9.1
+
+- Withdraw experimental Nice merit mode; ordinary training recommendations, protections and diagnostics remain available.
+
 ## 0.9.0
 
 - Add optional Nice merit beta with manual training recommendations and protection.

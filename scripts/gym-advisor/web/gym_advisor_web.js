@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Likidy's Gym Advisor
 // @namespace    local.torn.gym.ratio
-// @version      0.9.0
+// @version      0.9.1
 // @description  Gym training advisor with stat ratios, gain estimates, membership alerts and war stacking protection.
 // @match        https://www.torn.com/gym.php*
 // @match        https://www.torn.com/loader.php?sid=gym*
@@ -1251,7 +1251,7 @@
   let diagnosticRecorder = diagnosticRuntime.createDiagnostics(), diagnosticChange, diagnosticBusy = false, diagnosticError = '', diagnosticPersistenceUnavailable = false;
   function diagnosticChanged() { try { diagnosticChange?.(); } catch (_) {} }
   function captureDiagnosticContext() {
-      diagnostics.record('environment', { version: installedVersion() || '0.9.0', platform: 'web', mode: 'normal' });
+      diagnostics.record('environment', { version: installedVersion() || '0.9.1', platform: 'web', mode: 'normal' });
       diagnostics.record('settings', { mode: 'normal', manualOverride: allowAnyTraining, warStacking, targets: target });
       const page = readCurrentPage();
       diagnostics.record('state', { stats: page.stats, happiness: page.happy, happinessEstimated: page.happyEstimated, energy: page.energy, gym: page.gym });
@@ -1698,7 +1698,7 @@
             objectUrl = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
             const stamp = new Date().toISOString().replace(/[:.]/g, '-');
             link.href = objectUrl;
-            link.download = `gym-advisor-web-${(installedVersion() || '0.9.0').replace(/[^a-zA-Z0-9.-]/g, '')}-${stamp}.json`;
+            link.download = `gym-advisor-web-${(installedVersion() || '0.9.1').replace(/[^a-zA-Z0-9.-]/g, '')}-${stamp}.json`;
             link.click();
             if (typeof URL.revokeObjectURL === 'function') setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
           }
