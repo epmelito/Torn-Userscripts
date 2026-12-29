@@ -1,7 +1,7 @@
 # Torn Userscripts: ChatGPT operating contract
 
-Version: 1.4
-Updated: 2026-12-10
+Version: 1.5
+Updated: 2026-12-29
 
 ## Purpose and authority
 
@@ -45,6 +45,18 @@ The user disables non-war scripts during active wars. Require aggressive, eviden
 
 Pursue maximum competitive advantage within Torn's rules. Where rules are ambiguous, investigate official wording, staff clarifications, and established precedents before rejecting or proposing an approach. Distinguish explicit prohibitions from unresolved interpretations; neither silence nor widespread adoption establishes permission. Present material uncertainty and account risk for user approval before implementation. Never knowingly violate explicit rules.
 
+## Codex Thread and Context Efficiency
+
+For each work package, recommend continuing the existing Codex thread or starting a new one, with brief justification.
+
+- Default to continuity for logically related workflows, reusing established context and avoiding redundant repository investigation.
+- Minimize total token consumption by balancing accumulated context costs against the cost of rebuilding context in a new thread.
+- Recommend new threads when objectives materially change or accumulated context, repeated compression or deteriorating context retention makes continuation inefficient or unreliable.
+- Treat completed work packages as safe transition points and context compression as a reassessment signal, not automatic reset triggers.
+- Use focused continuation prompts for existing threads and concise, information-dense handovers referencing authoritative artifacts and approved decisions for new threads.
+
+Avoid arbitrary thread-length limits, unnecessary context repetition and unsupported assumptions about token savings.
+
 ## Verification and reporting
 
 Where the workflow calls for independent review, independent ChatGPT review fulfills that step in place of a duplicate Codex review. Codex remains responsible for implementation checks and verification evidence.
@@ -76,3 +88,7 @@ Do not publish to Greasy Fork automatically, add release automation by default, 
 ## Maintenance
 
 Revise this contract only when a repeatable lesson materially improves collaboration. Keep one-off issue details, transient status, and implementation instructions out of it. When starting a new chat, use this contract for assistant workflow and the current repository as the source of code truth.
+
+## Revision history
+
+- 1.5 (2026-12-29): Added guidance on Codex thread and context efficiency.
