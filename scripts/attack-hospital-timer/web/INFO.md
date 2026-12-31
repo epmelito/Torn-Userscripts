@@ -1,15 +1,24 @@
-# Attack Hospital Timer Web
+# Attack Hospital Timer for Web
 
-Shows your hospital countdown on My Faction and an attack target's hospital countdown. The attack timer uses a Torn API key stored locally by Tampermonkey. Set or clear the key with the userscript menu. The timer sits at the bottom center of the character window, 65 px from the bottom, in wide, medium and narrow layouts using the verified dual-panel or shared-panel structure. It does not intercept pointer input.
+Shows an attack target's hospital countdown in the character window. An optional personal countdown appears on My Faction while you are hospitalized. The timer is advisory and does not perform attacks or medical actions.
 
-The personal countdown is disabled by default. Toggle it in the Attack Hospital Timer settings section on your own profile; the choice persists and takes effect immediately, independently of the attack timer and API key. While disabled, it does not read Torn sidebar storage, poll, observe the page or render. On My Faction, your countdown appears centered between the heading and header links and aligned with the heading text only while hospitalized. It reads Torn sidebar data locally once per second while the page is visible; it makes no additional API requests. The text is orange above 20 minutes and green at or below 20 minutes. Missing or ambiguous sidebar entries are rechecked every 10 seconds. Live UAT confirmed hospitalization and release detection, faction tab navigation, cross-tab toggling, responsive positioning and profile settings acceptance. Automated tests cover lifecycle and attack-timer regression; a browser fixture checks responsive alignment.
+## Installation and setup
 
-The revised position has user-confirmed visual acceptance. Live responsive layout and opponent stat modifier row clearance remain to be verified; visual acceptance does not verify functionality or performance.
+Install this Web edition in Tampermonkey and open Torn. In the Tampermonkey userscript menu, select **Hospital timer: Set / change API key** and enter a Torn Public API key. The only required selection is **User > Basic**; a custom key must include that selection. Use the menu's **Clear API key** command to remove the saved key.
 
-The countdown uses the API's absolute expiry timestamp. Its text turns yellow at 60 seconds, orange at 10 seconds and red at 3 seconds. Hospital status refreshes at most every 30 seconds; network and invalid-response retries wait at least 45 seconds. Work pauses in hidden tabs and during combat through the confirmed result. Non-combat attack restrictions do not determine hospital status.
+The personal countdown is off by default and does not require an API key. On your own profile, open **Attack Hospital Timer Settings** and enable **Personal hospital timer**. The setting is saved and takes effect immediately.
 
-Combined war configuration post-HTML initialization medians were 372 ms for a historical Tampermonkey-disabled baseline, 480 ms for the historical war configuration, 490 ms for optimized A1, 424 ms for current Tampermonkey-disabled B, and 532 ms for optimized A2. The pooled optimized median was 515.5 ms across ten runs. These results do not establish a statistically reliable improvement, isolate individual script overhead, or measure complete input-to-request latency. The controller's resolver measurements exclude this timer's capture-phase input overhead.
+## Countdown colors
 
-Bounded reconciliation may miss unusually delayed DOM replacements; resize again or navigate if needed. Server-clock correction remains deferred.
+- **Attack target:** white above 60 seconds; yellow at 60 seconds or less; orange at 10 seconds or less; red at 3 seconds or less.
+- **Personal:** orange above 20 minutes; green at 20 minutes or less.
 
-The personal countdown uses Torn sidebar data, which may change; same-count storage ambiguity can take up to 10 seconds to detect. New combined-war performance measurements and live verification of partial recovery remain outstanding.
+## Requests and privacy
+
+Tampermonkey stores the API key and personal-timer setting locally. The attack timer requests the target's public status from `api.torn.com`, sending the target ID and your API key. It refreshes at most once every 30 seconds while continuously tracking the same target; network and invalid-response retries are scheduled at least 45 seconds after the previous request started. The attack timer is designed to suspend API requests while the page is hidden and during combat through the confirmed result. API errors stop automatic retries for the current target. The optional personal timer reads Torn sidebar data locally and makes no additional API request.
+
+## Limitations
+
+The timers depend on Torn's page structure and status data and may stop appearing if these change. The personal timer is shown only when a valid sidebar expiry is available. Countdown accuracy depends on your device clock. Combat suspension and post-combat behavior, as well as combined war-script performance, still require live verification.
+
+Unusually delayed page changes may prevent the target timer from reappearing; navigating or resizing can trigger another placement check.
